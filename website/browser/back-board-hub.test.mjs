@@ -10,7 +10,7 @@ const setDeveloperMode = async (h, on) => {
   assert.equal(response.status, 200);
 };
 
-test("owner-completed agent work leaves the Board in both locales", { timeout: 240000 }, async (t) => {
+test("owner-confirmed finished agent work stays on the Board in both locales", { timeout: 240000 }, async (t) => {
   const h = await startHarness();
   t.after(() => h.close());
   await setDeveloperMode(h, true);
@@ -21,7 +21,8 @@ test("owner-completed agent work leaves the Board in both locales", { timeout: 2
     assert.equal(response.status, 200);
     return response.json();
   };
-  const { taskId } = await post("/api/fixture/task/matrix", { state: "stopped" });
+  const { taskId } = await post("/api/fixture/task/matrix", { state: "finished" });
+  const { taskId: stoppedId } = await post("/api/fixture/task/matrix", { state: "stopped" });
   const { taskId: todoId } = await post("/api/fixture/task/matrix", { state: "todo" });
   await post("/api/fixture/task/closed-elsewhere", { task_id: todoId });
   const page = await h.newPage(); const errors = [];
@@ -30,11 +31,12 @@ test("owner-completed agent work leaves the Board in both locales", { timeout: 2
   const card = `[data-tq-board-task="${taskId}"]`;
   await page.waitForSelector(card, { visible: true, timeout: 30000 });
   await post("/api/fixture/task/closed-elsewhere", { task_id: taskId });
+  await post("/api/fixture/task/closed-elsewhere", { task_id: stoppedId });
   for (const locale of ["en", "zh-CN"]) {
     await page.evaluate((locale) => localStorage.setItem("taskuary.language", locale), locale);
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForSelector('[data-tq-board-column="agentdone"]', { visible: true, timeout: 30000 });
-    assert.equal(await page.$(card), null, "owner-closed work is not agent-finished work");
+    await page.waitForSelector(`[data-tq-board-column="agentdone"] ${card}`, { visible: true, timeout: 30000 });
+    assert.equal(await page.$(`[data-tq-board-task="${stoppedId}"]`), null, "stopping a run is not finishing it");
     assert.equal(await page.$(`[data-tq-board-task="${todoId}"]`), null, "a completed personal to-do is not agent work");
   }
   assert.deepEqual(errors, []);

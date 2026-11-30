@@ -326,6 +326,8 @@ class TaskState:
         from . import workflows
         if workflows.at_work(tid) and st in ('open', 'in_progress'): return 'working'
         if st == 'done':
+            # Mark done closes the task, but does not erase the agent's recorded finish.
+            if self.end == 'finished': return 'agentdone'
             if str(t.get('UpdatedBy') or '') in OWNER_ACTORS: return 'closed'        # yours: no need to read its notes
             return 'agentdone' if finish_evidence(store, tid) else 'closed'
         if t.get('RunStatus') == 'running': return 'working'
