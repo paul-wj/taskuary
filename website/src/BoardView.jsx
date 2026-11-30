@@ -238,9 +238,9 @@ const NoteDialog = ({ open, task, onClose }) => {
 // ...a new sender's held task stands with them, in its own word on the card (taskstate, 2026-11-17)
 const COLUMN_OF = { queued: "queued", held: "queued", working: "working", blocked: "blocked", saved: "left", stopped: "left",
   agentdone: "agentdone", approve: "agentdone" };
-const laneOf = (t) => COLUMN_OF[t.State] || null;
+const laneOf = (t) => t.Status === "done" ? "agentdone" : t.Status === "dropped" ? null : COLUMN_OF[t.State] || null;
 
-// Finished work defaults to today; the board can also load its full history.
+// The Today filter compares dates in the browser's local time.
 const localToday = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -254,7 +254,7 @@ const COLS = [
   // ...one name for both lanes it holds (the owner, 2026-10-28): "stopped and saved · agent stopped" wrapped to two lines at 1366px - a
   // session ended by you is an agent stopped too
   { key: "left", meta: LANE_META.stopped, dot: "#a09787" },
-  { key: "agentdone", meta: KIND_META.agentdone, dot: "#47654a" },
+  { key: "agentdone", meta: { ...KIND_META.agentdone, word: "Completed tasks" }, dot: "#47654a" },
 ];
 
 // ...and the column of agents waiting on the owner says "agent ready for you" for chat tasks (the owner, 2026-11-05: their next move can be any
@@ -267,7 +267,7 @@ export default function BoardView({ onOpenTask, active = true }) {
   const [tasks, setTasks] = useState(null);
   const [err, setErr] = useState("");
   const [view, setView] = useState("columns");   // columns | wall - the Studio's office is the Game's now (2026-10-15)
-  const [finishedRange, setFinishedRange] = useState("today");
+  const [finishedRange, setFinishedRange] = useState("all");
   const loadId = useRef(0);
   const [boardTick, setBoardTick] = useState(0); // bumped when a session starts here: the active board view reloads at once
   const [newOpen, setNewOpen] = useState(false);
@@ -284,13 +284,12 @@ export default function BoardView({ onOpenTask, active = true }) {
   const [live, setLive] = useState({});                // TaskId -> {tail, AgentName} while a run works
 
   const load = useCallback(async () => {
-    // the floor shows work a SESSION runs: a reply is drafted by the model triage uses and never
-    // opens one, a to-do is the owner's own list. Both stay in Tasks and Review (isAgentKind).
+    // Keep every completed task; only open work has to be a session-capable kind.
     const id = ++loadId.current;
     try {
       const { data } = await api.get("/api/tasks", { params: { active: finishedRange === "today" ? 1 : 0 } });
       if (id !== loadId.current) return;
-      setTasks((data.data || []).filter((t) => t.Status !== "dropped" && isAgentKind(t.Kind)));
+      setTasks((data.data || []).filter((t) => t.Status !== "dropped" && (t.Status === "done" || isAgentKind(t.Kind))));
       setErr("");
     } catch (e) {
       if (id === loadId.current) setErr(e?.response?.data?.detail || { fallback: "Failed to load the board" });
@@ -399,12 +398,12 @@ export default function BoardView({ onOpenTask, active = true }) {
         gridTemplateRows: { md: "minmax(0, 1fr)" }, gap: 1.5, flex: { md: 1 }, minHeight: 0 }}>
         {COLS.map((col) => {
           const today = localToday();
-          // Only agent work belongs here; the date filter applies to finished work, never live or approval work.
+          // Closed tasks belong here regardless of who did the work; other lanes still follow agent state.
           const agentWork = (t) => t.HadAgent || t.Kind === "coding" || t.Kind === "setup" || !!t.Session
             || String(t.Assignee || "").startsWith("agent:");
-          const cards = tasks.filter((t) => laneOf(t) === col.key && agentWork(t)
-            // REMIND ME holds a card off the board until its day - unless its agent is asking you (T7, A11)
-            && (!remindWaiting(t) || t.State === "blocked")
+          const cards = tasks.filter((t) => laneOf(t) === col.key && (t.Status === "done" || agentWork(t))
+            // A reminder can hold open work off the board, but cannot hide completed history.
+            && (t.Status === "done" || !remindWaiting(t) || t.State === "blocked")
             // Today keeps work handled today; All includes the archive. Approval work stays in either view.
             && (col.key !== "agentdone" || finishedRange === "all" || t.State === "approve" || String(t.ClosedAt || t.UpdatedAt || "").startsWith(today) || t.OnWorkToday));
           // rank mode: the Queued lane reads top-down in the order the funnel will take them
@@ -423,8 +422,8 @@ export default function BoardView({ onOpenTask, active = true }) {
                   border: `1px solid ${BORDER}`, color: DIM, "& .MuiChip-label": { px: 0.65 } }} />
               </Box>
               {col.key === "agentdone" && <Typography variant="caption" sx={{ display: "block", color: FAINT, fontSize: 10, px: 0.4, mb: 0.85, lineHeight: 1.3, flexShrink: 0 }}>
-                {tr(finishedRange === "all" ? "All finished agent work, including older tasks, and drafts waiting for your approval."
-                  : "Finished today or handled today, and drafts waiting for your approval. Choose All to see older finished work.")}
+                {tr(finishedRange === "all" ? "All completed tasks, including personal tasks, and drafts waiting for your approval."
+                  : "Tasks finished or handled today, and drafts waiting for your approval. Choose All to see older completed tasks.")}
               </Typography>}
               <Box sx={{ flex: { md: 1 }, minHeight: 0, overflowY: { xs: "visible", md: "auto" },
                 overscrollBehaviorY: "contain", scrollbarGutter: { md: "stable" }, pt: 0.25 }}>

@@ -328,6 +328,11 @@ class TaskState:
         if st == 'done':
             # Mark done closes the task, but does not erase the agent's recorded finish.
             if self.end == 'finished': return 'agentdone'
+            # Older sessions saved the final report and transcript without recording worker events.
+            if not self.last() and self.transcript and any(
+                c.get('ActorType') == 'agent' and str(c.get('Body') or '').partition('\n')[0] in funnel.REPORTS
+                for c in store.list_comments(tid)
+            ): return 'agentdone'
             if str(t.get('UpdatedBy') or '') in OWNER_ACTORS: return 'closed'        # yours: no need to read its notes
             return 'agentdone' if finish_evidence(store, tid) else 'closed'
         if t.get('RunStatus') == 'running': return 'working'

@@ -35,7 +35,7 @@ flowchart LR
 | # | Decision | Built |
 |---|---|---|
 | T1 | The list's chip is the rail's word and mark - never "on you" for an agent's task | `taskstate.state` → `stateOf` |
-| T2, T3 | Board columns follow agent state: waiting to start · working · waiting on you · saved or stopped · agent finished or awaiting approval. The finished-work filter defaults to today; All includes older agent-finished work. Mark done preserves a recorded agent finish on the Board; closing a task without a recorded finish does not make it agent-finished. | `BoardView` |
+| T2, T3 | Open work follows agent state. The Completed tasks column includes every task marked done, including personal tasks, plus agent results and drafts awaiting approval. The finished-work filter defaults to All; Today limits finished items without hiding live work or approvals. | `BoardView` |
 | T4 | One word for one thing: "ready to send" (a reply and a close-out alike, 2026-09-27), "done", the agent's own sentence for what it asks | lanes.json |
 | T5 | No agent line on a task nobody handed to an agent | `agentPhase({handed})` |
 | T6 | "agent finished" when the agent closed it; the heading says asked, needs approval or stuck | `agentPhase({finished})` |

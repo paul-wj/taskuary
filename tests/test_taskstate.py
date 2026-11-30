@@ -130,6 +130,18 @@ class StateTests(unittest.TestCase):
         self.assertEqual(refreshed['Status'], 'done')
         self.assertEqual(taskstate.column(taskstate.state(s, refreshed)), 'agentdone')
 
+    def test_owner_closed_legacy_agent_report_but_not_handover_counts_as_finished(self):
+        from taskuary import concierge, workerstate
+        for heading, end, expected in [('AGENT REPORT', None, 'agentdone'), ('CODER REPORT', None, 'agentdone'),
+                                       ('HANDOVER NOTE', None, 'closed'), ('AGENT REPORT', 'failed', 'closed')]:
+            with self.subTest(heading=heading, end=end):
+                s = MemoryStore(); tid = task(s, Assignee='agent:coding')
+                s.add_transcript(tid, 'old', 'Agent: fixed the export', 'coding', '.', 'ext-1', brain='claude')
+                s.add_comment(tid, 'coding', 'agent', heading + '\nFixed the export.')
+                if end: workerstate.record(s, tid, 'old', end)
+                self.assertTrue(concierge.close_task(s, tid, 'owner'))
+                self.assertEqual(taskstate.state(s, row(s, tid)), expected)
+
     def test_board_columns(self):
         self.assertEqual([taskstate.column(k) for k in ('queued', 'working', 'blocked', 'saved', 'stopped', 'agentdone', 'approve')],
                          ['queued', 'working', 'blocked', 'left', 'left', 'agentdone', 'agentdone'])

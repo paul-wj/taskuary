@@ -10,7 +10,7 @@ const setDeveloperMode = async (h, on) => {
   assert.equal(response.status, 200);
 };
 
-test("owner-confirmed finished agent work stays on the Board in both locales", { timeout: 240000 }, async (t) => {
+test("the Board shows completed agent and personal tasks in both locales", { timeout: 240000 }, async (t) => {
   const h = await startHarness();
   t.after(() => h.close());
   await setDeveloperMode(h, true);
@@ -36,8 +36,7 @@ test("owner-confirmed finished agent work stays on the Board in both locales", {
     await page.evaluate((locale) => localStorage.setItem("taskuary.language", locale), locale);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector(`[data-tq-board-column="agentdone"] ${card}`, { visible: true, timeout: 30000 });
-    assert.equal(await page.$(`[data-tq-board-task="${stoppedId}"]`), null, "stopping a run is not finishing it");
-    assert.equal(await page.$(`[data-tq-board-task="${todoId}"]`), null, "a completed personal to-do is not agent work");
+    for (const id of [stoppedId, todoId]) await page.waitForSelector(`[data-tq-board-column="agentdone"] [data-tq-board-task="${id}"]`, { visible: true });
   }
   assert.deepEqual(errors, []);
   assert.deepEqual(page.fixtureEscapes, []);
@@ -150,7 +149,7 @@ test("Board finished-work filter reveals history without hiding live or approval
   const task = (id, fields) => ({ TaskId: id, ref: `TQ-${id}`, Title: `Fictional board task ${id}`, Kind: "coding", Status: "done", State: "agentdone", HadAgent: true, CreatedAt: "2020-01-01 12:00:00", UpdatedAt: "2020-01-02 12:00:00", ClosedAt: "2020-01-02 12:00:00", ...fields });
   const rows = [task(901), task(902, { ClosedAt: today }), task(903, { Status: "open", State: "working", ClosedAt: null }),
     task(904, { Status: "open", State: "approve", ClosedAt: null }), task(905, { OnWorkToday: true }),
-    task(906, { Kind: "task", HadAgent: false }), task(907, { Status: "dropped" }), task(908, { State: "closed", ClosedAt: today })];
+    task(906, { Kind: "task", HadAgent: false, State: "closed" }), task(907, { Status: "dropped" }), task(908, { State: "closed", ClosedAt: today })];
   for (const locale of ["en", "zh-CN"]) {
     const page = await h.newPage(), errors = [];
     page.on("pageerror", e => errors.push(e.message));
@@ -164,14 +163,14 @@ test("Board finished-work filter reveals history without hiding live or approval
     await page.goto(`${h.ui}/#board`, { waitUntil: "domcontentloaded" });
     const filter = '[data-tq-board-history] [role=combobox]';
     await page.waitForSelector(filter, { visible: true, timeout: 5000 });
-    assert.equal(await page.$eval(filter, el => el.textContent.trim()), locale === "en" ? "Today" : "今天");
+    assert.equal(await page.$eval(filter, el => el.textContent.trim()), locale === "en" ? "All" : "全部");
     const check = async (history) => {
-      await page.waitForFunction((history) => !!document.querySelector('[data-tq-board-task="901"]') === history, {}, history);
-      for (const id of [902, 903, 904, 905]) assert.ok(await page.$(`[data-tq-board-task="${id}"]`), `task ${id} stays visible`);
-      for (const id of [906, 907, 908]) assert.equal(await page.$(`[data-tq-board-task="${id}"]`), null, `task ${id} stays outside the agent board`);
+      await page.waitForFunction((history) => [901, 906].every(id => !!document.querySelector(`[data-tq-board-column="agentdone"] [data-tq-board-task="${id}"]`) === history), {}, history);
+      for (const id of [902, 903, 904, 905, 908]) assert.ok(await page.$(`[data-tq-board-task="${id}"]`), `task ${id} stays visible`);
+      assert.equal(await page.$('[data-tq-board-task="907"]'), null, "dropped tasks are not completed work");
     };
-    await page.waitForSelector('[data-tq-board-task="902"]'); await check(false);
-    for (const value of ["all", "today", "all"]) {
+    await page.waitForSelector('[data-tq-board-task="902"]'); await check(true);
+    for (const value of ["today", "all"]) {
       await page.click(filter);
       await page.waitForSelector(`[role=option][data-value="${value}"]`, { visible: true });
       await page.click(`[role=option][data-value="${value}"]`);
