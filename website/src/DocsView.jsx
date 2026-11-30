@@ -25,10 +25,9 @@ import { meter } from "./docMeter.js";
 import { TaskuaryMark } from "./ui.jsx";
 import { plural } from "./timeWords.js";
 import { fmtDate } from "./dates.js";
-import { t } from "./i18n.js";
+import { t, translateDescriptor as displayMessage } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
-const localMessage = (source, values) => ({ source, values });
-const displayMessage = (value) => typeof value === "string" ? value : t(value.source, value.values);
+const localMessage = (source, values = {}) => ({ source, values });
 
 const DOCS = {
   soul: { label: "SOUL.md", icon: <AutoStoriesIcon sx={{ fontSize: 19, color: "var(--tq-link, #55697a)" }} />,
@@ -515,7 +514,7 @@ export default function DocsView({ sel = null, onSel = null, onCatalog = null, c
       )}
 
       <Box sx={{ minWidth: 0, display: "flex", flexDirection: "column", minHeight: 0 }}>
-        {err && <Alert severity="error" onClose={() => setErr("")} sx={{ mb: 1.5, flexShrink: 0 }}>{err}</Alert>}
+        {err && <Alert severity="error" onClose={() => setErr("")} sx={{ mb: 1.5, flexShrink: 0 }}>{displayMessage(err)}</Alert>}
         <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, mb: 1.5, flexShrink: 0, flexWrap: { xs: "wrap", md: "nowrap" } }}>
           {/* on a phone the title takes its own line; beside four buttons it was 45px wide */}
           <Box sx={{ flex: 1, minWidth: 0, flexBasis: { xs: "100%", md: "auto" } }}>

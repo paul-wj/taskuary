@@ -69,7 +69,7 @@ import ReasonPanel from "./ReasonNetwork.jsx";
 import { DESKTOP_HOW } from "./newTask.js";
 import { viewResult } from "./pageView.js";
 import SetupWithAi from "./SetupWithAi.jsx";
-import { t } from "./i18n.js";
+import { t, translateDescriptor } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
 import { READ_META, READ_TYPES } from "./apiReads.js";
 import { cardKind, MAIL_CARDS } from "./connectSetup.js";
@@ -85,7 +85,8 @@ const LOCAL_ERROR = Symbol("local error");
 const message = (key, values) => ({ [LOCAL_MESSAGE]: true, key, values });
 const errorMessage = (error) => ({ [LOCAL_ERROR]: true, error });
 const displayMessage = (value) => value?.[LOCAL_ERROR] ? errorText(value.error) : value?.[LOCAL_MESSAGE]
-  ? t(value.key, Object.fromEntries(Object.entries(value.values || {}).map(([key, part]) => [key, displayMessage(part)]))) : value;
+  ? t(value.key, Object.fromEntries(Object.entries(value.values || {}).map(([key, part]) => [key, displayMessage(part)])))
+  : translateDescriptor(value);
 const testFailure = (error, fallback) => {
   const detailPresentation = errorPresentation(error, fallback);
   return { ok: false, detail: detailPresentation.message || detailPresentation.source, detailPresentation };

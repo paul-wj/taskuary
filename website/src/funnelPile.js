@@ -165,7 +165,7 @@ export const receiptChips = (m) => {
   const own = chipsOf(m);
   return [...own,
     ...(m?.tid && !own.some((c) => c.verb === "open" || c.verb === "opentask") ? [{ verb: "opentask", tid: m.tid, label: m.ref ? t("Open {ref}", { ref: m.ref }) : t("Open the task") }] : []),
-    ...(m?.status === "error" ? [{ verb: "bug", text: m.text_i18n ? translateDescriptor(m.text_i18n) : m.uiSource ? t(m.uiSource, m.uiValues) : m.text, label: label("report_bug") }] : [])];
+    ...(m?.status === "error" ? [{ verb: "bug", text: m.text_i18n ? translateDescriptor(m.text_i18n) : m.uiSource ? translateDescriptor({ source: m.uiSource, values: m.uiValues }) : m.text, label: label("report_bug") }] : [])];
 };
 // A card whose verb was pressed is put down at once (`done`), not when the next card arrives: the
 // settle and the next pick take a second, and a card still standing there gets pressed twice (the

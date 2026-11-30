@@ -358,7 +358,7 @@ function Decision({ review: r, closeout, onChanged, onOpenTask, onMarkDone = nul
   const off = busy || drafting;
   useEffect(() => {
     if (job?.state === "done") onChanged?.();
-    if (job?.state === "failed") setErr({ key: "The draft could not be written - {error}. Write it here, or Draft with AI again.", params: { error: job.error_i18n || job.error } });
+    if (job?.state === "failed") setErr({ source: "The draft could not be written - {error}. Write it here, or Draft with AI again.", values: { error: job.error_i18n || job.error } });
   }, [job]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // ...the press ASKS ONCE, before anything is posted (the owner, 2026-11-08: Send stays lit): "This still has [ROOM]. Send anyway?" with Send
@@ -399,7 +399,7 @@ function Decision({ review: r, closeout, onChanged, onOpenTask, onMarkDone = nul
       reloadGh(); onChanged?.();
     } catch (e) {
       if (timedOut(e)) onChanged?.();       // no answer in a minute: the review's own delivery state says where it stands
-      else setErr(e?.response?.data?.detail || { key: "That didn't go through - nothing was sent. Try the button again." });
+      else setErr(e?.response?.data?.detail || { source: "That didn't go through - nothing was sent. Try the button again.", values: {} });
     }
     finally { acted(no(id)); }          // the Advisor reads the item again: what it advised has been done, or failed
     setBusy(false);
@@ -476,7 +476,7 @@ function Decision({ review: r, closeout, onChanged, onOpenTask, onMarkDone = nul
       // NO ANSWER IN A MINUTE is not "nothing was sent": the server may be sending still. The card reads the review again and its
       // DeliveryState draws Sending… or Check delivery (reviewDeliveryState) - the check it already has, not a line of ours
       if (timedOut(e)) onChanged?.();
-      else setErr(e?.response?.data?.detail || { key: "That didn't go through - nothing was sent. Try the button again." });
+      else setErr(e?.response?.data?.detail || { source: "That didn't go through - nothing was sent. Try the button again.", values: {} });
     }
     finally { acted(no(verb === "approve" && shut ? "send_close" : verb)); }
     setBusy(false);
@@ -496,7 +496,7 @@ function Decision({ review: r, closeout, onChanged, onOpenTask, onMarkDone = nul
     if (delivery.frozen) return;
     setBusy(true);
     try { await api.post(`/api/reviews/${r.ReviewId}/release`); onChanged?.(); }
-    catch (e) { setErr(e?.response?.data?.detail || { key: "Could not release it" }); }
+    catch (e) { setErr(e?.response?.data?.detail || { source: "Could not release it", values: {} }); }
     setBusy(false);
   };
 
@@ -563,7 +563,7 @@ function Decision({ review: r, closeout, onChanged, onOpenTask, onMarkDone = nul
   const doneAnyway = async () => {
     setBusy(true); setErr("");
     try { if (onMarkDone) await onMarkDone(); else { await runOperation(api, "task.complete", r.TaskId); onChanged?.(); } }
-    catch (e) { setErr(e?.message || e?.response?.data?.detail || { key: "{close} didn't go through." }); }
+    catch (e) { setErr(e?.message || e?.response?.data?.detail || { source: "{close} didn't go through.", values: { close } }); }
     setBusy(false);
   };
   // ITS CHANNEL IS NOT CONNECTED (the owner, 2026-11-08): the card says so and its one move is Connect, which opens that connection's card -
@@ -662,7 +662,7 @@ function Decision({ review: r, closeout, onChanged, onOpenTask, onMarkDone = nul
       fields={r.DraftText ? [{ key: "draft", type: "text", value: r.DraftText.slice(0, 300), dim: true }] : []}
       press={[{ id: no("release"), label: "Answer now anyway", tone: "s", disabled: off || delivery.frozen, run: release },
         ...(onOpenTask ? [{ id: no("open"), label: "Open the task", tone: "q", run: () => onOpenTask(r.TaskId) }] : [])]}
-      under={err && <Alert severity="error" sx={{ mt: 1 }} onClose={() => setErr("")}>{err}</Alert>} />);
+      under={err && <Alert severity="error" sx={{ mt: 1 }} onClose={() => setErr("")}>{translateDescriptor(err)}</Alert>} />);
 
   // THE ONE CARD IN EVERY STATE (Artifact ReviewCard): waiting, going, sent, done, not sent - the same component where it stood, its words
   // read-only once it went and its press row turned to what the press did. Never a second card swapped in at the press (the owner, 2026-11-17:
@@ -751,7 +751,7 @@ function Decision({ review: r, closeout, onChanged, onOpenTask, onMarkDone = nul
         {why && !warnTop && String(lit || "").startsWith(`${r.ReviewId}:`) && <Typography component="span" data-tq-lit-why="" variant="body2"
           sx={{ alignSelf: "center", color: "var(--tq-link, #55697a)", fontSize: 12.5, minWidth: 0, overflowWrap: "anywhere" }}>{why}</Typography>}</>}
       before={!shut && <>
-        {err && <Alert severity="error" onClose={() => setErr("")} sx={{ mb: 1 }}>{err}</Alert>}
+        {err && <Alert severity="error" onClose={() => setErr("")} sx={{ mb: 1 }}>{translateDescriptor(err)}</Alert>}
         {/* ...ONE FAILURE, SAID ONCE ON THE CARD (round 3, 2026-11-22): where the failure block stands, it says it - and the banner goes */}
         {!going && delivery.line && !failure?.unknown && <Alert severity={delivery.state === "unknown" ? "warning" : "info"} sx={{ mb: 1 }}>{delivery.line}</Alert>}
         <ApprovalInterrupt it={interrupt} onResolve={(choice) => {
@@ -856,7 +856,7 @@ export function FillLink({ tid }) {
   };
   return <>or <a href="#" onClick={go} data-tq-signin-link="" style={{ color: "var(--tq-link, #41525f)", textDecoration: "underline", textUnderlineOffset: 2 }}
     title="A one-time page to type the sign-in - Taskuary types it into the browser and the agent never sees it">fill it in securely</a>
-    {err && <span role="alert" style={{ color: "var(--tq-danger, #8a2f2f)" }}> - {err}</span>}</>;
+    {err && <span role="alert" style={{ color: "var(--tq-danger, #8a2f2f)" }}> - {translateDescriptor(err)}</span>}</>;
 }
 
 // AN ACT A CONNECTOR DECLARES (the owner, 2026-11-05: "each connector should have settings what the action view looks like no?"): a post with its

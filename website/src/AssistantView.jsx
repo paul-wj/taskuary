@@ -1014,7 +1014,7 @@ function Line({ m, lastBrief = false, live, last, moves = false, actions, fresh,
     </div>
   );
   if (m.role === "receipt") return (
-    <div className="tq-msg receipt"><span /><div className="body">{m.status === "warn" ? "" : m.status && m.status !== "done" ? "✗ " : "✓ "}{m.text_i18n ? translateDescriptor(m.text_i18n) : m.uiSource ? t(m.uiSource, m.uiValues) : m.text}{pressedOf(m) && <Pressed label={pressedOf(m)} note={pressedNoteOf(m)} />}
+    <div className="tq-msg receipt"><span /><div className="body">{m.status === "warn" ? "" : m.status && m.status !== "done" ? "✗ " : "✓ "}{m.text_i18n ? translateDescriptor(m.text_i18n) : m.uiSource ? translateDescriptor({ source: m.uiSource, values: m.uiValues }) : m.text}{pressedOf(m) && <Pressed label={pressedOf(m)} note={pressedNoteOf(m)} />}
       {/* a receipt can carry the walk's own word: a sweep puts the table down and OFFERS Next rather
           than jumping to the next thing by itself (the owner, 2026-09-11). Same strip, same buttons.
           ...and its Open and Report this bug go there too: a button in the line is against "no button in line ever" (2026-10-06),
@@ -1041,7 +1041,7 @@ function Line({ m, lastBrief = false, live, last, moves = false, actions, fresh,
     : c?.kind === "setup" ? "setup" : c?.kind === "walk" ? "walk" : c?.kind === "firstrun" ? "firstrun" : (m.proposal || c?.kind === "proposal") ? "proposal" : cardFor(c);
   // the short line only over a LIVE card, which shows the brief and the repository itself; one read back from
   // history carries only its heading, so there the sentence is still the only place the brief is written
-  const text = kind === "proposal" ? proposalSay(m.proposal?.say_card || m.text, m.proposal || c, live) : m.text_i18n ? translateDescriptor(m.text_i18n) : m.uiSource ? t(m.uiSource, m.uiValues) : m.text;
+  const text = kind === "proposal" ? proposalSay(m.proposal?.say_card || m.text, m.proposal || c, live) : m.text_i18n ? translateDescriptor(m.text_i18n) : m.uiSource ? translateDescriptor({ source: m.uiSource, values: m.uiValues }) : m.text;
   // From the DURABLE turn, never from `fresh`: the vocabulary was chosen when the line was written and
   // is recorded with it, while a pile refresh rebuilds the live item WITHOUT chips - reading them off
   // `fresh` made the words vanish on the next poll. A verb that has since stopped applying is refused

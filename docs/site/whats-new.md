@@ -2,6 +2,10 @@
 
 What each release changed, newest first. Ask the Assistant "what changed in the last update?" and it reads this page.
 
+## Unreleased
+
+- Task and document load failures show a localized error without replacing the view. Report run notices and review errors render as text in either language.
+
 ## 0.4.6.8 - 2026-11-27
 
 - A sender-verification result counts only above the hop the receiving server wrote

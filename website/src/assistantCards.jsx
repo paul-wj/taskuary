@@ -525,7 +525,7 @@ function ReportTurn({ mid, revision, name }) {
   const raw = cleanText(doc?.BodyText || ""), cut = raw.indexOf("\n--- raw data ---"), text = noImages(cut >= 0 ? raw.slice(0, cut) : raw);
   const v = useMemo(() => reportView(text, name), [text, name]);
   if (!doc) return <div className="tq-card-excerpt">…</div>;
-  if (doc.error) return <div className="tq-card-err">{doc.error}</div>;
+  if (doc.error) return <div className="tq-card-err">{shownErr(doc.error)}</div>;
   return <>{isMorning(doc) ? <Artifact style={{ padding: 16 }}><DigestText text={text} sourceId={digestOf(doc)} /></Artifact> : <ViewSpec spec={v.spec} />}
     <Attachments messageId={mid} dense skip={v.owns} /></>;
 }

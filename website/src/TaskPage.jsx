@@ -2979,7 +2979,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
         <Box sx={{ ...frameInner, display: "flex", flexDirection: "column",
           ...(canvas ? { boxSizing: "border-box", flex: "1 1 auto", minHeight: 0 } : { height: "100%" }) }}>
           {/* this view's own errors - they were drawn over the list column when the two were one component */}
-          {err && <Alert severity="error" onClose={() => { setErr(""); setStartFail(null); }} sx={{ mb: 1, flexShrink: 0 }}>{err}
+          {err && <Alert severity="error" onClose={() => { setErr(""); setStartFail(null); }} sx={{ mb: 1, flexShrink: 0 }}>{displayMessage(err)}
             {startFail && startFail.text === err && <FailWays fail={startFail} onRetry={() => { const go = startFail.again; setErr(""); setStartFail(null); go?.(); }} />}</Alert>}
           {!t || !chatIn ? (
             // ...AND ON THE TABLE IT HOLDS THE VIEW'S ROOM (G8): a view with no pane is only as tall as what it draws (CanvasItem), so the

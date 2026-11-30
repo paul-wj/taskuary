@@ -736,7 +736,7 @@ export default function ReportsView({ onOpenTask = null, browse = null, browseSt
           onClick={() => { setQ(""); setDraft(null); setBucket("new-agent"); }} sx={workflowOverview ? { background: GRADIENT } : {}}>{t("New routine")}</Button>
       </Box>
       {/* ...Run due now's word, under the row of buttons it was pressed in - a row's own press is said on that row (rowPress) */}
-      {note && <Typography variant="body2" sx={{ mt: -1, mb: 1.5, fontSize: 12.5, color: note.ok ? DIM : "var(--tq-danger, #6b2733)" }}>{note.detail}</Typography>}
+      {note && <Typography variant="body2" sx={{ mt: -1, mb: 1.5, fontSize: 12.5, color: note.ok ? DIM : "var(--tq-danger, #6b2733)" }}>{displayMessage(note.detail)}</Typography>}
       <UndoLine kinds={["report", "workflow", "dashboard"]} onRestored={load} />
       {!workflowOverview && !dashOverview && <SetupWithAi kind="report" sx={{ mb: 2 }} onOpen={() => { setDraft(null); setBucket("new-report"); }} />}
       {dashOverview && <SetupWithAi kind="dashboard" sx={{ mb: 2 }} onOpen={() => { setDashDraft(null); setBucket("new-dashboard"); }} />}

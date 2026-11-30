@@ -25,7 +25,7 @@ import { needsYou, matchFor, CHIP_MOVE } from "./assistantGame.js";
 import { label as btn, VERBS } from "./buttons.js";
 import { openAppLink } from "./appLinks.js";
 import { restartBridge } from "./waBridge.js";
-import { t } from "./i18n.js";
+import { t, translateDescriptor } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
 
 export const G = { bg: "rgba(20,24,30,.9)", line: "rgba(255,255,255,.1)", ink: "#f3f1ec", dim: "#aeb6bf", faint: "#7c8590",
@@ -33,7 +33,10 @@ export const G = { bg: "rgba(20,24,30,.9)", line: "rgba(255,255,255,.1)", ink: "
 export const glass = { bgcolor: G.bg, color: G.ink, border: `1px solid ${G.line}`, borderRadius: "14px",
   boxShadow: "0 18px 50px rgba(10,14,20,.35)", backdropFilter: "blur(10px)" };
 export const errText = (e) => (typeof e === "string" ? e : e?.response?.data?.detail || e?.message) || "that did not go through";
-const displayError = (e) => (typeof e === "string" ? e : e?.response?.data?.detail || e?.message) || t("that did not go through");
+const displayError = (e) => {
+  const detail = typeof e === "string" ? e : e?.response?.data?.detail || e?.message;
+  return detail?.source ? translateDescriptor(detail) : detail || t("that did not go through");
+};
 const field = { width: "100%", boxSizing: "border-box", bgcolor: "rgba(0,0,0,.25)", color: G.ink, border: `1px solid ${G.line}`,
   borderRadius: "8px", p: 0.9, fontSize: 12.5, fontFamily: "inherit", resize: "vertical" };
 const chipText = (chip, field) => {
@@ -184,7 +187,7 @@ function Draft({ item, busy, play }) {
           <Btn disabled={!!busy || drafting} onClick={redraft} title={t("Taskuary rewrites the draft - nothing is sent")}>{drafting ? t("Drafting…") : t("✍ Redraft")}</Btn>
         </Box>
       </>}
-      {err && <Typography sx={{ fontSize: 11.5, color: G.red, mt: 0.5 }}>{err.error ? displayError(err.error) : t("The draft could not be written - {error}. Write it here, or redraft.", { error: err.draftError })}</Typography>}
+      {err && <Typography sx={{ fontSize: 11.5, color: G.red, mt: 0.5 }}>{err.error ? displayError(err.error) : translateDescriptor({ source: "The draft could not be written - {error}. Write it here, or redraft.", values: { error: err.draftError } })}</Typography>}
     </Box>
   );
 }
