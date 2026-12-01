@@ -3945,6 +3945,38 @@ function ActionDefaults({ type, cfg, setCfg, tick }) {
   </Box>;
 }
 
+function ObsidianExportSettings({ conn, cfg, reload }) {
+  const [cutoff, setCutoff] = useState(() => {
+    if (cfg.export_since) return cfg.export_since;
+    const date = new Date();
+    date.setDate(date.getDate() - 90);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [enabled, setEnabled] = useState(cfg.export_enabled === true);
+  const save = async () => {
+    setSaving(true); setError("");
+    try {
+      await api.post("/api/connectors", { ConnectorId: conn.ConnectorId,
+        ConfigPatch: { export_enabled: !enabled, ...(!enabled ? { export_since: cutoff } : {}) } });
+      setEnabled(!enabled);
+      await reload();
+    } catch (e) { setError(errorText(errorPresentation(e, "Could not save Obsidian export settings."))); }
+    finally { setSaving(false); }
+  };
+  return <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+    <Typography variant="subtitle2">{t("Obsidian task export")}</Typography>
+    <Typography variant="caption" sx={{ color: DIM }}>{t("One-way export writes task Markdown to the vault. Open tasks are included regardless of date. Review the vault's sharing and sync settings before enabling.")}</Typography>
+    <TextField type="date" size="small" label={t("Export history from")} value={cutoff} disabled={enabled || saving}
+      onChange={(event) => setCutoff(event.target.value)} InputLabelProps={{ shrink: true }} />
+    <Button size="small" variant="outlined" onClick={save} disabled={saving || (!enabled && (!cutoff || !conn.Active || !cfg.vault))}>
+      {t(enabled ? "Disable task export" : "Enable task export")}
+    </Button>
+    {error && <Typography role="alert" color="error">{error}</Typography>}
+  </Box>;
+}
+
 function DataDetail({ conn: savedConn, meta, sources: savedSources = [], reload, onBack: leave, onCreated, byType = {}, onConnected }) {
   // as on a channel card, every field saves itself: what each discovered object is used for through the draft, the boxes on their own
   const draft = useCardDraft(savedConn, savedSources, reload);
@@ -4026,6 +4058,7 @@ function DataDetail({ conn: savedConn, meta, sources: savedSources = [], reload,
               back, so the box is empty and says it is saved - typed, it replaces the stored one */}
           {meta.fields.map((f) => <ConfigField key={f[1]} conn={conn} field={f} cfg={cfg} setCfg={setCfg} tick={boxes.tick(f[1])} onBlur={boxes.flush}
             {...(f[1] === "conn_str" && !(conn.WriteOnlyKeys || []).includes(f[1]) ? { multiline: true, minRows: 2 } : {})} />)}
+          {conn.Type === "obsidian" && <ObsidianExportSettings key={conn.ConnectorId} conn={conn} cfg={parse(conn.ConfigJson)} reload={reload} />}
           {meta.apis && <ApiDots apis={meta.apis} cfg={cfg} setCfg={setCfg} />}
           <ActionDefaults type={conn.Type} cfg={cfg} setCfg={setCfg} tick={boxes.tick} />
           {!meta.noSecret && <TextField label={meta.secretLabel ? (conn.HasSecret ? t("{label} — saved, type to replace", { label: t(meta.secretLabel) }) : t(meta.secretLabel)) : meta.secretLabel}

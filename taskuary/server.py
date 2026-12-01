@@ -327,11 +327,17 @@ async def _lifespan(_app):
     threading.Thread(target=share_start, name='taskuary-share-start', daemon=True).start()   # links on: their own port
     from . import awake
     awake.start(store)             # the computer stays awake while an agent or a workflow runs, and only then (awake.py)
+    from .obsidian_host import BridgeHost
+    bridge_host = BridgeHost(store, config.home(), f"http://127.0.0.1:{cfg['server']['port']}")
+    _app.state.obsidian_bridge = bridge_host
     try:
+        bridge_host.refresh()
         with hubcompletion.watch(store):
             async with processing_all.membership_lifecycle(store):
                 yield
     finally:
+        _app.state.obsidian_bridge = None
+        bridge_host.stop()
         t = _WALK_THREAD[0]
         if t is not None and t.is_alive(): t.join(WALK_WAIT)   # never close the store under it
         _WALK_READY.set()
@@ -1341,6 +1347,76 @@ def tasks(status: str = None, active: bool = False, q: str = None):
                       # what the task IS right now - the one state the list's chip and the Board's column both draw (T1-T9)
                       'State': taskstate.state(store, t, sessions.get(t['TaskId']), qs.get(t['TaskId']))}
                      for t in store.list_tasks(status, active_only=active, q=q, also=rail)]}
+
+
+def _obsidian_bridge():
+    return getattr(app.state, 'obsidian_bridge', None) if not demo.enabled() else None
+
+
+@app.get('/api/obsidian/status')
+def obsidian_sync_status(request_id: str = None):
+    host = _obsidian_bridge()
+    if host is not None:
+        return host.status(request_id)
+    return {'status': 'unknown_request'} if request_id else {'enabled': False, 'running': False}
+
+
+@app.post('/api/obsidian/sync', status_code=202)
+def obsidian_sync(body: dict = None):
+    host = _obsidian_bridge()
+    if host is None:
+        raise HTTPException(409, 'export_disabled')
+    ticket = host.request_sync((body or {}).get('task_id'))
+    if not ticket['accepted']:
+        raise HTTPException(422 if ticket['error'] == 'invalid_task_id' else 409, ticket['error'])
+    return ticket
+
+
+@app.get('/api/task-graph')
+def task_graph(mode: str = 'global', task_id: int = None, since: str = None, until: str = None,
+               status: str = None, project: int = None, relations: str = None, group: str = None, page: int = 1):
+    from datetime import date
+    from . import taskgraph
+
+    kinds = taskgraph.RELATIONS if relations is None else tuple(filter(None, relations.split(',')))
+    if set(kinds) - set(taskgraph.RELATIONS):
+        raise HTTPException(422, 'Unknown relationship type')
+    if mode == 'local':
+        if task_id is None or task_id < 1:
+            raise HTTPException(422, 'A positive task ID is required')
+        result = taskgraph.local(store, task_id, kinds)
+        if result is None:
+            raise HTTPException(404, 'Task not found')
+        sessions = {session.get('taskId'): session for session in hub_term.live_sessions(tail=0, details=False)}
+        for node in result['nodes']:
+            if node['type'] != 'task':
+                continue
+            tid = node['task_id']
+            row = store.get_task(tid)
+            if row is not None:
+                node['state'] = taskstate.state(store, row, sessions.get(tid), store.get_dispatch(tid))
+        return result
+    if mode != 'global' or page < 1 or (project is not None and project < 1):
+        raise HTTPException(422, 'Invalid graph mode, project or page')
+    if status is not None and status not in ('open', 'in_progress', 'waiting', 'done', 'dropped'):
+        raise HTTPException(422, 'Unknown task status')
+    try:
+        for day in (since, until):
+            if day is not None and date.fromisoformat(day).isoformat() != day:
+                raise ValueError
+    except ValueError:
+        raise HTTPException(422, 'Dates must use YYYY-MM-DD') from None
+    if since and until and since > until:
+        raise HTTPException(422, 'Start date must not follow end date')
+    if group not in (None, 'other'):
+        try:
+            group = int(group)
+            if group < 0:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, 'Unknown graph group') from None
+    return taskgraph.global_view(store, since=since, until=until, status=status, project=project,
+                                 relations=kinds, group=group, page=page)
 
 
 @app.get('/api/search')
@@ -8667,6 +8743,8 @@ def save_connector(body: ConnectorBody):
     # re-ENABLING the connector re-runs discovery too (refreshes the SOUL.md repo map,
     # incl. README summaries for repos with no description)
     c = store.get_connector(cid, with_secret=True) or {}
+    if c.get('Type') == 'obsidian' and (host := _obsidian_bridge()) is not None:
+        host.refresh()
     if c.get('Type') == 'github' and c.get('Secret') and ('Secret' in fields or fields.get('Active')):
         try:
             from .channels import github_discover
@@ -8714,6 +8792,8 @@ def connector_reset(cid: int):
             try: bridge = wabridge.forget(store.get_connector(cid, with_secret=True) or c)
             except Exception as e: logger.warning(f'wa bridge: the pairing was not removed with the card: {e}'); bridge = {'unpaired': False, 'why': str(e)}
     out = recentlydeleted.remove_connection(store, cid, c.get('Name') or c['Type'])
+    if c['Type'] == 'obsidian' and (host := _obsidian_bridge()) is not None:
+        host.refresh()
     if bridge is not None: out['bridge'] = bridge
     store.audit('connector', cid, 'reset', ACTOR, detail={'type': c['Type']})
     from .docsync import sync_connections

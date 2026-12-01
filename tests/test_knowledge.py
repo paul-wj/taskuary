@@ -100,6 +100,15 @@ class ReindexTests(unittest.TestCase):
         (self.tmp / 'empty.txt').write_text('', encoding='utf-8')
         self.cid = _card(self.s, {'folders': str(self.tmp)})
 
+    def test_existing_index_hits_disappear_when_a_folder_is_marked_as_export(self):
+        self.assertEqual(kb.reindex(self.s, self.cid)['docs'], 2)
+        self.assertTrue(kb.search(self.s, 'Parking permits'))
+        (self.tmp / 'sub' / '.taskuary-export.json').write_text(
+            '{"install_id":"example-install","export_dir":"sub","schema":1}', encoding='utf-8')
+        self.assertEqual(kb.search(self.s, 'Parking permits'), [])
+        self.assertTrue(kb.search(self.s, 'Refund policy'))
+        self.assertEqual(kb.reindex(self.s, self.cid)['removed'], 1)
+
     def test_a_folder_is_indexed_once_and_only_changes_are_reread(self):
         r = kb.reindex(self.s, self.cid)
         self.assertEqual((r['indexed'], r['skipped'], r['removed'], r['docs'], r['sources']), (2, 1, 0, 2, 1))   # the empty file is skipped

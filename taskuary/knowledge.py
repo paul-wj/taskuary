@@ -174,13 +174,18 @@ def _label(src: dict) -> str: return f"{src['kind']}:{src.get('site', '') + '/' 
 
 def _walk_folder(src: dict, exts: tuple):
     """(relpath, name, modified, size, load) for every readable document under a local folder."""
+    from .obsidian_bridge.ownership import is_exported, read_marker
     root = Path(src['path'])
     if not root.is_dir(): raise RuntimeError(f'folder does not exist: {root}')
     for dirpath, dirs, files in os.walk(root):
+        if is_exported(Path(dirpath) / '_'):
+            dirs.clear(); continue
         dirs[:] = [d for d in dirs if not d.startswith('.') and d not in ('node_modules', '__pycache__', 'venv', '.venv')]
+        dirs[:] = [d for d in dirs if not read_marker(Path(dirpath) / d)]
         for f in files:
             if f.startswith('~$') or '.' not in f or f.lower().rsplit('.', 1)[-1] not in exts: continue
             p = Path(dirpath) / f
+            if p.is_symlink() and is_exported(p): continue
             try: st = p.stat()
             except OSError: continue
             if st.st_size > MAX_BYTES: continue
@@ -295,10 +300,12 @@ def _query(text: str, most: int = 40) -> str:
 
 def search(store, text: str, limit: int = 8, connector_id=None) -> list:
     """Ranked passages for a question or a thread: [{'name','path','source','modified','snippet','score'}]."""
+    from .obsidian_bridge.ownership import is_exported
     q = _query(text)
     hits = store.kb_search(q, limit, connector_id) if q else []
     if store.get_setting('kb_semantic', '0') == '1': hits = _hybrid(store, text, hits, limit, connector_id)
-    return [{**h, 'snippet': passage(h.pop('text', '') or '', h.get('snippet') or '')} for h in hits]
+    return [{**h, 'snippet': passage(h.pop('text', '') or '', h.get('snippet') or '')} for h in hits
+            if not (h['source'].startswith('folder:') and is_exported(Path(h['source'][7:]) / h['path']))]
 
 
 def _hybrid(store, text: str, keyword: list, limit: int, connector_id=None) -> list:

@@ -15,6 +15,7 @@ export const OPEN_SEARCH = "tq-search-open";
 export const appLink = (href) => {
   const h = String(href || "").trim();
   if (h === SETUP) return h;
+  if (/^#console(?:&|$)/.test(h)) return h;
   if (!h.startsWith("#") || /^#task=/.test(h)) return null;
   const req = canvasRequestFromHash(h);
   return req && req.kind === "browse" ? h : null;

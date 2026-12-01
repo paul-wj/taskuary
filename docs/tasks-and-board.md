@@ -13,6 +13,22 @@ choices load separately for agent controls.
 Pane action toolbars use compact 28px buttons inside their fixed 44px headers, including on
 touch-capable desktops. The global 44px coarse-pointer minimum still applies outside these toolbars.
 
+## Control center
+
+The relationship graph is read-only and does not require Developer mode, an agent, or an Obsidian vault.
+It starts with all readable tasks, including completed, dropped, and unconnected tasks. A large result
+groups tasks by confirmed project; open a group to page through its tasks. A local graph shows one hop
+around the selected task. Open a task or published Skill to use its existing controls.
+
+Obsidian export is separate and off by default. To enable it, save the vault folder on the Obsidian
+connection card and confirm the history start date. Open tasks are included regardless of date. From the
+control center, request a full export or sync the focused task and check the result after it finishes.
+The bridge updates generated Markdown; it does not import note changes or change task state. To keep
+unrelated and previously exported notes out of the same search results, the knowledge base and
+Obsidian reader skip marked export directories by default. Disabling export keeps existing notes.
+
+## Task state rules
+
 ```mermaid
 flowchart LR
   T["A task"] --> L{"A live session?"}

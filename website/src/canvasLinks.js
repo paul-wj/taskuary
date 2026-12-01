@@ -168,7 +168,9 @@ export function hashFor(area, s = {}) {
 // ...and the Board, the one full-screen view, by its own address (BOARD): no canvas request, so nothing else reads it as a page
 export const BOARD = "#board";
 export function placeOf(hash) {
-  if (String(hash || "").trim() === BOARD) return BOARD;
-  const r = canvasRequestFromHash(hash);
+  const h = String(hash || "").trim();
+  if (h === BOARD) return BOARD;
+  if (/^#console(?:&|$)/.test(h)) return h;
+  const r = canvasRequestFromHash(h);
   return !r ? "" : r.kind === "task" ? `#task=${r.tid}` : r.kind === "msg" ? `#msg=${r.mid}` : r.kind === "new" ? "#new-task" : hashFor(r.area, r.state);
 }

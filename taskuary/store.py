@@ -2381,6 +2381,9 @@ class SQLiteStore:
             held[key] = (kinds, payload)
             return
         try:
+            notice = getattr(self, '_task_change_notice', None)
+            if notice is not None and 'task-changed' in kinds and payload.get('task_id') and payload.get('seq') is not None:
+                notice(payload['task_id'])
             # The Assistant pile is expensive to assemble, so its normal reads use a long cache.
             # Any durable feed/task change invalidates that cache before the websocket wakes the
             # views: new provider messages stay immediate without every open tab rebuilding it.

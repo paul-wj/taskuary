@@ -14,6 +14,7 @@ import { ThemeToggle } from "./AppThemeProvider.jsx";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import GridViewIcon from "@mui/icons-material/GridViewOutlined";
 import SportsEsportsIcon from "@mui/icons-material/SportsEsportsOutlined";
+import AccountTreeIcon from "@mui/icons-material/AccountTree";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import PowerSettingsNewIcon from "@mui/icons-material/PowerSettingsNew";
 import api from "./api";
@@ -25,6 +26,7 @@ import { fmtStamp } from "./dates.js";
 import { ACCENT, ALERT, BG, BORDER, DIM, FAINT, INK, PANEL, GRADIENT, BRAND } from "./theme.jsx";
 import { lazyView } from "./lazyView.jsx";
 const BoardView = lazyView(() => import("./BoardView.jsx"));   // the Board is a tab away from the first screen
+const TaskGraphConsole = lazyView(() => import("./TaskGraphConsole.jsx"));
 import { BOARD, canvasRequestFromHash } from "./canvasLinks.js";
 import { readLists } from "./connectorLists.js";
 // a link to Connections asks for its lists the moment the address is read - not once the canvas, its chunk and Connections' own
@@ -79,8 +81,9 @@ const AssistantGame = React.lazy(() => import("./AssistantGame.jsx"));
 // Assistant IS the app - its sidebar drives the work and its canvas shows a task, an agent, a connector, a setting or a
 // report inside the conversation - and the Board, the agents and their wall, is the one full-screen view, reached from the
 // top bar. Every old destination still lands: go("Connections") and #connector=... open that card in the canvas.
-const VIEWS = ["Assistant", "Board"];
+const VIEWS = ["Assistant", "Board", "Console"];
 const BROWSED = { Reports: "reports", Connections: "connections", Settings: "settings", About: "about", Hub: "hub" };
+const CONSOLE_HASH = "#console";
 const DEMO_SETUP = { left: 0 };      // the static demo: nothing to finish, so the plain Setup pill the finished app shows
 const SUPPORT_URL ="https://github.com/ldbumble/taskuary/issues/new/choose";
 
@@ -383,7 +386,7 @@ export default function TaskHubPage() {
   // conversation, feed and funnel all fetched before #task=356 (or a report) was allowed to load.
   // On a busy live session that left the requested page looking completely blank for many seconds.
   // ...and the BOARD is a place of its own (#board): it wrote no address, so Back from a task opened on it never brought it back (2026-10-26)
-  const [tab, setTab] = useState(() => (window.location.hash === BOARD ? "Board" : "Assistant"));
+  const [tab, setTab] = useState(() => (window.location.hash === BOARD ? "Board" : window.location.hash === CONSOLE_HASH || window.location.hash.startsWith(`${CONSOLE_HASH}&`) ? "Console" : "Assistant"));
   // Navigation needs only the setting, never /api/agents' synchronous CLI model discovery.
   const { developer_mode: devMode, known: capabilitiesRead } = useCapabilities();
   useEffect(() => { if (capabilitiesRead && !devMode && tab === "Board") { setTab("Assistant"); tabRef.current = "Assistant"; recordPlace("", "replace"); } }, [capabilitiesRead, devMode, tab]);
@@ -497,13 +500,14 @@ export default function TaskHubPage() {
   // to its landing (Connectors out of a card, Settings to its first page) instead of doing nothing
   const [reset, setReset] = useState(0);
   const go = (t) => {
-    if (t === "Timeline" || t === "Tasks") t = "Assistant";       // the rail is the Timeline and the task list now
-    // a page that used to be a tab opens as its browse card in the canvas
+    if (t === "Timeline" || t === "Tasks") t = "Assistant";
     if (BROWSED[t]) { ask({ kind: "browse", area: BROWSED[t] }); t = "Assistant"; }
     if (!VIEWS.includes(t)) t = "Assistant";
     if (t === tab) return;
-    // the Board is a step Back returns to, and leaving it for the chat is one too (the canvas writes its own place from there)
-    if (t === "Board") recordPlace(BOARD, "push"); else if (window.location.hash === BOARD) recordPlace("", "push");
+    if (t === "Console") recordPlace(CONSOLE_HASH, "push");
+    else if (t === "Board") recordPlace(BOARD, "push");
+    else if (tab === "Console") recordPlace("", "push");
+    else if (window.location.hash === BOARD) recordPlace("", "push");
     scrollAt.current[tab] = window.scrollY; setTab(t); tabRef.current = t;
     track("tab", t);
   };
@@ -556,6 +560,7 @@ export default function TaskHubPage() {
   // writes it more exactly, never as a new step
   useEffect(() => onPlace((h, back) => {
     if (h === BOARD) { setTab("Board"); tabRef.current = "Board"; return; }
+    if (h === CONSOLE_HASH || h.startsWith(`${CONSOLE_HASH}&`)) { setTab("Console"); tabRef.current = "Console"; return; }
     const req = canvasRequestFromHash(h, 0);
     readAhead(req);
     if (req || (back && !h)) { ask({ ...(req || { kind: "home" }), fromUrl: true }); setTab("Assistant"); tabRef.current = "Assistant"; }
@@ -627,6 +632,10 @@ export default function TaskHubPage() {
               for one question, and Task - rows opening on their own - is what a click in Chat already does. */}
           <ViewSwitch view={tab === "Board" ? "board" : asstGame ? "game" : "chat"} dev={devMode}
             onView={(v) => { if (v === "board") { go("Board"); return; } pickAsstGame(v === "game"); go("Assistant"); }} />
+          <Button size="small" startIcon={<AccountTreeIcon sx={{ fontSize: 17 }} />} aria-label={t("Control center")}
+            onClick={() => go("Console")} sx={{ whiteSpace: "nowrap", color: tab === "Console" ? ACCENT : DIM, fontWeight: tab === "Console" ? 700 : 500 }}>
+            {t("Control center")}
+          </Button>
           {/* SEARCH, on the top line (the owner, 2026-10-14) - from the Board it goes to the Assistant, whose rail owns the hits */}
           {/* ...on a phone too, as its icon at the line's end (SearchBar): it was display:none there (the 2026-10-19 UI walk) */}
           <Box sx={{ flex: 1, display: "flex", justifyContent: { xs: "flex-end", sm: "center" }, minWidth: 0, px: { xs: 0, md: 2 } }}>
@@ -690,6 +699,10 @@ export default function TaskHubPage() {
               <BoardView key={`b${tick}`} onOpenTask={openTask} active={tab === "Board"} />
             </Box>
           )}
+          {tab === "Console" && <Box sx={{ display: "block", width: "100%" }}>
+            <TaskGraphConsole onOpenTask={openTask} onOpenSkill={(slug) => openAppLink(`skills=library&open=skill:${encodeURIComponent(slug)}`)}
+              onNavigate={(hash, how) => recordPlace(hash, how)} />
+          </Box>}
         </Box>
         {/* The floating mark is gone (the owner, 2026-09-15: "we also don't need the taskuary image in
             bottom right corner anymore"). It was the same assistant the Assistant tab already is, and

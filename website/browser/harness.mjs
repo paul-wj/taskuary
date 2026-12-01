@@ -156,7 +156,7 @@ async function warmVite(ui, timeout = 240000) {
 // `fresh`: a first start on a machine with nothing set up instead of the demo world - its PATH holds only the system's own
 // folders and `bin` (a folder of fake CLIs, or none), so no AI tool of the machine running the test can be seen
 // `tour`: the canvas opens on the demo's tour, as a visitor's first view does (demo.opens) - off for the rest, written against the greeting
-export async function startHarness({ fresh = false, bin = "", tour = false, claudeConfigDir = "" } = {}) {
+export async function startHarness({ fresh = false, bin = "", tour = false, claudeConfigDir = "", largeGraph = false } = {}) {
   const backendPort = await freePort();
   const frontendPort = await freePort(new Set([backendPort]));
   if (backendPort === frontendPort || forbiddenPorts.has(backendPort) || forbiddenPorts.has(frontendPort)) {
@@ -243,6 +243,7 @@ export async function startHarness({ fresh = false, bin = "", tour = false, clau
       if (process.env.REAL_BROWSER && process.env.AGENT_BROWSER_EXECUTABLE_PATH) backendEnv.AGENT_BROWSER_EXECUTABLE_PATH = process.env.AGENT_BROWSER_EXECUTABLE_PATH;
     }
     delete backendEnv.TASKUARY_DEMO;
+    if (largeGraph) backendEnv.TASKUARY_FIXTURE_LARGE_GRAPH = "1";
     if (process.platform === "win32") delete backendEnv.Path;
   }
   let backend;

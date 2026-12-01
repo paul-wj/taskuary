@@ -27,6 +27,18 @@ class VaultTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'no vault folder'): obsidian.run({})
         with self.assertRaisesRegex(RuntimeError, 'not a folder'): obsidian.run({'vault': str(self.v / 'Inbox.md')})
 
+    def test_marked_exports_are_excluded_from_listing_search_and_direct_read(self):
+        exported = self.v / 'Taskuary'
+        (exported / 'Tasks').mkdir(parents=True)
+        (exported / '.taskuary-export.json').write_text(json.dumps({
+            'install_id': 'example-install', 'export_dir': 'Taskuary', 'schema': 1}), encoding='utf-8')
+        (exported / 'Tasks' / 'Release.md').write_text('mirror-only', encoding='utf-8')
+        cfg = {'vault': str(self.v)}
+        self.assertEqual(len(json.loads(obsidian.run(cfg)[1])), 2)
+        self.assertEqual(json.loads(obsidian.run({**cfg, 'search': 'mirror-only'})[1]), [])
+        with self.assertRaises(ValueError):
+            obsidian.run({**cfg, 'note': 'Taskuary/Tasks/Release'})
+
     def test_the_card_tests_and_a_report_reads_its_vault(self):
         s = MemoryStore(); c = s.get_connector_by_type('obsidian')
         s.save_connector({'ConnectorId': c['ConnectorId'], 'Active': 1, 'ConfigJson': json.dumps({'vault': str(self.v)})}, 't')

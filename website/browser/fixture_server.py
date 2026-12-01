@@ -646,6 +646,13 @@ async def run() -> None:
     from fixture_skills import install as install_skill_fixture
     install_skill_fixture(app, store)
     if FRESH: _install_fresh_routes(app, store)
+    if FRESH and os.environ.get("TASKUARY_FIXTURE_LARGE_GRAPH") == "1":
+        import json
+        with store.lock:
+            store.cx.executemany('INSERT INTO task (TaskId, Title, Status, ParentId, Checklist) VALUES (?, ?, ?, ?, ?)',
+                                 [(tid, f'Graph work {tid}', 'done' if tid <= 500 else 'open', (tid % 1000) + 1,
+                                   json.dumps([{'tid': ((tid + 1) % 1000) + 1}])) for tid in range(1, 1001)])
+            store.cx.commit()
     # ...the load harness (load-burst.mjs): its watching and its mail door, never set in CI
     if FRESH and os.environ.get("TASKUARY_FIXTURE_LOAD") == "1":
         from fixture_load import install as install_load

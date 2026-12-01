@@ -8,6 +8,8 @@ Nothing is written. A Knowledge base card pointed at the same folder indexes it 
 import json, os
 from pathlib import Path
 
+from .obsidian_bridge.ownership import is_exported
+
 MAX_NOTES, NOTE_CHARS, AROUND = 50, 20000, 160
 
 
@@ -22,9 +24,10 @@ def vault(cfg: dict) -> Path:
 def _inside(root: Path, f: Path) -> bool:
     try: r = f.resolve(); return r.is_relative_to(root) and not any(x.startswith('.') for x in r.relative_to(root).parts)
     except (OSError, ValueError): return False
-def notes(root: Path) -> list:
-    "The vault's notes, newest first - never a hidden folder's (.obsidian, .trash) nor a link out of the vault."
-    return sorted((f for f in root.rglob('*.md') if _inside(root, f)), key=lambda f: f.stat().st_mtime, reverse=True)
+def notes(root: Path, *, include_exports=False) -> list:
+    "The vault's notes, newest first; hidden paths and generated mirrors are excluded by default."
+    return sorted((f for f in root.rglob('*.md') if _inside(root, f)
+                   and (include_exports or not is_exported(f, boundary=root))), key=lambda f: f.stat().st_mtime, reverse=True)
 def _rel(root, f) -> str: return f.resolve().relative_to(root).as_posix()
 def _read(f) -> str: return f.read_text(encoding='utf-8', errors='replace')
 
@@ -32,13 +35,15 @@ def _read(f) -> str: return f.read_text(encoding='utf-8', errors='replace')
 def run(cfg: dict) -> tuple:
     """{"search": "budget"} finds notes with the word; {"note": "Projects/Q3.md"} reads one; {} lists the latest. Reads only."""
     root, n = vault(cfg), max(1, min(int(cfg.get('max_rows') or MAX_NOTES), 500))
+    include_exports = cfg.get('obsidian_read_include_exports') is True
     if cfg.get('note'):
         f = root / str(cfg['note']).strip().lstrip('/\\')
         f = f if f.suffix.lower() == '.md' else f.with_name(f.name + '.md')
-        if not _inside(root, f) or not f.is_file(): raise ValueError(f"no note {cfg['note']!r} in the vault")
+        if not _inside(root, f) or not f.is_file() or (not include_exports and is_exported(f, boundary=root)):
+            raise ValueError(f"no note {cfg['note']!r} in the vault")
         return f'Obsidian note {_rel(root, f)}', _read(f)[:NOTE_CHARS]
     q, hits = str(cfg.get('search') or '').strip().lower(), []
-    for f in notes(root):
+    for f in notes(root, include_exports=include_exports):
         row = {'note': _rel(root, f), 'title': f.stem}
         if q:
             t = _read(f); i = t.lower().find(q)
