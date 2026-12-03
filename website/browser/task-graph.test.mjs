@@ -101,9 +101,16 @@ const clickOption = async (page, text) => {
   await handle.asElement().click();
 };
 
+const consoleTab = '[data-tq-view-switch] [role="tab"][data-tq-view="console"]';
+
 test("control center graph navigates global and local, opens a published skill, and localizes in both languages", { timeout: 240000 }, async (t) => {
   const h = await startHarness();
   t.after(() => h.close());
+  const settings = await fetch(`${h.fixtureApi}/api/settings`, {
+    method: "PATCH", headers: { "X-Taskuary-Token": h.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "developer_mode", value: "1" }),
+  });
+  assert.equal(settings.status, 200);
   const page = await h.newPage(), errors = [], consoleErrors = [];
   const requests = await interceptGraph(page, h.ui);
   page.on("pageerror", (error) => errors.push(error.message));
@@ -111,18 +118,20 @@ test("control center graph navigates global and local, opens a published skill, 
   await page.goto(`${h.ui}/`, { waitUntil: "domcontentloaded" });
   await page.evaluate(() => localStorage.setItem("taskuary.language", "en"));
   await page.reload({ waitUntil: "domcontentloaded" });
-  const nav = await page.waitForSelector('button[aria-label="Control center"]', { visible: true, timeout: 30000 });
-  await nav.click();
+  await page.waitForSelector('[data-tq-view-switch] [data-tq-view="board"]', { visible: true });
+  assert.deepEqual(await page.$$eval('[data-tq-view-switch] [role="tab"]', (tabs) => tabs.map((tab) => tab.getAttribute("aria-label"))), ["Chat", "Board", "Game", "Control center"]);
+  await page.click(consoleTab);
   try { await page.waitForFunction(() => location.hash.startsWith("#console"), { timeout: 10000 }); }
   catch (error) {
-    throw new Error(`${error.message}; hash=${new URL(page.url()).hash}; pageerrors=${errors.join(" | ")}; console=${consoleErrors.join(" | ")}; nav=${await page.$eval('button[aria-label="Control center"]', (button) => `${button.textContent}|${button.getAttribute("aria-pressed")}|${button.outerHTML.slice(0, 250)}`)}`);
+    throw new Error(`${error.message}; hash=${new URL(page.url()).hash}; pageerrors=${errors.join(" | ")}; console=${consoleErrors.join(" | ")}`);
   }
-  try { await page.waitForSelector('[data-tq-task-graph-console] svg[aria-label="Task relationship graph"]', { visible: true, timeout: 30000 }); }
+  try { await page.waitForSelector('[data-tq-task-graph-console] [data-tq-task-graph-3d] canvas', { visible: true, timeout: 30000 }); }
   catch (error) {
     const graph = await page.$eval('[data-tq-task-graph-console]', (element) => element.textContent).catch(() => "no graph container");
     throw new Error(`${error.message}; hash=${new URL(page.url()).hash}; pageerrors=${errors.join(" | ")}; console=${consoleErrors.join(" | ")}; graph=${graph}; graphRequests=${JSON.stringify(requests)}`);
   }
   assert.equal(new URL(`${h.ui}${page.url().split(h.ui)[1]}`).hash.startsWith("#console"), true);
+  assert.deepEqual(await page.$$eval('[data-tq-view-switch] [aria-selected="true"]', (tabs) => tabs.map((tab) => tab.dataset.tqView)), ["console"]);
   await page.click('[aria-label="Task status filter"]');
   await clickOption(page, "Graph status: done");
   await page.waitForFunction(() => document.querySelector('[data-tq-graph-counts]')?.textContent.includes("0 matching tasks"));
@@ -164,14 +173,14 @@ test("control center graph navigates global and local, opens a published skill, 
 
   await clickButton(page, "Back to global");
   await waitForHash(page, "mode=global");
-  await page.waitForFunction(() => document.querySelector('[data-tq-task-graph-console] svg[aria-label="Task relationship graph"]'));
-  await page.waitForFunction(() => document.querySelector('g[role="button"][aria-label^="TQ-0026"]')?.getAttribute("aria-pressed") === "true");
-  await page.click('g[role="button"][aria-label^="TQ-0025"]');
+  await page.waitForFunction(() => document.querySelector('[data-tq-task-graph-console] [data-tq-task-graph-3d] canvas'));
+  await page.waitForFunction(() => document.querySelector('[aria-label="Selected node details"]')?.textContent.includes("TQ-0026"));
+  await clickNode(page, "TQ-0025");
   await clickButton(page, "Open task");
   await waitForHash(page, "task=25");
   await page.goBack({ waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-tq-task-graph-console]', { visible: true, timeout: 30000 });
-  await page.click('g[role="button"][aria-label="Invoice check"]');
+  await clickNode(page, "Invoice check");
   await clickButton(page, "Open published skill");
   await page.waitForFunction(() => location.hash.includes("skills=library") && location.hash.includes("skill%3A") || location.hash.includes("skills=library") && location.hash.includes("skill:"), { timeout: 15000 });
   await page.goBack({ waitUntil: "domcontentloaded" });
@@ -181,6 +190,7 @@ test("control center graph navigates global and local, opens a published skill, 
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-tq-task-graph-console]', { visible: true, timeout: 30000 });
   await page.waitForFunction(() => document.querySelector('[data-tq-task-graph-console]')?.textContent.includes("控制中心"));
+  assert.equal(await page.$eval(`${consoleTab}[aria-selected="true"]`, (tab) => tab.getAttribute("aria-label")), "控制中心");
   const toolReport = await page.waitForFunction(() => [...document.querySelectorAll('nav[aria-label="Taskuary 工具"] button')].find((button) => /报告|报表|Reports/.test(button.textContent)));
   await toolReport.asElement().press('Enter');
   await waitForHash(page, 'report=reports');
@@ -201,14 +211,13 @@ test("overview mode drills through other groups and paged oversized groups witho
   await page.goto(`${h.ui}/#console`, { waitUntil: "domcontentloaded" });
   await page.evaluate(() => localStorage.setItem("taskuary.language", "en"));
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForSelector('[data-tq-task-graph-console] svg[aria-label="Task relationship graph"]', { visible: true, timeout: 30000 });
+  await page.waitForSelector('[data-tq-task-graph-console] [data-tq-task-graph-3d] canvas', { visible: true, timeout: 30000 });
   await page.waitForFunction(() => document.querySelector('[data-tq-task-graph-console]')?.textContent.includes("Global overview (grouped)"));
-  await page.click('g[role="button"][aria-label="Uncategorized"]');
+  await clickNode(page, "Uncategorized");
   await waitForHash(page, "group=0");
   await page.waitForFunction(() => document.querySelector('[data-tq-task-graph-console]')?.textContent.includes("Tasks in this group"));
   await page.goBack({ waitUntil: "domcontentloaded" });
-  await page.waitForSelector('g[role="button"][aria-label="Other groups"]', { visible: true });
-  await page.click('g[role="button"][aria-label="Other groups"]');
+  await clickNode(page, "Other groups");
   await page.waitForFunction(() => location.hash.includes("group=other"));
   await page.waitForFunction(() => document.querySelector('[data-tq-task-graph-console]')?.textContent.includes("Legacy 20"));
   assert.match(page.url(), /group=other/);
@@ -246,11 +255,88 @@ test("large graph becomes interactive with every task counted", { timeout: 12000
   await page.waitForSelector('[data-tq-browse="reports"]', { visible: true, timeout: 30000 });
   const started = Date.now();
   await page.evaluate(() => { location.hash = "#console"; });
-  await page.waitForSelector('g[role="button"][aria-label="Uncategorized"]', { visible: true, timeout: 10000 });
+  await clickButton(page, "Browse nodes");
+  await nodeButton(page, "Uncategorized");
   const elapsed = Date.now() - started;
   assert.match(await page.$eval('[data-tq-graph-counts]', (el) => el.textContent), /1000 matching tasks/);
   t.diagnostic(`1,000 tasks / 2,000 relations: ${elapsed} ms from console navigation to interactive group`);
   assert.ok(elapsed <= 2000, `first interactive graph took ${elapsed} ms`);
   assert.deepEqual(errors, []);
   assert.deepEqual(page.fixtureEscapes, []);
+});
+
+async function nodeButton(page, prefix) {
+  return page.waitForFunction((label) => [...document.querySelectorAll('[role="list"][aria-label="Graph nodes"] button[aria-pressed]')].find((button) => button.textContent.trim().startsWith(label)), { timeout: 15000 }, prefix);
+}
+async function clickNode(page, prefix) {
+  await clickButton(page, "Browse nodes");
+  await (await nodeButton(page, prefix)).asElement().press("Enter");
+  await page.waitForSelector('[role="dialog"][aria-labelledby="task-graph-nodes-title"]', { hidden: true });
+}
+
+test("3D is the only graph view: canvas, toolbar and list selection work without page errors", { timeout: 120000 }, async (t) => {
+  const h = await startHarness();
+  t.after(() => h.close());
+  const page = await h.newPage(), errors = [];
+  await interceptGraph(page, h.ui);
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`${h.ui}/`, { waitUntil: "domcontentloaded" });
+  await page.evaluate(() => localStorage.setItem("taskuary.language", "en"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.setViewport({ width: 430, height: 900 });
+  const tab = await page.waitForSelector(consoleTab, { visible: true, timeout: 30000 });
+  assert.deepEqual(await page.$$eval('[data-tq-view-switch] [role="tab"]', (tabs) => tabs.map((tab) => tab.dataset.tqView)), ["chat", "game", "console"]);
+  assert.equal(await tab.evaluate((tab) => tab.getAttribute("aria-label")), "Control center");
+  assert.ok(await tab.evaluate((tab) => tab.getBoundingClientRect().right <= innerWidth), "the tab fits on a narrow viewport");
+  await tab.press("Enter");
+  await page.waitForSelector(`${consoleTab}[aria-selected="true"]`);
+  const webgl = await page.evaluate(() => !!document.createElement("canvas").getContext("webgl2"));
+  if (!webgl) {
+    await page.waitForFunction(() => document.querySelector('[data-tq-task-graph-console]')?.textContent.includes("3D view needs WebGL"), { timeout: 30000 });
+    t.skip("WebGL is not available in this browser; the 3D branch was not exercised");
+    return;
+  }
+  await page.waitForSelector("[data-tq-task-graph-3d] canvas", { visible: true, timeout: 30000 });
+  assert.equal(await page.$('svg[aria-label="Task relationship graph"]'), null, "there is no 2D svg graph");
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll("button")].some((button) => ["2D view", "3D view"].includes(button.textContent.trim()))), false, "no 2D/3D switch");
+  const sky = await page.$eval("[data-tq-task-graph-3d]", (el) => getComputedStyle(el).backgroundImage);
+  assert.match(sky, /radial-gradient/, "the scene has its own background");
+  const inspector = '[aria-label="Selected node details"]';
+  assert.equal(await page.$(inspector), null, "nothing covers the graph before selecting a node");
+  const spin = await page.waitForFunction(() => [...document.querySelectorAll('[role="toolbar"] button')].find((button) => button.textContent.trim() === "Auto-rotate"), { timeout: 15000 });
+  await spin.asElement().click();
+  await page.waitForFunction(() => [...document.querySelectorAll('[role="toolbar"] button')].find((button) => button.textContent.trim() === "Auto-rotate")?.getAttribute("aria-pressed") === "true");
+  await clickNode(page, "TQ-0025");
+  await page.waitForSelector(inspector, { visible: true });
+  assert.match(await page.$eval(inspector, (el) => el.textContent), /TQ-0025/);
+  for (const width of [1440, 430]) {
+    await page.setViewport({ width, height: 900 });
+    const layout = await page.$eval(inspector, (el) => {
+      const graph = el.parentElement.querySelector('[data-tq-task-graph-3d]');
+      const canvas = graph.getBoundingClientRect(), card = el.getBoundingClientRect();
+      const toolbar = graph.querySelector('[role="toolbar"]').getBoundingClientRect();
+      return {
+        anchored: el.offsetParent === graph.parentElement && getComputedStyle(el).position === "absolute",
+        inside: card.left >= canvas.left && card.right <= canvas.right && card.bottom <= canvas.bottom,
+        belowControls: card.top >= toolbar.bottom,
+      };
+    });
+    assert.deepEqual(layout, { anchored: true, inside: true, belowControls: true }, `workspace at ${width}px`);
+  }
+  await page.click(`${inspector} button[aria-label="Close"]`);
+  await page.waitForSelector(inspector, { hidden: true });
+  assert.ok(await page.$eval('[data-tq-task-graph-3d] canvas', (canvas) => canvas.width > 0));
+  await page.evaluateOnNewDocument(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+      return kind.startsWith("webgl") ? null : getContext.call(this, kind, ...args);
+    };
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => document.querySelector('[data-tq-task-graph-console]')?.textContent.includes("3D view needs WebGL"));
+  await clickNode(page, "TQ-0025");
+  assert.equal(await page.$('[data-tq-task-graph-3d] canvas'), null);
+  assert.equal(await page.$eval(inspector, (el) => getComputedStyle(el).position), "relative");
+  assert.deepEqual(page.fixtureEscapes, []);
+  assert.deepEqual(errors, []);
 });

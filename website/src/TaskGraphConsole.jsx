@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Button, Checkbox, CircularProgress, FormControlLabel, MenuItem, Select, TextField, Typography } from "@mui/material";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Box, Button, Checkbox, CircularProgress, Dialog, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Select, TextField, Typography } from "@mui/material";
 import AccountTreeIcon from "@mui/icons-material/AccountTree";
+import CloseIcon from "@mui/icons-material/Close";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import api from "./api";
 import { openAppLink } from "./appLinks.js";
@@ -10,11 +11,12 @@ import { errorPresentation, errorText } from "./apiError.js";
 import { WORD } from "./lanes.js";
 import { onLive } from "./live.js";
 import { ACCENT, BORDER, DIM, INK, PANEL } from "./theme.jsx";
+const TaskGraph3D = lazy(() => import("./TaskGraph3D.jsx"));
+const webglAvailable = () => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; } };
 const statusLabel = (status) => t(`Graph status: ${status}`);
 const CONSOLE_HASH = "#console";
 const RELATIONS = ["parent", "checklist", "project", "person", "skill"];
 const STATUSES = ["open", "in_progress", "waiting", "done", "dropped"];
-const colors = { task: "#496b89", project: "#74885d", person: "#9b7955", skill: "#86689a", group: "#667889" };
 const graphHash = (state) => {
   const parts = [];
   if (state.focus) parts.push(`mode=local`, `task=${encodeURIComponent(state.focus)}`);
@@ -59,83 +61,6 @@ const queryString = (state) => {
 const labelOf = (node) => node.label || (node.type === "person" ? t("Incoming correspondent") : node.id === "group:other" ? t("Other groups") : node.type === "group" ? t("Uncategorized") : node.id);
 const nodeTitle = (node) => node.type === "task" ? `${node.ref || `TQ-${String(node.task_id).padStart(4, "0")}`} · ${labelOf(node)}` : labelOf(node);
 const edgeParts = (edge) => Array.isArray(edge) ? { kind: edge[0], source: edge[1], target: edge[2], count: edge[3] || 1 } : edge;
-
-function GraphCanvas({ nodes, edges, focus, selected, onSelect }) {
-  const { width, height, placed } = useMemo(() => {
-    const sorted = [...nodes].sort((a, b) => a.id.localeCompare(b.id));
-    const columns = Math.min(10, Math.max(4, Math.ceil(Math.sqrt(sorted.length || 1))));
-    const rows = Math.max(1, Math.ceil(sorted.length / columns));
-    const width = Math.max(900, columns * 145 + 60), height = Math.max(560, rows * 100 + 50);
-    const focusIndex = sorted.findIndex((node) => node.id === focus);
-    const center = focusIndex >= 0 ? { col: Math.floor(columns / 2), row: Math.floor(rows / 2) } : null;
-    const placed = {};
-    let slot = 0;
-    sorted.forEach((node, index) => {
-      let cell;
-      if (index === focusIndex) cell = center;
-      else {
-        while (center && slot === center.row * columns + center.col) slot += 1;
-        cell = { col: slot % columns, row: Math.floor(slot / columns) };
-        slot += 1;
-      }
-      placed[node.id] = { x: 45 + cell.col * 145, y: 40 + cell.row * 100 };
-    });
-    return { width, height, placed };
-  }, [nodes, focus]);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const drag = useRef(null);
-  const edgeList = edges.map(edgeParts).filter((edge) => placed[edge.source] && placed[edge.target]);
-  const reset = () => { setZoom(1); setPan({ x: 0, y: 0 }); };
-  const startPan = (event) => { event.currentTarget.setPointerCapture(event.pointerId); drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, pan }; };
-  const movePan = (event) => {
-    if (!drag.current || drag.current.id !== event.pointerId) return;
-    const scale = event.currentTarget.getBoundingClientRect().width / width || 1;
-    setPan({ x: drag.current.pan.x + (event.clientX - drag.current.x) / scale, y: drag.current.pan.y + (event.clientY - drag.current.y) / scale });
-  };
-  return <>
-    <Box sx={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 0.5, py: 0.5 }} aria-label={t("Graph view controls")}>
-      <Button size="small" aria-label={t("Zoom out")} onClick={() => setZoom((value) => Math.max(0.5, value - 0.15))}>−</Button>
-      <Typography variant="caption" sx={{ color: DIM, minWidth: 42, textAlign: "center" }}>{Math.round(zoom * 100)}%</Typography>
-      <Button size="small" aria-label={t("Zoom in")} onClick={() => setZoom((value) => Math.min(2.5, value + 0.15))}>+</Button>
-      <Button size="small" onClick={reset}>{t("Fit graph")}</Button>
-      <Button size="small" onClick={reset}>{t("Reset view")}</Button>
-    </Box>
-    <Box sx={{ width: "100%", overflow: "auto", border: `1px solid ${BORDER}`, borderRadius: 2, bgcolor: PANEL }}>
-      <svg role="group" aria-label={t("Task relationship graph")} viewBox={`0 0 ${width} ${height}`} style={{ width: "100%", minWidth: 620, minHeight: 360, display: "block", touchAction: "none" }}
-        onPointerMove={movePan} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}>
-        <defs><marker id="task-graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8a98a4" /></marker></defs>
-        <rect width={width} height={height} fill="transparent" onPointerDown={startPan} />
-        <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
-          {edgeList.map((edge, index) => {
-            const from = placed[edge.source], to = placed[edge.target];
-            return <g key={`${edge.kind}:${edge.source}:${edge.target}:${index}`} aria-hidden="true">
-              <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="#a9b5bf" strokeWidth="1.5" markerEnd="url(#task-graph-arrow)" />
-              {edge.count > 1 && <text x={(from.x + to.x) / 2} y={(from.y + to.y) / 2 - 4} textAnchor="middle" fontSize="11" fill={DIM}>{edge.count}</text>}
-            </g>;
-          })}
-          {nodes.map((node) => {
-            const point = placed[node.id];
-            if (!point) return null;
-            const active = selected === node.id, radius = node.type === "task" ? 23 : node.type === "group" ? 26 : 20;
-            return <g key={node.id} role="button" tabIndex="0" aria-label={nodeTitle(node)} aria-pressed={active}
-              onClick={() => onSelect(node)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(node); } }}
-              style={{ cursor: "pointer", outline: "none" }}>
-              <circle cx={point.x} cy={point.y} r={radius} fill={colors[node.type] || colors.task} stroke={active ? ACCENT : "white"} strokeWidth={active ? 4 : 2} />
-              <text x={point.x} y={point.y + 4} textAnchor="middle" fontSize={node.type === "task" ? 10 : 9} fontWeight="700" fill="white" pointerEvents="none">
-                {node.type === "task" ? `TQ-${String(node.task_id).padStart(4, "0")}` : node.type === "group" ? String(node.count) : node.type === "project" ? "P" : node.type === "person" ? "↗" : "S"}
-              </text>
-              <text x={point.x} y={point.y + radius + 15} textAnchor="middle" fontSize="11" fill={INK} pointerEvents="none">
-                {labelOf(node).slice(0, 27)}{labelOf(node).length > 27 ? "…" : ""}
-              </text>
-            </g>;
-          })}
-        </g>
-      </svg>
-      {!nodes.length && <Typography sx={{ p: 2, color: DIM }}>{t("No graph nodes to display")}</Typography>}
-    </Box>
-  </>;
-}
 
 function ObsidianExport({ focus }) {
   const [status, setStatus] = useState(null);
@@ -196,6 +121,8 @@ export default function TaskGraphConsole({ onOpenTask, onOpenSkill, onNavigate }
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [browsingNodes, setBrowsingNodes] = useState(false);
+  const canUse3d = useMemo(webglAvailable, []);
   const [needle, setNeedle] = useState("");
   const [matches, setMatches] = useState([]);
   const [searching, setSearching] = useState(false);
@@ -305,6 +232,7 @@ export default function TaskGraphConsole({ onOpenTask, onOpenSkill, onNavigate }
     <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1.5, flexWrap: "wrap" }}>
       <AccountTreeIcon sx={{ color: ACCENT }} />
       <Typography component="h1" sx={{ color: INK, fontSize: 21, fontWeight: 700, flex: 1 }}>{t("Control center")}</Typography>
+      {graphNodes.length > 0 && <Button size="small" aria-haspopup="dialog" onClick={() => setBrowsingNodes(true)}>{t("Browse nodes")}</Button>}
       <Button size="small" startIcon={<RefreshIcon />} onClick={load} disabled={loading}>{t("Refresh")}</Button>
     </Box>
     <Box sx={{ display: "flex", gap: 1, mb: 1.5, flexWrap: "wrap", alignItems: "center" }}>
@@ -364,55 +292,55 @@ export default function TaskGraphConsole({ onOpenTask, onOpenSkill, onNavigate }
         {visibleTasks.map((task) => <Button key={task.id} size="small" onClick={() => focusTask(task.task_id, "push")}>{`TQ-${String(task.task_id).padStart(4, "0")} · ${task.label}`}</Button>)}
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 1 }}><Button size="small" disabled={state.page <= 1} onClick={() => filterChange("page", state.page - 1)}>{t("Previous")}</Button><Typography variant="caption">{t("Page {page} of {pages}", { page: state.page, pages })}</Typography><Button size="small" disabled={state.page >= pages} onClick={() => filterChange("page", state.page + 1)}>{t("Next")}</Button></Box>
       </Box>}
-      {result.nodes?.length > 0 && <GraphCanvas nodes={result.nodes} edges={result.edges || []} focus={local ? `task:${state.focus}` : null} selected={selected} onSelect={selectNode} />}
-      {result.nodes?.length > 0 && <Box sx={{ mt: 1.5, display: "grid", gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) minmax(260px, 0.42fr)" }, gap: 1.5 }}>
-        <Box sx={{ p: 1.25, border: `1px solid ${BORDER}`, borderRadius: 2, bgcolor: PANEL }}>
-          <Typography sx={{ fontWeight: 600, mb: 0.75 }}>{t("Relationship list")}</Typography>
-          <Box role="list" aria-label={t("Graph nodes")} sx={{ maxHeight: 270, overflow: "auto" }}>
-            {result.nodes.map((node) => <Box key={node.id} role="listitem" sx={{ display: "flex", alignItems: "center", gap: 0.75, py: 0.25 }}>
-              <Button size="small" aria-pressed={selected === node.id} onClick={() => selectNode(node)} sx={{ justifyContent: "flex-start", textAlign: "left", textTransform: "none", minWidth: 0, flex: 1, color: INK }}>
-                <Box component="span" sx={{ width: 9, height: 9, borderRadius: 9, bgcolor: colors[node.type] || colors.task, mr: 0.75, flexShrink: 0 }} />
-                {nodeTitle(node)}{node.status ? ` · ${local && WORD[node.state] ? t(WORD[node.state]) : statusLabel(node.status)}` : ""}{node.count ? ` · ${node.count}` : ""}
-              </Button>
-              {node.type === "task" && <Button size="small" onClick={() => focusTask(node.task_id)}>{t("View local graph")}</Button>}
-            </Box>)}
+      {graphNodes.length > 0 && <Box sx={{ position: "relative", isolation: "isolate", minWidth: 0 }}>
+        {canUse3d
+          ? <Suspense fallback={<Box sx={{ minHeight: 240, display: "grid", placeItems: "center" }}><CircularProgress size={20} aria-label={t("Loading relationships…")} /></Box>}>
+            <TaskGraph3D nodes={graphNodes} edges={result.edges} focus={local ? `task:${state.focus}` : null} selected={selected} onSelect={selectNode} titleOf={nodeTitle} edgeParts={edgeParts} />
+          </Suspense>
+          : <Typography role="status" sx={{ color: DIM, fontSize: 13, mb: 1 }}>{t("3D view needs WebGL, which is not available in this browser.")}</Typography>}
+        {selectedNode && <Box component="aside" aria-label={t("Selected node details")} sx={{
+          position: canUse3d ? "absolute" : "relative", insetInlineEnd: canUse3d ? { xs: 8, sm: 12 } : undefined,
+          bottom: canUse3d ? { xs: 56, sm: 40 } : undefined, width: canUse3d ? "min(330px, calc(100% - 16px))" : "100%",
+          maxHeight: canUse3d ? "42%" : undefined, boxSizing: "border-box", zIndex: 1, overflowY: "auto", overscrollBehaviorY: "contain",
+          scrollbarWidth: "thin", overflowWrap: "anywhere", p: 1.25, border: `1px solid ${BORDER}`, borderRadius: 2, bgcolor: PANEL, boxShadow: 3,
+        }}>
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+            <Typography sx={{ fontWeight: 600 }}>{t("Selected node")}</Typography>
+            <IconButton size="small" aria-label={t("Close")} onClick={() => setSelected(null)}><CloseIcon fontSize="small" /></IconButton>
           </Box>
-          <Typography sx={{ fontWeight: 600, mt: 1, mb: 0.5 }}>{t("Graph relationships")}</Typography>
-          <Box role="list" aria-label={t("Graph relationships")} sx={{ maxHeight: 230, overflow: "auto" }}>
-            {graphEdges.map((edge, index) => {
-              const from = graphNodes.find((node) => node.id === edge.source), to = graphNodes.find((node) => node.id === edge.target);
-              if (!from || !to) return null;
-              return <Box key={`${edge.kind}:${edge.source}:${edge.target}:${index}`} role="listitem">
-                <Button size="small" onClick={() => selectNode(from)} sx={{ justifyContent: "flex-start", textAlign: "left", textTransform: "none", color: INK }}>
-                  {nodeTitle(from)} · {t(`Graph relation: ${edge.kind}`)} → {nodeTitle(to)}{edge.count > 1 ? ` · ${edge.count}` : ""}
-                </Button>
-              </Box>;
-            })}
-          </Box>
-        </Box>
-        <Box aria-label={t("Selected node details")} sx={{ p: 1.25, border: `1px solid ${BORDER}`, borderRadius: 2, bgcolor: PANEL }}>
-          <Typography sx={{ fontWeight: 600, mb: 0.75 }}>{t("Selected node")}</Typography>
-          {selectedNode ? <>
-            <Typography sx={{ color: INK, fontSize: 14 }}>{nodeTitle(selectedNode)}</Typography>
-            <Typography sx={{ color: DIM, fontSize: 12, mt: 0.5 }}>{t("Graph node type: {type}", { type: t(`Graph type: ${selectedNode.type}`) })}</Typography>
-            {relatedTasks.length > 0 && <Box sx={{ mt: 1 }}>
-              <Typography sx={{ color: DIM, fontSize: 12, mb: 0.5 }}>{t("Related tasks")}</Typography>
-              <Box role="list" aria-label={t("Related tasks")} sx={{ maxHeight: 180, overflow: "auto" }}>
-                {relatedTasks.map((task) => <Box key={task.id} role="listitem">
-                  <Button size="small" onClick={() => onOpenTask?.(task.task_id)} sx={{ textAlign: "left", textTransform: "none" }}>
-                    {nodeTitle(task)}
-                  </Button>
-                </Box>)}
-              </Box>
-            </Box>}
-            {selectedNode.type === "project" && <Button size="small" sx={{ mt: 1 }} onClick={() => filterChange("project", selectedNode.project_id)}>{t("Show tasks for project")}</Button>}
-            {selectedNode.type === "group" && <Button size="small" sx={{ mt: 1 }} onClick={() => selectNode(selectedNode)}>{t("Explore group")}</Button>}
-            {selectedNode.type === "task" && <Button size="small" sx={{ mt: 1 }} onClick={openSelected}>{t("Open task")}</Button>}
-            {selectedNode.type === "skill" && <Button size="small" sx={{ mt: 1 }} onClick={openSelected}>{t("Open published skill")}</Button>}
-          </> : <Typography sx={{ color: DIM, fontSize: 12.5 }}>{t("Select a graph node to see its available navigation.")}</Typography>}
-        </Box>
+          <Typography sx={{ color: INK, fontSize: 14 }}>{nodeTitle(selectedNode)}</Typography>
+          <Typography sx={{ color: DIM, fontSize: 12, mt: 0.5 }}>{t("Graph node type: {type}", { type: t(`Graph type: ${selectedNode.type}`) })}</Typography>
+          {relatedTasks.length > 0 && <Box sx={{ mt: 1 }}>
+            <Typography sx={{ color: DIM, fontSize: 12, mb: 0.5 }}>{t("Related tasks")}</Typography>
+            <Box component="ul" aria-label={t("Related tasks")} sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", m: 0, p: 0, listStyle: "none" }}>
+              {relatedTasks.map((task) => <Box component="li" key={task.id} sx={{ minWidth: 0 }}><Button size="small" onClick={() => onOpenTask?.(task.task_id)} sx={{ textAlign: "start", textTransform: "none" }}>{nodeTitle(task)}</Button></Box>)}
+            </Box>
+          </Box>}
+          {selectedNode.type === "project" && <Button size="small" sx={{ mt: 1 }} onClick={() => filterChange("project", selectedNode.project_id)}>{t("Show tasks for project")}</Button>}
+          {selectedNode.type === "group" && <Button size="small" sx={{ mt: 1 }} onClick={() => selectNode(selectedNode)}>{t("Explore group")}</Button>}
+          {selectedNode.type === "task" && <>
+            <Button size="small" sx={{ mt: 1 }} onClick={openSelected}>{t("Open task")}</Button>
+            <Button size="small" sx={{ mt: 1 }} onClick={() => focusTask(selectedNode.task_id)}>{t("View local graph")}</Button>
+          </>}
+          {selectedNode.type === "skill" && <Button size="small" sx={{ mt: 1 }} onClick={openSelected}>{t("Open published skill")}</Button>}
+        </Box>}
       </Box>}
     </>}
+    <Dialog open={browsingNodes} onClose={() => setBrowsingNodes(false)} aria-labelledby="task-graph-nodes-title" fullWidth maxWidth="xs">
+      <DialogTitle id="task-graph-nodes-title" sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        {t("Graph nodes")} <IconButton size="small" aria-label={t("Close")} onClick={() => setBrowsingNodes(false)}><CloseIcon fontSize="small" /></IconButton>
+      </DialogTitle>
+      <DialogContent dividers sx={{ overscrollBehaviorY: "contain", scrollbarWidth: "thin" }}>
+        {graphNodes.length > 0 ? <Box role="list" aria-label={t("Graph nodes")}>
+          {graphNodes.map((node) => <Box key={node.id} role="listitem">
+            <Button size="small" fullWidth aria-pressed={selected === node.id} onClick={() => { setBrowsingNodes(false); selectNode(node); }}
+              sx={{ justifyContent: "flex-start", textAlign: "start", textTransform: "none", overflowWrap: "anywhere", color: INK }}>
+              {nodeTitle(node)}{node.status ? ` · ${local && WORD[node.state] ? t(WORD[node.state]) : statusLabel(node.status)}` : ""}{node.count ? ` · ${node.count}` : ""}
+            </Button>
+          </Box>)}
+        </Box> : <Typography color={DIM}>{t("No graph nodes to display")}</Typography>}
+      </DialogContent>
+    </Dialog>
     <ObsidianExport focus={state.focus} />
     <Box component="nav" aria-label={t("Taskuary tools")} sx={{ mt: 1, display: "flex", flexWrap: "wrap", gap: 1 }}>
       <Button size="small" onClick={() => openAppLink("connector=knowledge")}>{t("Knowledge base")}</Button>

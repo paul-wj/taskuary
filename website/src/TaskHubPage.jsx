@@ -276,6 +276,7 @@ const SWITCH_VIEWS = [
   { k: "board", label: "Board", icon: () => <GridViewIcon sx={{ fontSize: 18 }} />, title: "Every agent and its session, full screen" },
   { k: "game", label: "Game", icon: () => <SportsEsportsIcon sx={{ fontSize: 19 }} />,
     title: "The same items as an office you walk around - people in the lobby, fyi's in the coffee room" },
+  { k: "console", label: "Control center", icon: () => <AccountTreeIcon sx={{ fontSize: 17 }} /> },
 ];
 // ...the Board only in Developer mode (the owner, 2026-11-06): its agents and sessions are a developer's view; the Game stays for everyone
 export const ViewSwitch = ({ view, onView, dev }) => {
@@ -285,7 +286,7 @@ export const ViewSwitch = ({ view, onView, dev }) => {
     {SWITCH_VIEWS.filter((v) => dev || v.k !== "board").map((v) => {
       const on = view === v.k;
       return (
-        <Box key={v.k} component="button" type="button" role="tab" aria-selected={on} data-tq-view={v.k} title={t(v.title)}
+        <Box key={v.k} component="button" type="button" role="tab" aria-selected={on} aria-label={t(v.label)} data-tq-view={v.k} title={t(v.title ?? v.label)}
           // ...and Chat during setup is setup, as it was left: a page opened over it goes (W2; AssistantView acts on it only in setup)
           onClick={() => { onView(v.k); if (v.k === "chat") window.dispatchEvent(new Event("tq-setup-back")); }}
           sx={{ display: "flex", alignItems: "center", gap: 0.8, height: 34, px: { xs: 1.1, md: 1.8 }, borderRadius: 99, border: 0, cursor: "pointer",
@@ -604,7 +605,7 @@ export default function TaskHubPage() {
             nav bar is chrome; it spans. */}
         {/* id + top z: the Timeline's frozen dock pins itself right below this bar (it measures
             the height by id) - z above the dock so nothing ever slides over the tabs */}
-        {/* ...and on a phone it WRAPS. Logo, view switch, Chat/Task/Game, the set-up ring and three icons are ~540px
+        {/* ...and on a phone it WRAPS. Logo, view switch, the set-up ring and action icons are ~540px
             in one row; at 390 that row set the page's layout width to 493, so every screen drew zoomed out with
             the right-hand icons off the edge (the 2026-10-02 pane pass, a 390-wide phone on a task with a browser). */}
         <Box id="tqTopNav" sx={{ display: "flex", alignItems: "center", gap: { xs: 0.75, md: 1.25 },
@@ -627,15 +628,12 @@ export default function TaskHubPage() {
           {/* no version number here (audit, 2026-11-05): it is Settings → Updates' to say */}
           <DemoBadge demo={demo} />
 
-          {/* ONE SWITCH, THREE VIEWS (the owner, 2026-10-15: "Chat which is the regular workflow, then Board, then Game ... make
-              it a little bigger so they are more obvious"). The Board button beside a Chat | Task | Game switch was two controls
-              for one question, and Task - rows opening on their own - is what a click in Chat already does. */}
-          <ViewSwitch view={tab === "Board" ? "board" : asstGame ? "game" : "chat"} dev={devMode}
-            onView={(v) => { if (v === "board") { go("Board"); return; } pickAsstGame(v === "game"); go("Assistant"); }} />
-          <Button size="small" startIcon={<AccountTreeIcon sx={{ fontSize: 17 }} />} aria-label={t("Control center")}
-            onClick={() => go("Console")} sx={{ whiteSpace: "nowrap", color: tab === "Console" ? ACCENT : DIM, fontWeight: tab === "Console" ? 700 : 500 }}>
-            {t("Control center")}
-          </Button>
+          <ViewSwitch view={tab === "Assistant" ? (asstGame ? "game" : "chat") : tab.toLowerCase()} dev={devMode}
+            onView={(v) => {
+              if (v === "board") go("Board");
+              else if (v === "console") go("Console");
+              else { pickAsstGame(v === "game"); go("Assistant"); }
+            }} />
           {/* SEARCH, on the top line (the owner, 2026-10-14) - from the Board it goes to the Assistant, whose rail owns the hits */}
           {/* ...on a phone too, as its icon at the line's end (SearchBar): it was display:none there (the 2026-10-19 UI walk) */}
           <Box sx={{ flex: 1, display: "flex", justifyContent: { xs: "flex-end", sm: "center" }, minWidth: 0, px: { xs: 0, md: 2 } }}>

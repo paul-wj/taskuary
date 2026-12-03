@@ -15,10 +15,14 @@ touch-capable desktops. The global 44px coarse-pointer minimum still applies out
 
 ## Control center
 
+Open the **Control center** tab in the main view switch, next to Chat and Game.
+
 The relationship graph is read-only and does not require Developer mode, an agent, or an Obsidian vault.
 It starts with all readable tasks, including completed, dropped, and unconnected tasks. A large result
 groups tasks by confirmed project; open a group to page through its tasks. A local graph shows one hop
 around the selected task. Open a task or published Skill to use its existing controls.
+Select a node in the 3D view to open its inspector inside the canvas. Close it to clear the selection.
+Choose **Browse nodes** to inspect a node with the keyboard or when the browser does not support WebGL.
 
 Obsidian export is separate and off by default. To enable it, save the vault folder on the Obsidian
 connection card and confirm the history start date. Open tasks are included regardless of date. From the
