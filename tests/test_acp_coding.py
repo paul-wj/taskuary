@@ -8,20 +8,16 @@ from unittest import mock
 
 import pytest
 
-from taskuary import acpcoding, agents, blackboard, chatlog, codingchat, devphone, general, peers, permissions, session_artifacts, shellgate, terminal, waitroom
+from taskuary import acpcoding, agents, blackboard, chatlog, codingchat, devphone, general, peers, session_artifacts, shellgate, terminal, turnend, waitroom
 from taskuary.store import MemoryStore
 from taskuary import cardqueue, llm, origin
+from tests.waiting import until as wait_until
 
 pytestmark = pytest.mark.acp
 FAKE = [sys.executable, str(Path(__file__).parent / 'fake_acp_server.py')]
 
 
-def until(cond, secs=20):
-    end = time.time() + secs
-    while time.time() < end:
-        if cond(): return True
-        time.sleep(0.05)
-    return cond()
+def until(cond, secs=20): return wait_until(cond, secs)          # ...this file's budget: an adapter process starts behind most of its waits
 
 
 @pytest.fixture
@@ -40,7 +36,6 @@ def world(tmp_path, monkeypatch):
     tid = s.create_task({'Title': 'Comment the ledger totals', 'Kind': 'coding', 'Status': 'in_progress'}, 'owner')
     monkeypatch.setattr(agents, '_resolve_cmd', lambda name: [FAKE[0]])
     monkeypatch.setattr(terminal, 'pretrust', lambda *a, **k: False)
-    monkeypatch.setattr(acpcoding, 'FELL_BACK', set())
     with mock.patch.dict(terminal.SESSIONS, {}, clear=True):
         yield s, tid, repo
         for t in list(terminal.SESSIONS.values()):
@@ -64,14 +59,15 @@ def test_a_turn_his_line_began_runs_from_his_press_and_its_clock_never_moves(wor
     seen, done = [], threading.Event()
     def watch():
         while not done.is_set():
-            if (v := general.line_state(s, tid)['turnStarted']): seen.append(v)
-            time.sleep(0.005)
+            if general.at_work(tid) and (v := general.turn_started(tid)): seen.append(v)
+            time.sleep(0.005)                # the sleep is the point: the watcher's sampling pace
     w = threading.Thread(target=watch, daemon=True); w.start()
     pressed = time.time(); general.take_line(s, tid, 'Comment the totals function.', line_id='l-one')
     assert idle(t, 1); done.set(); w.join(2)
     assert seen and len(set(seen)) == 1 and abs(seen[0] - pressed) < 1.0, (sorted(set(seen))[:4], pressed)      # one value, from the press
     # ...and nothing after sets it again: the CLI's own prompt hook (hooks._events) moved it on a slow runner, where the press had gone
-    was = t.turn_at; time.sleep(0.05); from taskuary import hooks; hooks._events(t, {'hook_event_name': 'UserPromptSubmit', 'prompt': 'x'})
+    was = t.turn_at; time.sleep(0.05)       # the sleep is the point: a later clock, so a hook that set the turn's start again would move it
+    from taskuary import hooks; hooks._events(t, {'hook_event_name': 'UserPromptSubmit', 'prompt': 'x'})
     assert t.turn_at == was
 
 
@@ -124,21 +120,6 @@ def test_its_registry_entry_is_what_the_board_peers_and_the_phone_read(world, mo
     # ...and while it touches a file, file:line is what a peer reads about it
     t.touched[str(repo / 'totals.py')]['at'] = time.time()
     assert t.touching() == ['totals.py:1']
-
-
-def test_a_push_it_asks_for_is_the_owners_buttons(world, monkeypatch):
-    s, tid, repo = world
-    monkeypatch.setenv('FAKE_ACP_ASK', 'git push origin main')
-    monkeypatch.setattr(shellgate, 'trusted', lambda *a, **k: '')
-    def press():
-        assert until(lambda: permissions.pending(tid, s))
-        p = permissions.pending(tid, s)[0]
-        assert 'git push origin main' in p['line']
-        permissions.answer(s, tid, p['id'], 'allow_once')
-    th = threading.Thread(target=press, daemon=True); th.start()
-    t = open_(s, tid, repo)
-    assert idle(t); th.join(5)
-    assert any(k == 'said' and x.startswith('granted') for k, x in t.history)
 
 
 def test_the_box_while_it_works_waits_and_goes_in_as_one_prompt_and_stop_cancels(world, monkeypatch):
@@ -321,6 +302,22 @@ def test_words_typed_while_it_works_go_into_the_turn_where_the_adapter_steers(wo
     assert 'heard: and keep it short' in [x for k, x in t.history if k == 'said'][-1]
 
 
+def test_taskuarys_note_steered_into_a_running_turn_opens_no_turn_of_its_own(world, monkeypatch):
+    """His live task, 2026-12-02: his own reply came in while the agent worked, Taskuary's note of it was steered into the running turn - and
+    its hand-over was written as a turn beginning: the running turn was set done and a new one stood "starting" that nothing ran. What a steer
+    hands over goes into the turn at work; it begins none."""
+    s, tid, repo = world
+    monkeypatch.setenv('FAKE_ACP_HANG', '1'); monkeypatch.setenv('FAKE_ACP_STEER', '1')
+    t = open_(s, tid, repo, seed='look at the totals')
+    assert until(lambda: t.in_turn) and t.steerable()
+    fresh = lambda: [r['Key'] for r in s._rows("SELECT Key FROM chatlog WHERE TaskId=? AND Kind='turn' AND Parent IS NULL", (tid,)) if '+' not in r['Key']]
+    was = fresh()
+    out = waitroom.add(s, tid, 'The owner answered Erin himself: "the totals are fine as they are".', 'router')
+    assert out['state'] == 'steered', out
+    assert fresh() == was, 'no turn of its own'
+    assert idle(t)
+
+
 def test_a_steer_the_adapter_echoes_back_is_one_line_not_two(world, monkeypatch):
     """The owner typed one line mid-turn and the chat drew it twice in one bubble: claude-agent-acp echoed the steer back as a
     user_message_chunk, beside the line Taskuary draws itself - and the chat joins a run of the owner's chunks into one."""
@@ -341,7 +338,7 @@ def test_a_steered_line_is_drawn_above_the_answer_even_when_the_turn_ends_first(
     s, tid, repo = world
     for k in ('FAKE_ACP_HANG', 'FAKE_ACP_STEER', 'FAKE_ACP_STEER_ECHO'): monkeypatch.setenv(k, '1')
     real = acp.ACPClient.steer
-    def slow(self, text, **kw): got = real(self, text, **kw); time.sleep(0.5); return got        # the turn ends before the steer returns
+    def slow(self, text, **kw): got = real(self, text, **kw); time.sleep(0.5); return got        # the sleep is the point: the turn ends before the steer returns
     monkeypatch.setattr(acp.ACPClient, 'steer', slow)
     t = open_(s, tid, repo, seed='look at the totals')
     assert until(lambda: t.in_turn) and t.steerable()
@@ -363,14 +360,14 @@ def test_a_note_two_deliveries_race_for_is_handed_over_once(world, monkeypatch, 
     for k in ('FAKE_ACP_HANG', 'FAKE_ACP_STEER') if steer else (): monkeypatch.setenv(k, '1')
     t = open_(s, tid, repo, seed='look at the totals')
     assert until(lambda: t.in_turn) if steer else idle(t)
-    real, first = s.deliver_waiting, threading.Event()
+    real, first, passed = s.deliver_waiting, threading.Event(), threading.Event()
     def slow(wids, how):
-        if not first.is_set(): first.set(); time.sleep(1.5)
+        if not first.is_set(): first.set(); passed.wait(1.5)        # ...held until the clock's look has passed it (a slow store)
         real(wids, how)
     monkeypatch.setattr(s, 'deliver_waiting', slow)
     th = threading.Thread(target=lambda: waitroom.add(s, tid, 'are both fixes pushed?', 'owner')); th.start()
     assert first.wait(10)
-    waitroom.deliver(s, tid)                                               # the clock's look, while the POST's is still marking
+    waitroom.deliver(s, tid); passed.set()                                 # the clock's look, while the POST's is still marking
     th.join(10)
     assert until(lambda: not t.busy, 10)
     ups = [u['content']['text'] for u in codingchat.acp_updates(tid, t.sid) if u['sessionUpdate'] == 'user_message_chunk' and (u.get('_meta') or {}).get('taskuary') == 'owner']
@@ -388,9 +385,16 @@ def test_a_coding_session_idle_past_its_period_closes_quietly_and_the_next_input
     assert acpcoding.idle_sweep() == [] and t.alive                                                    # not idle long enough
     # ...the note first, then the short period: added after it, a sweep on slow CI closed the session in the gap (2026-11-08)
     s.add_waiting(tid, 'a held note', 'owner')
-    monkeypatch.setattr(clipool, 'IDLE_SECONDS', 0.1); time.sleep(0.2)
-    assert t.idle_why() == 'notes wait for it' and acpcoding.idle_sweep() == []
+    monkeypatch.setattr(clipool, 'IDLE_SECONDS', 0.1)
+    assert until(lambda: t.idle_why() == 'notes wait for it', 5) and acpcoding.idle_sweep() == []
     s.deliver_waiting([w['WId'] for w in s.waiting_notes(tid)], 'typed')
+    # ...NOR UNDER A CALL OF IT HELD AT HIS CARD (agenttools.held, the owner 2026-12-01): his press may come days later, and is that call's answer
+    from taskuary import presswait
+    rid, done = s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'DraftText': '{}'}), threading.Event()
+    th = threading.Thread(target=lambda: presswait.hold([rid], done.is_set), daemon=True); th.start()
+    assert until(lambda: presswait.holding(rid), 5)
+    try: assert t.idle_why() == 'a call of it waits for his press' and acpcoding.idle_sweep() == [] and t.alive
+    finally: done.set(); th.join(5); s.decide_review(rid, 'rejected', None, 'owner')
     said_before, sid = [c['Body'] for c in s.list_comments(tid)], t.sid
     assert acpcoding.idle_sweep() == [tid]
     assert not t.alive and t.sid not in terminal.SESSIONS and acpcoding.idled(tid, s)
@@ -423,7 +427,7 @@ def test_the_plan_it_writes_is_in_the_coding_chat(world, monkeypatch):
 
 
 class Pane:
-    "A pty stand-in: the fallback's terminal, without starting a real one."
+    "A pty stand-in: a terminal, without starting a real one."
     def __init__(self, argv, cwd, label, task_id=None, agent=None, rows=32, cols=110, store=None, cli='', mode='full'):
         self.sid, self.argv, self.cwd, self.task_id, self.agent, self.cli, self.alive, self.started = 'pty-1', argv, cwd, task_id, agent, cli, True, ''
         self.seeded, self.accepted, self.ext_id = '', None, ''
@@ -431,28 +435,32 @@ class Pane:
     def info(self, *a, **k): return {'sid': self.sid}
 
 
-def test_an_adapter_that_will_not_start_is_todays_terminal_said_once(world, monkeypatch):
+def test_an_adapter_that_will_not_start_runs_nothing_and_the_task_says_why(world, monkeypatch):
+    "No terminal takes its place - there no step is asked for before it runs: the task says why and the way on, and is nobody's work."
     s, tid, repo = world
     monkeypatch.setenv('FAKE_ACP_FAIL', 'init')
-    monkeypatch.setattr(terminal, 'Term', Pane)
+    monkeypatch.setattr(terminal, 'Term', mock.Mock(side_effect=AssertionError('no terminal may open')))
     t = open_(s, tid, repo)
     assert isinstance(t, acpcoding.ACPCoding)
-    assert until(lambda: 'pty-1' in terminal.SESSIONS) and t.sid not in terminal.SESSIONS
-    pane = terminal.SESSIONS['pty-1']
-    until(lambda: pane.seeded)                            # ...registered a beat before its seed is typed in
-    assert pane.seeded == 'add a one-line comment to the top of totals.py'             # the same seed, typed in as today
-    assert any('did not start over ACP' in (c.get('Body') or '') and 'its terminal' in (c.get('Body') or '') for c in s.list_comments(tid))
-    assert acpcoding.FELL_BACK == {'claude'}
+    assert until(lambda: t.sid not in terminal.SESSIONS and not t.alive)
+    assert not [x for x in terminal.SESSIONS.values() if x.task_id == tid]
+    said = [c.get('Body') or '' for c in s.list_comments(tid)]
+    assert any("couldn't start" in b and 'nothing ran' in b and 'Try again' in b for b in said) and not any('terminal' in b for b in said)
 
 
-@pytest.mark.parametrize('how', ['switch off', 'no adapter', 'a stranger'])
-def test_the_switch_off_a_cli_without_acp_and_a_strangers_task_keep_the_terminal(world, monkeypatch, how):
+@pytest.mark.parametrize('how', ['no adapter', 'a stranger'])
+def test_a_cli_without_an_adapter_and_a_strangers_task_keep_the_terminal(world, monkeypatch, how):
     s, tid, repo = world
     monkeypatch.setattr(terminal, 'Term', Pane)
-    if how == 'switch off': s.set_setting(agents.ACP_SETTING, '0', 'owner')
     if how == 'no adapter': s.upsert_agent('coding', 'coding', 'cli', json.dumps({'cmd': 'gemini', 'cwd': str(repo)}))
     if how == 'a stranger': monkeypatch.setattr('taskuary.origin.launch_mode', lambda *a, **k: 'auto')
     assert isinstance(open_(s, tid, repo), Pane)
+
+
+def test_an_old_homes_saved_switch_off_is_not_read(world):
+    s, tid, repo = world
+    s.set_setting('acp_cli', '0', 'owner')
+    assert isinstance(open_(s, tid, repo), acpcoding.ACPCoding)
 
 
 # ── a stranger's task: never over ACP, on either road ────────────────────────────────────────────────────────────────────────
@@ -466,12 +474,11 @@ def stranger(s):
 
 @pytest.fixture
 def floor(world, monkeypatch, tmp_path):
-    "A stranger's task beside the owner's, the switch on, the adapters present, and a claude new enough to run one."
+    "A stranger's task beside the owner's, the adapters present, and a claude new enough to run one."
     s, tid, repo = world
     monkeypatch.setattr(origin, '_claude_version', lambda cmd='claude': (2, 1, 299))
     (tmp_path / 'temp').mkdir(); monkeypatch.setattr('tempfile.gettempdir', lambda: str(tmp_path / 'temp'))
     monkeypatch.setattr(terminal, 'Term', Pane)
-    assert agents.acp_on(s)
     return s, stranger(s), repo
 
 
@@ -525,11 +532,11 @@ def test_the_general_road_refuses_a_strangers_task_too(floor, how):
     look (no tools), or the classifier (every tool off) - stays on argv: acp_ok False, and the road refuses a trimmed env on its own."""
     s, t, repo = floor
     p = _general(s, t, **how)
-    assert not p.get('acp_ok') and not agents._acp_road(p, s)
+    assert not p.get('acp_ok') and not agents._acp_road(p)
     if how: assert p.get('strict_env') is True
-    assert not agents._acp_road({**p, 'acp_ok': True}, s) if p.get('strict_env') else True
+    assert not agents._acp_road({**p, 'acp_ok': True}) if p.get('strict_env') else True
     mine = _general(s, s.create_task({'Title': 'mine', 'Kind': 'coding', 'Source': 'manual', 'OriginBase': 'owner'}, 'owner'), cli_tools=True)
-    assert mine.get('acp_ok') is True and agents._acp_road(mine, s)          # the owner's own run with hands is the one that goes
+    assert mine.get('acp_ok') is True and agents._acp_road(mine)          # the owner's own run with hands is the one that goes
 
 
 def test_a_user_role_update_the_adapter_sent_itself_is_the_agents_not_the_owners(world):
@@ -595,7 +602,7 @@ def test_a_peers_note_never_begins_a_turn_on_an_agent_he_stopped_and_rides_the_t
     s, tid, repo = world
     monkeypatch.setenv('FAKE_ACP_HANG', '1')
     t = open_(s, tid, repo, seed='look at the totals'); assert until(lambda: t.in_turn)
-    assert general.stop_turn(s, tid) and idle(t)
+    assert turnend.stop(s, tid) and idle(t)
     other = s.create_task({'Title': 'Add a subtotal', 'Kind': 'coding', 'Status': 'in_progress'}, 'owner')
     s.add_peer_note(other, tid, 'task', '', 'totals.py is free again')
     assert peers.deliver(s, tid) == {'delivered': 0, 'state': 'stopped'} and peers.tick(s) == 0 and t.turns == 1 and not t.busy
@@ -623,10 +630,10 @@ def test_a_turn_he_stops_before_its_first_step_leaves_nothing_at_work_under_his_
         while not done.is_set():
             got = conversation.items(s, tid); xs = got['items']; at = next((i for i, x in enumerate(xs) if x['kind'] == 'press'), None)
             if at is not None and (got['working'] or [x for x in xs[at:] if x.get('state') in ('working', 'starting')]): bad.append([(x['kind'], x.get('state')) for x in xs])
-            time.sleep(.02)
+            time.sleep(.02)                  # the sleep is the point: the reader's sampling pace
     r = threading.Thread(target=read, daemon=True); r.start()
-    assert general.stop_turn(s, tid) and idle(t)
-    time.sleep(.3); done.set(); r.join(2)
+    assert turnend.stop(s, tid) and idle(t)
+    time.sleep(.3); done.set(); r.join(2)    # the sleep is the point: a bounded look - the reader keeps reading a beat past the stop
     assert not bad, bad[:3]
 
 
@@ -647,85 +654,26 @@ def test_a_line_typed_into_a_turn_he_then_stops_is_answered_by_one_turn_under_th
     mine = lambda: [u['content']['text'] for u in codingchat.acp_updates(tid, t.sid) if (u.get('_meta') or {}).get('taskuary') == 'owner']
     assert until(lambda: mine() == ['Comment the totals function.', 'And mention rounding.'] and not t._echoes), (mine(), t._echoes)
     if hold == 'said': assert until(lambda: any(u['content']['text'] == 'On it. ' for u in codingchat.acp_updates(tid, t.sid) if u['sessionUpdate'] == 'agent_message_chunk'))
-    assert general.stop_turn(s, tid)
+    assert turnend.stop(s, tid)
     kinds = lambda: [x['kind'] for x in conversation.items(s, tid)['items']]
     if hold == 'said':
         assert idle(t) and t.turns == 1 and not conversation.items(s, tid)['working'] and kinds()[-1] == 'press'
         return
     assert until(lambda: t.turns == 1 and t.in_turn), (t.turns, t.busy, t.stop_reason)
+    # ...its row is put by the chatlog's own worker (chatlog.advance_soon), a beat after the turn begins: held to it once drawn
+    ok = lambda g: g['working'] and not g['pending'] and [x['kind'] for x in g['items']][-2:] == ['press', 'turn']
+    assert until(lambda: ok(conversation.items(s, tid))), conversation.items(s, tid)['items']
     got = conversation.items(s, tid)
-    assert got['working'] and not got['pending'] and [x['kind'] for x in got['items']][-2:] == ['press', 'turn'], got['items']
     assert [x['id'] for x in got['items'] if x['kind'] == 'line'] == ['l-one', 'l-two']             # drawn once, where it stood: above his stop
     told = next(x for k, x in reversed(t.history) if k == 'brief')
     assert 'And mention rounding.' in told and 'stopped your turn' in told and sum('mention rounding' in x for k, x in t.history if k == 'you') == 1
     # ...and stopped again, it stays stopped: the lines were handed over, and his stop is his
-    assert general.stop_turn(s, tid) and idle(t, 2)
+    assert turnend.stop(s, tid) and idle(t, 2)
     assert until(lambda: not conversation.items(s, tid)['working']) and t.turns == 2 and not t._q
     # ...and NOT DROPPED (decided 2026-11-12: a line stopped twice is still answered): it rides on the next turn he starts
     general.take_line(s, tid, 'Thanks.', line_id='l-three')
     assert until(lambda: any(u['content']['text'] == 'Both answered.' for u in codingchat.acp_updates(tid, t.sid) if u['sessionUpdate'] == 'agent_message_chunk'))
     assert idle(t, 3) and not t._owed
-
-
-def test_a_waiting_card_never_moves_under_a_turn_that_only_stopped_at_his_allow(world, monkeypatch):
-    """Recorded on the real CLI, 2026-11-12: a reply waited for his Send under the first answer; the next turn stopped at a step for his
-    Allow once and the reply card moved down under it, went back up when he pressed (the turn at work again), down again as the turn went
-    on under his press, and down once more at its end - four places in twenty seconds. A card never moves (the owner, 2026-11-12: "nothing
-    ever goes backwards"): where it was first drawn it stays, greyed from the moment his line moved past it."""
-    from taskuary import conversation
-    s, tid, repo = world
-    monkeypatch.setenv('FAKE_ACP_ASK', 'git push origin main'); monkeypatch.setattr(shellgate, 'trusted', lambda *a, **k: '')
-    monkeypatch.setenv('FAKE_ACP_THINK', '0.6')              # the step comes once the line's hand-over has settled, as a real model's does
-    t = open_(s, tid, repo, seed=''); assert until(lambda: t.client and not t.busy)
-    rid = s.add_review({'TaskId': tid, 'Kind': 'draft_reply', 'Status': 'pending', 'DraftText': 'Hi Gail - the totals are commented.', 'Reason': 'reply'})
-    assert until(lambda: time.time() >= conversation.ep(s.get_review(rid)['CreatedAt']) + 1)        # (a stamp is a whole second)
-    live = lambda: [(x.get('id', '') if x['kind'] == 'turn' else 'own', c['status']) for x in conversation.items(s, tid)['items']
-                    for c in ([x] if x['kind'] == 'card' else x.get('cards') or []) if c['review'] == rid]
-    assert live() == [('own', 'pending')]
-    general.take_line(s, tid, 'Push it.', line_id='l-one')
-    assert until(lambda: permissions.pending(tid, s) and any(x['kind'] == 'turn' and x['steps'] for x in conversation.items(s, tid)['items'])), t.history
-    assert live() == [('own', 'passed')], conversation.items(s, tid)['items']                    # his line moved past it: greyed where it stood
-    permissions.answer(s, tid, permissions.pending(tid, s)[0]['id'], 'allow_once')
-    assert idle(t, 1)
-    # ...waited on as state: the turn's last updates are kept by the session's reader a beat after its prompt returns (a CI runner read the
-    # list at `idle` while it still ended on his press, the words under it not yet kept)
-    tail = lambda: [x['kind'] for x in conversation.items(s, tid)['items']][-3:]
-    assert until(lambda: tail() == ['turn', 'press', 'turn']), json.dumps([conversation.items(s, tid)['items'], s._rows('SELECT * FROM heard WHERE TaskId=?', (tid,)),
-                                                                         codingchat.acp_updates(tid, t.sid)], default=str)[:8000]
-    got = conversation.items(s, tid)['items']; turns = [x for x in got if x['kind'] == 'turn']
-    # ...and it never moved: greyed where it stood - and nothing brings it back by itself when that turn ends (the owner, 2026-11-26: "Nothing
-    # comes back automatically"; 11-25: "Never bring back things on top. It's a chat.")
-    assert live() == [('own', 'passed')], got
-    assert not turns[-2]['cards'] and not turns[-1]['cards'] and cardqueue.again_of(s, rid) is None, got
-
-
-def test_the_work_after_his_allow_never_counts_from_before_his_press(world, monkeypatch):
-    """The owner's live app, 2026-11-18 (a coding task, a push held for his Allow mid-turn): the turn ran, he allowed the push minutes later, and
-    under his answered card a new head read "AGENT · <the turn's start> · working 15m" - the work after his press stamped with the turn's start,
-    from before both the turn above and the press. What works after a press counts from it: never an earlier clock, in any read."""
-    from taskuary import conversation
-    s, tid, repo = world
-    monkeypatch.setenv('FAKE_ACP_ASK', 'git push origin main'); monkeypatch.setattr(shellgate, 'trusted', lambda *a, **k: '')
-    monkeypatch.setenv('FAKE_ACP_AFTER', '3')
-    t = open_(s, tid, repo, seed=''); assert until(lambda: t.client and not t.busy)
-    conversation.items(s, tid)                     # ...the task he has open: its chat is in the log before the turn, as live (chatlog.migrate_open)
-    general.take_line(s, tid, 'Push it.', line_id='l-one')
-    assert until(lambda: permissions.pending(tid, s))
-    assert until(lambda: time.time() >= (t.turn_at or time.time()) + 2.5)       # ...he presses a while after the turn began
-    pressed = time.time()
-    permissions.answer(s, tid, permissions.pending(tid, s)[0]['id'], 'allow_once')
-    bad = []
-    while t.busy or t.turns < 1:
-        # ...his answer stands on the row it was asked on (chatlog.asked_answered): what works after is under that row's part of the turn
-        got = conversation.items(s, tid)['items']
-        i = max((k for k, x in enumerate(got) if x['kind'] == 'turn' and any(y.get('answer') for y in x.get('steps') or [])), default=len(got))
-        bad += [(x['state'], round(pressed - x['started'], 1)) for x in got[i + 1:] if x['kind'] == 'turn' and x.get('started') and x['started'] < pressed - 1.01]
-        time.sleep(0.05)
-    assert idle(t, 1)
-    got = conversation.items(s, tid)['items']
-    assert any(y.get('answer') == 'allow_once' for x in got if x['kind'] == 'turn' for y in x.get('steps') or []), 'his answer is on its row'
-    assert not [x for x in got if x['kind'] == 'press'], 'the row is the one record of his answer'
-    assert not bad, f'work under his press counted from before it (seconds early): {bad[:5]}'
 
 
 def test_a_coding_chat_reads_in_the_same_order_once_its_session_has_closed(world, monkeypatch):
@@ -744,20 +692,6 @@ def test_a_coding_chat_reads_in_the_same_order_once_its_session_has_closed(world
     t.close(); assert until(lambda: not codingchat._live(tid) and s._rows('SELECT 1 FROM transcript WHERE TaskId=?', (tid,)))
     # ...in the same order - under it only the task's own line that its run is over (conversation.items `n:left`)
     got = shape(); assert got[:-1] == was and got[-1][0] == 'note' and got[-1][1].startswith('n:left'), got      # (its key names the turn it closes)
-
-
-def test_a_line_is_never_the_answer_to_a_step_whose_buttons_are_a_beat_away(world, monkeypatch):
-    """A step that waits on his Allow is on the rail a beat before its buttons exist (permissions.ask writes the request down first). A
-    line handed over in that beat was written down as the step's answer - which refused the step and filed its Approve card instead.
-    It waits by the box, as a line under the buttons does."""
-    from taskuary import workerstate as ws
-    s, tid, repo = world
-    t = open_(s, tid, repo, seed=''); assert until(lambda: t.client and not t.busy)
-    ws.record(s, tid, t.sid, 'approval_needed', request_id='q:0123456789:1', text='The agent wants to run `git push origin main`',
-              choices=['Allow once', 'Reject'], source='permission')                              # ...the request, its PENDING row not yet made
-    assert waitroom.state(s, tid)[0] == 'asking' and not permissions.pending(tid, s)
-    assert waitroom.add(s, tid, 'What does that push carry?', 'owner')['state'] == 'held_ask'
-    assert [e['Kind'] for e in s.worker_events(tid)][-1] == 'approval_needed' and len(s.waiting_notes(tid)) == 1
 
 
 def test_a_held_step_he_asks_the_coding_agent_about_greys_in_place_and_is_held_anew_when_run_again(world, monkeypatch):
@@ -814,7 +748,8 @@ def test_a_coding_turn_a_restart_cut_says_so_under_his_line_and_the_line_that_wa
     assert until(lambda: (g := conversation.items(s, tid))['working'] and not g['pending'] and [x['kind'] for x in g['items']][-2:] == ['line', 'turn']), conversation.items(s, tid)
     assert [x['id'] for x in conversation.items(s, tid)['items'] if x['kind'] == 'line'] == ['l-one', 'l-two']
     # ...and with nothing waiting, the cut says how he carries on - once (a restart with no turn under way says nothing)
-    t2 = terminal.session_for(tid); assert until(lambda: t2.in_turn)
+    # ...cut once its turn is on record as at work, not in the instant before it is written (it read as a run that left, 1 run in 2)
+    t2 = terminal.session_for(tid); assert until(lambda: t2.in_turn and conversation.items(s, tid)['working'])
     _restart(s, tid, t2); _restart(s, tid, t2)
     notes = [x['text'] for x in conversation.items(s, tid)['items'] if x['kind'] == 'note']
     assert notes == [general.CUT_ON.strip('_'), general.CUT.strip('_')] and general.CARRY_ON in notes[-1], notes
@@ -835,26 +770,6 @@ def test_a_conversation_the_cli_no_longer_has_starts_afresh_with_the_task_never_
     assert agents.GONE_LINE in notes and not any('No conversation found' in n or 'did not start over ACP' in n for n in notes)
 
 
-def test_stop_while_it_asks_closes_the_card_and_no_press_is_offered_for_a_turn_that_ended(world, monkeypatch):
-    """Stop pressed while the agent waited on Allow once / Reject: session/cancel ended the turn, but the card stayed lit for its ten minutes -
-    a press offered for a step nobody would run, and then "No answer in 10 mins" of a turn he had stopped himself. ACP's own rule: a client
-    that cancels answers every permission it holds as cancelled. The card closes at the Stop, and the agent is refused - by nobody."""
-    s, tid, repo = world
-    monkeypatch.setenv('FAKE_ACP_ASK', 'rm -rf /srv/ledger-archive')
-    monkeypatch.setattr(shellgate, 'trusted', lambda *a, **k: '')
-    t = open_(s, tid, repo, seed='tidy the ledger archive')
-    assert until(lambda: permissions.pending(tid, s))
-    assert t.cancel()
-    assert until(lambda: not permissions.pending(tid, s), 5), 'the card closes at the Stop'
-    assert until(lambda: not t.busy, 5)
-    said = [c['Body'] for c in s.list_comments(tid)]
-    assert not any(b.startswith('No answer in') for b in said), said
-    assert any(b.startswith('Closed when you stopped the agent') and 'rm -rf /srv/ledger-archive' in b for b in said), said
-    time.sleep(1.5)
-    assert t.turns == 1 and not t.busy and not permissions.pending(tid, s), 'a Stop is a stop: nothing starts the agent again'
-    assert t.stop_reason == 'cancelled'
-
-
 @pytest.mark.parametrize('end, then', [({'nothing_left': False}, 'tell Ray the totals are in'), ({'nothing_left': True}, None)])
 def test_a_coding_turns_end_turn_is_filed_as_a_chats_and_its_send_wakes_it_only_where_it_said_a_step_follows(world, monkeypatch, end, then):
     """A coding agent's end_turn answered "Kept - it shows on the task" and only a chat's answer filed it (general._file): over ACP it sat in
@@ -868,9 +783,11 @@ def test_a_coding_turns_end_turn_is_filed_as_a_chats_and_its_send_wakes_it_only_
     t = open_(s, tid, repo, seed=''); assert until(lambda: t.client and not t.busy)
     general.take_line(s, tid, 'Comment the totals function, then draft Ray the reply.', line_id='l-end')
     assert until(lambda: t.in_turn)                  # ...its prompt is at the agent: the call is made in its turn
-    assert agenttools.call(s, tid, 'end_turn', {'did': 'The reply to Ray waits for your Send.', **end}, {}).startswith('Kept')
-    assert idle(t, 1)
-    filed = [json.loads(c['Body']) for c in s.list_comments(tid, internal=True) if c.get('ActorType') == general.SUMMARY_TYPE]
+    assert agenttools.call(s, tid, 'end_turn', {'did': 'The reply to Ray waits for your Send.', **end}, {}).removeprefix(agenttools.DONE).startswith('Kept')
+    # ...its turn's end is filed by its Stop, a beat after the session reads idle (acpcoding._idle: at rest first, so a wake there queues): wait on it
+    summaries = lambda: [json.loads(c['Body']) for c in s.list_comments(tid, internal=True) if c.get('ActorType') == general.SUMMARY_TYPE]
+    assert idle(t, 1) and until(summaries, 5)
+    filed = summaries()
     assert filed and filed[-1]['did'] == 'The reply to Ray waits for your Send.', 'its end_turn is the task\'s summary'
     assert filed[-1]['nothing_left'] is end['nothing_left']
     assert bool(general.approved(s, tid, 'Send', 'the reply was sent', review=sent_card(s, tid, then))) is bool(then)

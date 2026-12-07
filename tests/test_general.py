@@ -1,7 +1,6 @@
 """General work: assistant-ui and xterm are two renderers of one persistent session."""
 import json
 import threading
-import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,15 +11,16 @@ from fastapi.testclient import TestClient
 
 from taskuary import browserview, wrapup, general, handbook, hubcompletion, llm, responder, server, terminal, waitroom
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 
 def _answered(c, tid):
     "The chat's state once its turn has answered (a line answers when kept; its turn answers in the chat)."
-    end = time.time() + 15
-    while time.time() < end:
-        got = c.get(f'/api/tasks/{tid}/assistant').json()
-        if any(m['role'] == 'assistant' for m in got.get('messages') or []) and not general.at_work(tid): return got
-        time.sleep(0.05)
+    got = {}
+    def answered():
+        got.clear(); got.update(c.get(f'/api/tasks/{tid}/assistant').json())
+        return any(m['role'] == 'assistant' for m in got.get('messages') or []) and not general.at_work(tid)
+    until(answered, 15)
     return got
 
 
@@ -144,12 +144,12 @@ class SharedSessionTests(unittest.TestCase):
                       'Ask the operations owner before fixing the date.', 'customer-launch',
                       'decision', 'agent')
         from tests import fake_embed
-        from taskuary import context
-        context._recalled.clear()
+        from taskuary import agenttools
         with fake_embed.reads({'launch': ['launch']}): _system, user = general._prompt(store, tid)
-        self.assertIn(context.KNOWN_HEAD, user)          # what bears on this task, read for it (context.recall) - one block, not two
-        self.assertNotIn('FROM HUB', user)
-        self.assertIn('Customer launches need operations approval', user)
+        # ...never preloaded (a model's pick before every start): the agent reads the Hub with its own tool when it needs it
+        self.assertNotIn('Customer launches need operations approval', user); self.assertNotIn('FROM HUB', user)
+        with fake_embed.no_embedder():
+            self.assertIn('Customer launches need operations approval', agenttools.call(store, tid, 'past_work', {'query': 'customer launch date'}, {}))
         self.assertNotIn('taskuary --upvote', user)  # an API assistant has no shell for this
 
 
@@ -256,8 +256,7 @@ class SharedSessionTests(unittest.TestCase):
             session = general.start_session(store, tid)
             session.write('Do this from xterm\r')
             # the answer is filed before it is echoed to the screen: wait for both (CI's Windows box lost that race)
-            limit = time.time() + 10
-            while (len(general.history(store, tid)) < 2 or 'Done from terminal.' not in session.scrollback()) and time.time() < limit: time.sleep(.02)
+            until(lambda: len(general.history(store, tid)) >= 2 and 'Done from terminal.' in session.scrollback())
         self.assertEqual([m['role'] for m in general.history(store, tid)], ['user', 'assistant'])
         self.assertIn('Done from terminal.', session.scrollback())
 
@@ -419,7 +418,7 @@ class GeneralApiTests(unittest.TestCase):
         self.assertEqual(out['session']['pick'], 'cli:claude')
 
     def test_api_starts_and_resumes_the_same_session(self):
-        store = MemoryStore(); tid = general_task(store, 'research'); cid = connect_openai(store)
+        store = MemoryStore(); tid = general_task(store); cid = connect_openai(store)
         with mock.patch.object(server, 'store', store), mock.patch.dict(terminal.SESSIONS, {}, clear=True), \
              mock.patch.object(llm, 'build_llm', return_value=lambda *a, **k: 'Research result'):
             client = TestClient(server.app)
@@ -456,7 +455,7 @@ class GeneralApiTests(unittest.TestCase):
         """The button is offered until a result exists, and a stale page can press it twice."""
         store = MemoryStore(); tid = general_task(store); connect_openai(store)
         store.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'The finished plan')
-        with mock.patch.object(responder, 'write_draft'):
+        with mock.patch.object(responder, 'draft_for_review'):
             wrapup.wrap(store, tid, close=False, actor='owner')
             wrapup.wrap(store, tid, close=False, actor='owner')
         filed = [c for c in store.list_comments(tid) if str(c['Body']).startswith(wrapup.REPORT)]
@@ -468,17 +467,17 @@ class GeneralApiTests(unittest.TestCase):
         ever ran, so a task somebody wrote in about closed with them unanswered - and the assistant
         compensated by writing the reply into the chat, where STYLE.md never touches it and nothing
         can send it (TQ-0440/0441 closed unanswered; TQ-0443 sat open with an unsendable draft). The reply is raised as the one owed - the
-        agent's to write, never a tool-less writer's (the owner, 2026-11-10: "no more triage creates draft. agent should be doing it")."""
+        agent's to write, never a tool-less writer's (the owner, 2026-11-10: "no more triage creates draft. agent should be doing it") - and
+        its card is the agent's to raise: Taskuary puts up no empty one of its own (2026-11-27)."""
         store = MemoryStore(); tid = general_task(store)
         mid = store.add_message({'ExternalId': 'cash-dashboard', 'Channel': 'email', 'FromEmail': 'rachel@example.com',
                                  'Subject': 'Cash dashboard', 'BodyText': 'The balances still pull from the old accounts.'})
         store.attach_message(mid, tid)
         store.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'The dashboard still points at the legacy accounts.')
-        with mock.patch.object(responder, 'write_draft') as write_draft:
+        with mock.patch.object(responder, 'draft_for_review') as write_draft:
             out = wrapup.wrap(store, tid, close=True, actor='assistant')
-        review = store.pending_review(tid, live_only=False)
         self.assertTrue(out['drafting'])
-        self.assertEqual((review['MessageId'], review['Kind'], review.get('DraftText') or ''), (mid, 'draft', ''))
+        self.assertIsNone(store.pending_review(tid, live_only=False))
         self.assertEqual(store.get_task(tid)['Status'], 'waiting')
         write_draft.assert_not_called()
 
@@ -608,7 +607,7 @@ class GeneralWaitroomTests(unittest.TestCase):
              mock.patch.object(general, 'start_session', return_value=fake) as start, \
              mock.patch.object(terminal, 'start_on_task') as coding:
             out = waitroom.add(store, tid, 'Compare the competitors', 'owner')
-            time.sleep(.05)
+            until(lambda: fake.send_prompt.called)
         self.assertEqual((out['state'], out['delivered']), ('restarted', 1))
         start.assert_called_once(); coding.assert_not_called(); fake.send_prompt.assert_called_once()
 

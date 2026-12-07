@@ -6,6 +6,7 @@ import { t } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
 import { CHOICES, VERBS, choice, label as buttonLabel } from "./buttons.js";
 import { repoLabel } from "./repoNames.js";
+import { safeHref } from "./shownPages.js";
 
 // The confirmation box (PW-123): what will happen, on what, with which parameters - and one specifically
 // labelled button that submits the structured proposal. Cancel leaves everything where it is. A card
@@ -102,7 +103,7 @@ export default function ProposalCard({ p: given, onConfirm, onCancel, onPreview 
           {peek.error || peek.errorKey ? (peek.pick ? (peek.error || t(peek.errorKey)) : t("Dry run: {error}", { error: peek.error || t(peek.errorKey) })) : t("Dry run - {headline}\n{summary}", { headline: peek.headline || "", summary: peek.summary || "" })}
         </div>
       )}
-      {p.status === "done" && p.outcome?.link && <div style={{ marginTop: 6 }}><a href={p.outcome.link} style={{ fontSize: 12, color: "var(--tq-link, #55697a)" }}>{t("Open it")}</a></div>}
+      {p.status === "done" && p.outcome?.link && <div style={{ marginTop: 6 }}><a href={safeHref(p.outcome.link)} style={{ fontSize: 12, color: "var(--tq-link, #55697a)" }}>{t("Open it")}</a></div>}
       {askRepo ? (
         <div style={{ marginTop: 8 }}>
           <div style={{ fontWeight: 600, fontSize: 12, color: "var(--tq-link, #41525f)" }}>{t("Which repository should the coding agent use?")}</div>

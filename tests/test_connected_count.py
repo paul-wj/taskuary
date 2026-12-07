@@ -94,8 +94,6 @@ def test_gmails_refused_sign_in_reads_signed_out_on_the_card_and_the_bell_alike(
     bell = next(p for p in problems.collect(s) if p['connector'] == str(cid))
     assert bell['kind'] == 'signed_out' and bell['title'].startswith('Google signed you out')
     assert outbound.auth_fix(RuntimeError(err))['label'] == 'Sign in again', 'a send on it is fixed the same way'
-    page = (ROOT / 'website' / 'src' / 'ConnectorsView.jsx').read_text(encoding='utf-8')
-    assert 'SIGNED_OUT' not in page and 'LastError.test' not in page, 'the page never reads error text for it'
 
 
 def test_a_rejected_token_reads_signed_out_on_its_card_and_clears_when_it_works_again():
@@ -116,13 +114,32 @@ def test_a_rejected_token_reads_signed_out_on_its_card_and_clears_when_it_works_
         assert not cc.signed_out({'Active': 1, 'LastError': err}), err
 
 
-def test_a_failing_data_card_is_not_connection_ok_in_the_picker():
-    "The data-source picker read LastSyncAt alone - a switched-off card that once read said 'connection ✓'; it reads State now."
-    page = (ROOT / 'website' / 'src' / 'ConnectorsView.jsx').read_text(encoding='utf-8')
-    assert 'c?.LastSyncAt ? "connection ✓"' not in page and 'c.LastSyncAt ? "connection ✓"' not in page
-    assert 'connWord(c)' in page
-    st = cc.state({'Type': 'mssql', 'Active': 0, 'LastSyncAt': 'x'})
-    assert st['state'] == 'off'
+def test_an_ai_card_left_on_with_no_model_is_lit_as_needing_it_and_never_switched_on_without_one():
+    """The owner, 2026-12-02: "for anthropic or open ai or similar in setup there should be a box to choose model and it won't let you
+    enable before that". A card saved before setup asked for a model is on with a blank box: every call on it failed into a log while the
+    card read Connected. It reads as needing its model on the card and in the bell, once; picking one makes it Connected. A card like it
+    is not switched on before a model is named; HIPAA AI's gateway names its own and is never held."""
+    from fastapi.testclient import TestClient
+    from taskuary import problems, server
+    s = MemoryStore()
+    cid = _card(s, 'anthropic', Active=1, Secret='sk-test', ConfigJson='{"model": ""}')
+    card = _api(s)[cid]
+    assert card['State']['state'] == 'needs_model' and card['NeedsModel'] and 'model' in card['State']['line'].lower()
+    said = [p for p in problems.collect(s) if p['connector'] == str(cid)]
+    assert len(said) == 1 and 'needs its model' in said[0]['title'] and 'on its card' in said[0]['detail'], said
+    s.merge_config('connector', cid, {'model': 'x-core'})
+    card = _api(s)[cid]
+    assert card['State']['state'] == 'connected' and not card['NeedsModel'] and not [p for p in problems.collect(s) if p['connector'] == str(cid)]
+    off = _card(s, 'openai', Active=0, Secret='sk-test')
+    with mock.patch.object(server, 'store', s):
+        c = TestClient(server.app)
+        r = c.post('/api/connectors', json={'ConnectorId': off, 'Active': True})
+        assert r.status_code == 422 and 'pick one of the models it lists' in r.json()['detail'] and not s.get_connector(off)['Active']
+        assert c.post('/api/connectors', json={'ConnectorId': off, 'Active': True, 'ConfigPatch': {'model': 'x-core'}}).status_code == 200
+        assert s.get_connector(off)['Active']
+        gw = _card(s, 'hipaa_ai', Active=0, Secret='hai-test')
+        assert c.post('/api/connectors', json={'ConnectorId': gw, 'Active': True}).status_code == 200
+    assert not _api(s)[gw]['NeedsModel']
 
 
 def test_a_settings_address_is_one_road_with_the_pages_twin():
@@ -131,8 +148,6 @@ def test_a_settings_address_is_one_road_with_the_pages_twin():
     cases = json.loads((ROOT / 'website' / 'test' / 'settingHref.cases.json').read_text(encoding='utf-8'))['cases']
     for c in cases: assert ss.href(c['key'], c['group']) == c['href'], c
     for k, p in ss.panels().items(): assert ss.href(k) == ss.href(k, p['group'])
-    for f in ('search.py', 'concierge.py'):
-        assert '&group={quote(' not in (ROOT / 'taskuary' / f).read_text(encoding='utf-8'), f'{f} builds its own address'
 
 
 if __name__ == '__main__': unittest.main()

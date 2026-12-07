@@ -239,10 +239,12 @@ def test_next_says_what_it_read(world):
 
 
 
-def test_next_at_the_bottom_goes_to_the_row_above_its_sender_wrote_again_on(world):
-    """The walk passed T1; its sender wrote again (a +N on the row - a reply never moves it); the owner opened a row far below and pressed
-    Next down to the bottom. The walk ended with that mail waiting above it (2026-11-18): Next at the bottom goes to the row with news,
-    once - seen there, the bottom is the end again. Rows above with nothing new stay where they are (W36)."""
+def test_next_on_the_last_fyi_ends_the_walk_with_news_above(world):
+    """The owner, 2026-11-30: Next on his one FYI went back to the task he had open. He had opened T1 and walked on; its sender wrote again
+    (a +N on its row - a reply never moves it); he opened the last FYI by its row and pressed its Next. Next went up to T1 - the bottom
+    sent the walk to the first row with news (2026-11-18). Next is the row below, and at the bottom the walk's end (rules 2 and 6): the FYI
+    is read, nothing above is put up, and T1 keeps its +N on the rail for him to see."""
+    from taskuary import railwalk
     from taskuary.testing import Factory
     s, src = world
     w = Walk(s, src)
@@ -254,12 +256,13 @@ def test_next_at_the_bottom_goes_to_the_row_above_its_sender_wrote_again_on(worl
     f.route(mid, src['T1']['tid'], 'attach', 'a follow-up')
     walkworld.reconcile(s)
     assert next(r for r in walkworld.rows(s) if walkworld.matches(r, src['T1'])).get('new_n'), 'the reply is not a +N on T1'
-    w.do('open R3')
-    for _ in range(20):
-        out = w.do('next')
-        if out.get('item') is None or out['item'].get('tid') == src['T1']['tid']: break
-    assert (out.get('item') or {}).get('tid') == src['T1']['tid'], f'Next at the bottom ended with the new mail on T1 waiting above: {out.get("item")}'
-    assert w.do('next-to-end').get('item') is None, 'past the news, the bottom is the end'
+    fyi = w.key('F7')
+    assert w.do('open F7')['item']['key'] == fyi, 'the last FYI opened by its row is itself'
+    assert railwalk.peek(s)['below'] is None, 'the page drew a row above as the one below the last FYI'
+    out = w.do('next')
+    assert out.get('item') is None and out.get('over'), f'Next on the last FYI went to {(out.get("item") or {}).get("key")}, not the walk\'s end'
+    assert fyi in out['read'], 'Next on the last FYI did not read it'
+    assert next(r for r in walkworld.rows(s) if walkworld.matches(r, src['T1'])).get('new_n'), 'the walk cleared the +N on a row it never put up'
 
 
 
@@ -277,3 +280,32 @@ def test_next_on_a_batch_reads_it_after_the_other_surface_moved_the_walk(world):
     out = railwalk.next(s, batch)
     assert sorted(out['read']) == sorted(railwalk.members_of(batch)), f'the batch Next left was not read: {out["read"]}'
     assert not any(walkworld.matches(r, src[f'F{n}']) for r in walkworld.rows(s) for n in range(1, 5))
+
+
+# ...ONE RULE FOR EVERY KIND (the owner, 2026-12-01: "for search if you click on it, it should put it back on rail like it never left for all
+# items. one rule for all correct?"): an FYI, a report, a dashboard, an idea, a task its agent closed (D1) and a task HE closed (C1, never on it)
+@pytest.mark.parametrize('sym', ['F7', 'R1', 'R3', 'I1', 'D1', 'C1'])
+def test_a_search_pick_brings_it_back_until_he_reads_it(world, sym):
+    """The owner, 2026-12-01: "if you bring back a fyi through search it should not go away again unless you hit all read next ... if you
+    click another task the fyi stays on the rail... same for report or anything". Any item off the rail, found again by search: the pick
+    puts it back on the rail unread, another task opened and walked past leaves it there, and only his own read of it takes it off - a
+    closed task stays closed. A plain open (a link, a card's Based on) shows it and brings nothing back."""
+    from taskuary import railwalk
+    s, src = world
+    w = Walk(s, src)
+    on = lambda: any(walkworld.matches(r, src[sym]) for r in walkworld.rows(s))
+    if sym != 'C1': w.do(f'open {sym}'); w.do('next')
+    assert not on(), f'{sym}: Next did not read it off the rail'
+    key = (f"idea:{src[sym]['idea']}" if 'idea' in src[sym] else f"task:{src[sym]['tid']}" if 'tid' in src[sym]
+           else f"msg:{src[sym]['mid']}")                                                   # the key a search hit opens by
+    assert railwalk.open(s, key)['item'] and (walkworld.reconcile(s) or not on()), f'{sym}: a plain open brought it back'
+    picked = w.land(railwalk.open(s, key, back=True))['item']['key']
+    walkworld.reconcile(s)
+    assert on(), f'{sym}: the search pick did not bring it back onto the rail'
+    row = next(r for r in walkworld.rows(s) if walkworld.matches(r, src[sym]))
+    assert row.get('unread'), f'{sym}: back on the rail but not unread'
+    if 'tid' in src[sym]: assert s.get_task(src[sym]['tid'])['Status'] == 'done', f'{sym}: bringing it back reopened the task'
+    w.do('open T1'); w.do('next'); walkworld.reconcile(s)
+    assert on(), f'{sym}: opening another task and its Next took it off the rail again'
+    out = railwalk.next(s, picked); walkworld.reconcile(s)
+    assert picked in out['read'] and not on(), f'{sym}: his own read of it did not take it off'

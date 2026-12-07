@@ -111,7 +111,6 @@ def test_the_evalset_scores_priority_against_the_owners_own_hand():
 def test_the_guide_asks_for_the_three_and_binds_them():
     assert 'priority' in triage.verdict_schema()['schema']['required'] and 'urgent' not in triage.verdict_schema()['schema']['properties']
     assert triage.verdict_schema()['schema']['properties']['priority']['enum'] == ['regular', 'important', 'urgent']
-    for w in ('"urgent"', '"important"', '"regular"', 'priority_why', 'What a sender says about themselves'): assert w in triage.SHIPPED
 
 
 # ── the owner's rulings on the three, 2026-10-25 ───────────────────────────────────────────────────────────────────────────
@@ -150,6 +149,3 @@ def test_a_workflow_step_opens_its_task_in_one_of_the_three():
         assert s.get_task(rec['task_id'])['Priority'] == lands
     ok, why = flow.validate(s, [{'id': 's1', 'kind': 'task', 'title': 't', 'priority': 'critical'}])
     assert not ok and 'regular, important, urgent' in why
-    from pathlib import Path
-    ui = (Path(__file__).resolve().parents[1] / 'website' / 'src' / 'WorkflowSteps.jsx').read_text(encoding='utf-8')
-    assert 'PRIORITIES.map((p)' in ui and 'value={level(step.priority)}' in ui

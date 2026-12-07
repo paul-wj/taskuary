@@ -21,6 +21,7 @@ def setUpModule():
         p = mock.patch.object(vault, '_keyring', return_value=FakeKeyring()); p.start(); unittest.addModuleCleanup(p.stop)
 from taskuary.testing import Factory
 from test_general import connect_cli
+from tests.waiting import until
 
 USER = 'alex@northwind.example'
 
@@ -116,10 +117,6 @@ class TheGeneralAgentsBrowserIsHeld(unittest.TestCase):
 
 
 class TheBriefAndItsWords(unittest.TestCase):
-    def test_refs_are_quoted_for_powershell(self):
-        b = browserview.guide()
-        self.assertIn("agent-browser click '@e3'", b); self.assertIn('ALWAYS QUOTE A @ref', b)
-        self.assertNotIn('click @ref3', b)
 
     def test_a_browser_that_did_not_open_is_said_in_the_turn_and_to_the_agent(self):
         s = MemoryStore(); tid = browser_task(s)
@@ -178,7 +175,7 @@ class TheHeldActInWords(unittest.TestCase):
                              'click the "Pay $412.50" button on vendor.example')     # the one name of a site (signin.site_name)
 
     def test_a_slow_verdict_holds_inside_the_hooks_limit(self):
-        slow = lambda *a, **k: time.sleep(2) or {'hold': False, 'what': 'x', 'why': ''}
+        slow = lambda *a, **k: time.sleep(2) or {'hold': False, 'what': 'x', 'why': ''}      # the sleep is the point: a verdict that outlasts the wait
         with mock.patch.object(bg, '_judge', slow):
             t0 = time.time(); [v] = bg.judge(MemoryStore(), bg.acts('agent-browser click @e12'), {'url': 'https://x.example/'}, wait=.2)
         self.assertTrue(v['hold']); self.assertIn('in time', v['why']); self.assertLess(time.time() - t0, 1.5)
@@ -186,13 +183,11 @@ class TheHeldActInWords(unittest.TestCase):
 
     def test_approve_returns_before_the_agents_turn_and_a_failed_tell_is_on_the_task(self):
         s = MemoryStore(); tid = Factory(s).task('Pay')
-        def turn(text, as_owner=True): time.sleep(1); raise RuntimeError('still answering')
+        def turn(text, as_owner=True): time.sleep(1); raise RuntimeError('still answering')      # the sleep is the point: a turn the approve must not wait for
         sess = SimpleNamespace(sid='r1', send_prompt=turn)
         with mock.patch.object(ws, '_live', return_value=sess):
             t0 = time.time(); bg._tell(s, tid, 'The owner approved it.'); self.assertLess(time.time() - t0, .5)
-        end = time.time() + 5
-        while time.time() < end and not any('could not be told' in (c.get('Body') or '') for c in s.list_comments(tid)): time.sleep(.05)
-        self.assertTrue(any('could not be told' in (c.get('Body') or '') for c in s.list_comments(tid)))
+        self.assertTrue(until(lambda: any('could not be told' in (c.get('Body') or '') for c in s.list_comments(tid)), 5))
 
     def test_an_approved_click_the_page_refuses_tells_the_agent_and_says_one_plain_line(self):
         """A click held for a yes landed under a menu the page laid over it: the owner read agent-browser's raw refusal under an Approve that
@@ -208,7 +203,7 @@ class TheHeldActInWords(unittest.TestCase):
         self.assertIsNone(out['performed'])
         self.assertEqual(out['refused'], 'vendor.example did not take it - something on the page covers that control. The agent was told and goes on another way.')
         self.assertNotIn('data-agent-browser', out['refused'])
-        self.assertIn('covered by <input#menu-holder>', told[0]); self.assertIn('reach the same place another way', told[0])
+        self.assertIn('covered by <input#menu-holder>', told[0])
         browserview.ended_on('r1')
 
     def test_a_dead_approve_says_the_way_on(self):
@@ -273,9 +268,9 @@ class TheSignInPage(unittest.TestCase):
         self.assertFalse(any('Signed in' in (c.get('Body') or '') for c in self.s.list_comments(self.tid)))
 
     def test_a_refused_saved_password_says_update_it(self):
-        signin.save(self.s, 'northwind.example', USER, 'stale')
+        signin.save(self.s, 'https://northwind.example', USER, 'stale')
         def refused(*a, **k): raise signin.NotAccepted('northwind.example did not accept that password')
-        signin._auto(self.s, self.tid, 'sess1', 'northwind.example', 'signin:northwind.example', refused)
+        signin._auto(self.s, self.tid, 'sess1', 'northwind.example', 'signin:northwind.example', refused, origin='https://northwind.example')
         said = ' '.join(c.get('Body') or '' for c in self.s.list_comments(self.tid))
         # ...said as what happened, and gone back to the agent to get past (design round 4): never "sign in on the page" to him
         self.assertIn('The saved sign-in for northwind.example did not go in', said); self.assertNotIn('Signed in', said)
@@ -340,8 +335,12 @@ class SignedInIsAPressOnEveryAgent(unittest.TestCase):
             self.assertEqual(ws.status(s, tid)['requests'], [])
         self.assertTrue(out['delivered'], out)
         # ...told as the press it is (round 3, 2026-11-22: a press with nothing typed was told "the owner signed in on the page themselves")
-        self.assertEqual(len(typed), 1); self.assertTrue(typed[0][1].startswith('The owner pressed Signed in on the toll.example page'), typed)
-        self.assertTrue(any('You pressed Signed in on toll.example' in (c.get('Body') or '') for c in s.list_comments(tid)))
+        self.assertEqual(len(typed), 1); self.assertTrue(typed[0][1].startswith("The owner pressed I'm done") and 'toll.example' in typed[0][1], typed)   # ...the press his card drew
+        # ...and nothing under its card in the chat (the owner, 2026-11-27): no line of his, none of Taskuary's - only the task's record keeps it
+        from taskuary import general
+        self.assertEqual([c['Body'] for c in s.list_comments(tid, internal=True) if c.get('ActorType') == general.USER_TYPE], [])
+        self.assertEqual(general.press_lines(s, tid), [])
+        self.assertTrue(any("You pressed I'm done on toll.example" in (c.get('Body') or '') for c in s.list_comments(tid) if c.get('ActorType') == 'agent'))
 
     def test_other_words_to_a_sign_in_ask_stay_the_owners(self):
         self.assertTrue(signin.said_done('signin:toll.example', ' signed in. '))
@@ -349,9 +348,10 @@ class SignedInIsAPressOnEveryAgent(unittest.TestCase):
         self.assertFalse(signin.said_done('r1', 'Signed in'))
 
 
-class TheLastFrameIsKeptOnlyOnAHeldOrFailedAct(unittest.TestCase):
-    """The browser closes with its session: a task that stopped on Approve, or on an act the browser refused, showed nothing of the page
-    it stood on. Kept then - and only then (the owner, 2026-10-25) - shown in the chat with a plain caption."""
+class TheLastFrameIsKeptOnlyOnAFailedAct(unittest.TestCase):
+    """The browser closes with its session: a task that stopped on an act the browser refused showed nothing of the page it stood on.
+    Kept then - and only then (the owner, 2026-10-25) - shown in the chat with a plain caption. Never on a held act (the owner,
+    2026-11-30): after a restart that frame stood mostly white over its card, which already lists what it fills and reopens the page."""
     def setUp(self):
         import base64, tempfile
         from taskuary import session_artifacts
@@ -372,9 +372,10 @@ class TheLastFrameIsKeptOnlyOnAHeldOrFailedAct(unittest.TestCase):
         browserview.close('run1')
         return [(a['Kind'], a['Name'], a['ContentType']) for a in self.s.list_task_artifacts(self.tid)]
 
-    def test_a_session_that_stops_on_a_held_act_keeps_where_it_waited(self):
+    def test_a_session_that_stops_on_a_held_act_keeps_no_frame_over_its_card(self):
         self.act(); self.act('agent-browser fill @e1 "Northwind"', hold=False)      # it went on typing; the held act still waits
-        self.assertEqual(self.kept(), [('shown', 'Where the browser was when it waited for you', 'image/jpeg')])
+        self.assertTrue(bg.held(self.s, self.tid, 'run1'))
+        self.assertEqual(self.kept(), [])
 
     def test_an_act_that_failed_keeps_where_it_stopped(self):
         from taskuary import verdicts

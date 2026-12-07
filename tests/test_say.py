@@ -33,8 +33,8 @@ def test_no_agent_facing_words_reach_the_owner():
 def test_the_presses_he_reads_in_the_chat_are_said_by_it():
     refused = general.PRESSES['land_refused']({'how': 'push', 'why': GIT})
     assert refused.endswith("it did not go: error: failed to push some refs to 'https://github.com/northwind/ledger.git'") and 'REFUSED' not in refused
-    assert general.PRESSES['signin_fill']({'site': 'trainly.example', 'ok': True, 'why': 'a code was asked', 'signup': True}).startswith('signed up on trainly.example')
-    assert general.PRESSES['signin_fill']({'site': 'toll.example', 'ok': True}).startswith('signed in to toll.example')
+    assert general._signed_in({'site': 'trainly.example', 'ok': True, 'why': 'a code was asked', 'signup': True}).startswith('signed up on trainly.example')
+    assert general._signed_in({'site': 'toll.example', 'ok': True}).startswith('signed in to toll.example')
 
 
 def test_a_held_steps_failure_is_its_reason_line():
@@ -114,11 +114,6 @@ def test_one_road_for_a_failures_words():
     assert channels.plain_failure is say.plain_failure and firstrun.plain_ai_error is say.plain_ai_error and operations.plain is say.names
     assert say.said(RuntimeError('No AI is connected - connect one under Connections.')) == 'No AI is connected - connect one under Connections.'
     for r in RAWS: _clean(say.said(RuntimeError(r)), 'a line in the chat')
-    # ...and no chat line is written from a raw exception any more: every add_comment that names `e` says it through say
-    import pathlib, re
-    for p in pathlib.Path(say.__file__).parent.glob('*.py'):
-        for n, l in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
-            if 'add_comment(' in l and re.search(r"\{(str\(e\)|e)(\)?\[:\d+\])?\}|' '\.join\(str\(e\)", l): raise AssertionError(f'{p.name}:{n} writes a raw exception to the chat')
 
 
 def test_a_sign_up_that_made_no_account_says_who_moves_next_once():

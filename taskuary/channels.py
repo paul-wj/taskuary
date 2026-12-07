@@ -10,8 +10,9 @@ from html import unescape
 from datetime import datetime, timedelta
 from loguru import logger
 
-from . import msauth, net, remotemcp, spawn, teamsweb
+from . import decide, msauth, net, remotemcp, spawn, teamsweb
 from .timewords import plural
+from . import shipped
 requests = net      # pooled Session + (connect, read) timeouts; the name keeps patches of channels.requests.get biting
 from .github import _h as gh_headers, list_accessible_repos
 from .ingest import edited_words, ingest_message, rev_id, seen_before
@@ -430,13 +431,13 @@ def test_connector(store, cid: int, draft: dict | None = None) -> dict:
                                    + ' - if this is a box you RDP into, PS remoting may need enabling: '
                                      'run Enable-PSRemoting -Force on it once (elevated)')
             detail = f"remote run OK on {(p.stdout or '').strip() or host} (your Windows credentials)"
-        elif c['Type'] == 'typesafe':
-            # not llm.test_ai: that asks for a completion, and this model has no completions. One
+        elif decide.is_decision(c['Type']):
+            # not llm.test_ai: that asks for a completion, and a decision model has no completions. One
             # real typed question is the only proof the key works.
-            from . import jev
-            got = jev.ask(c['Secret'] or '', 'A scheduled check ran and came back clean.',
-                          {'ok': ('is this a clean result?', 'nothing is wrong in it')})
-            detail = f"Jev answered: {got['ok'][1]:.2f} confident"
+            detail = decide.test(c)
+            if c['Type'] in AI_TYPES:   # ...a card that also writes (SubQ) proves its chat model on the same press
+                from .llm import test_ai
+                detail += f'; {test_ai(store, cid)}'
         elif c['Type'] in AI_TYPES:
             from .llm import test_ai
             detail = test_ai(store, cid)
@@ -1021,19 +1022,18 @@ def _same_words(a: str, b: str, n: int = 160) -> bool:
     provider appends is what makes a prefix the only honest comparison. ...and both are read down to
     their own words first (triage.split_own: cut at the quote head), each the same way: a reply
     shorter than `n` came back with the quoted thread under it and never matched its own copy."""
+    x = own_words(a, n)
+    return bool(x) and x == own_words(b, n)
+
+
+def own_words(t: str, n: int = 160) -> str:
+    "The opening words a reply is matched by (_same_words): its own words, the quote cut off, spaced and cased alike."
     from .triage import split_own
-    norm = lambda t: re.sub(r'\s+', ' ', split_own(t or '', floor=1)[0]).strip().lower()[:n]
-    x, y = norm(a), norm(b)
-    return bool(x) and x == y
+    return re.sub(r'\s+', ' ', split_own(t or '', floor=1)[0]).strip().lower()[:n]
 
 
 # ...the one read of a draft waiting on the owner's Send against their line on the chat since - only where no agent may take that line (owner_line)
-REREAD_SYSTEM = ('You read words written for the owner and not acted on yet - a reply drafted for them to send - and one line the owner has '
-                 'since written themselves on the same chat. Decide how much of what the words '
-                 'answer, report or ask the owner\'s line already covers: "covered" (all of it - nothing more to send or do), "partly" (some '
-                 'of it) or "none". For "partly", `left` is the words cut to only what the owner\'s line left open - in their own voice, '
-                 'language and greeting, nothing new added, nothing the owner\'s line already said. Reply with JSON '
-                 'only: {"covered": "covered" | "partly" | "none", "left": "the cut words for partly, else empty"}')
+REREAD_SYSTEM = shipped.prompt('channels-reread')
 REREAD_WANT = {'type': 'object', 'properties': {'covered': {'type': 'string', 'enum': ['covered', 'partly', 'none']}, 'left': {'type': 'string'}},
                'required': ['covered']}
 CHECK_IT = 'You wrote on the thread since - check the draft still fits.'
@@ -1064,8 +1064,8 @@ def reread_draft(store, tid, rv: dict, sent: dict, brain=None) -> str:
     who = _answered_who(store, rv)
     got, left = reread(store, tid, draft, line, brain=brain)
     if got == 'covered':
-        from .proposals import SET_ASIDE      # ...greyed where it stood, as every card his answer moved past (retire_draft_answered_elsewhere)
-        store.decide_review(rv['ReviewId'], 'superseded', None, 'you', SET_ASIDE)
+        from .proposals import aside          # ...greyed where it stood, as every card his answer moved past (retire_draft_answered_elsewhere)
+        store.decide_review(rv['ReviewId'], 'superseded', None, 'you', SET_ASIDE, why=aside(store, rv, time.time(), {**sent, 'Own': True}))
         if tid:
             from . import verdicts
             verdicts._settle_task_after_sent_reply(store, rv, 'you', True)
@@ -1170,9 +1170,9 @@ def retire_draft_answered_elsewhere(store, tid: int | None, sent: dict, later: b
     # ...SET ASIDE BY THE ONE RULE A CARD THE CHAT MOVED PAST IS (proposals.passed): under a note of its own no surface read it as passed, so
     # the chat had no words to draw greyed and the card went from it. Now it stays where it stood, greyed, and says why (passed_why: "Not
     # sent - you answered Erin yourself") - on the chat, the task page and a press alike
-    from .proposals import SET_ASIDE
+    from .proposals import SET_ASIDE, aside
     for rv in stale:
-        store.decide_review(rv['ReviewId'], 'superseded', None, 'you', SET_ASIDE)
+        store.decide_review(rv['ReviewId'], 'superseded', None, 'you', SET_ASIDE, why=aside(store, rv, time.time(), {**sent, 'Own': True}))
 
     # Treat this exactly like a successful send through Review - which closes nothing (the owner, 2026-10-18: "sending and
     # closing are two steps"): the task stays open for Mark done.
@@ -1180,16 +1180,9 @@ def retire_draft_answered_elsewhere(store, tid: int | None, sent: dict, later: b
         from . import verdicts
         verdicts._settle_task_after_sent_reply(store, stale[0], 'you', True)
 
-    # ...said in the Assistant's conversation - and never as a dead end: the page offers Next under the newest line that has
-    # nothing to press (the owner, 2026-09-30: "it can write that and close task ... but then should move to next or at least
-    # have buttons to navigate")
-    # ...on the TASK it settled, not in the Assistant's conversation: there it was background news about some other task,
-    # piled under the one being worked (the owner, 2026-10-06: "Task they are working on should be the main thing, nothing
-    # else"). The rail drops the row by itself; the task keeps the record.
+    # ...AND THE GREYED CARD SAYS IT (passed_why: "Not sent - you answered Erin yourself"), its agent hearing his mail (thread_moved): a line
+    # of Taskuary's own under his mail said it a third time (walk 28, J5)
     from . import funnel
-    from .sessionrecord import NOTE_ACTOR
-    # ...in the one line a chat answer gets (answered_line): it quoted his words again under his own bubble, and said a draft "removed"
-    if tid: store.add_comment(tid, NOTE_ACTOR, 'assistant_agent', answered_line(store, stale[0]))
     funnel.invalidate()
     # The review transition already wakes the UI, but this final wake happens after the durable
     # Assistant line was written, avoiding a race where an open chat fetched one write too early.
@@ -1203,14 +1196,28 @@ def _quotes(q: str, body: str) -> bool:
     return bool(x and y) and (y.startswith(x[:160]) or x.startswith(y[:160]) or x[:160] in y)
 
 
-def _answered_task(store, conv, sent_at, quoted, open_ids):
-    """Which of a room's open tasks the owner's line answers: the task of the message it quotes, else of the newest one
-    said TO them before it (by SentAt). None when neither is on an open task - the caller's old pick stands."""
+def _answered_task(store, msg: dict, open_ids: set) -> tuple:
+    """Which of a room's open tasks the owner's line answers -> (task id or None, decided). The task of the message it quotes, where it
+    quotes one (a fact the platform gives); else triage's reader - the road every line in a room takes (ingest.judge) - reads his words
+    among the room's lines and tasks, and names the open task they answer, or none (decided, None). With no brain to read it, or a read
+    that failed, the task of the newest line said to him before it - undecided where there is none, so the caller's old pick stands."""
+    conv, sent_at, quoted = msg.get('conversation_id'), msg.get('sent_at'), msg.get('quoted')
     heard = [m for m in store.thread_messages(conv) if m.get('TaskId') in open_ids and m.get('Direction') != 'out'
              and m.get('Status') not in ('context', 'history', 'skipped')]
-    hit = next((m for m in reversed(heard) if _quotes(quoted, m.get('BodyText'))), None) if quoted else None
+    if quoted and (hit := next((m for m in reversed(heard) if _quotes(quoted, m.get('BodyText'))), None)): return hit['TaskId'], True
+    from . import ingest
+    from .llm import build_llm
+    try: llm = build_llm(store, job='triage')
+    except Exception: llm = None
+    if llm is not None:
+        try: v, fail = ingest.judge(store, {**msg, 'from_name': msg.get('from_name') or 'You'}, llm)
+        except Exception as e: v, fail = {}, {'err': str(e)[:200]}
+        if v and not fail and not v.get('degraded'):
+            if v.get('relationship') not in ('continues', 'answers'): return None, True
+            named = [v.get('existing_task_id')] + [(store.get_message(i) or {}).get('TaskId') for i in v.get('related_message_ids') or []]
+            return next((t for t in named if t in open_ids), None), True
     before = [m for m in heard if not sent_at or (m.get('SentAt') or '') <= sent_at]
-    return (hit or (before[-1] if before else {})).get('TaskId')
+    return (before[-1]['TaskId'] if before else None), bool(before)
 
 
 # THE APP'S OWN SEND IS ON ITS TASK FROM THE MOMENT IT GOES (walk 14): a NEW email a card sent waited for its sent-folder copy to say whom
@@ -1233,11 +1240,8 @@ def record_sent(store, rv: dict, body: str, sent: dict, msg: dict = None, env: d
     to, cc = [a for a in sent.get('to') or [] if a], [a for a in sent.get('cc') or [] if a]
     # ...the mailbox it left from, always (walk 15: a new email's receipt named none, so its row had none, wrote_to_locally - scoped by mailbox -
     # never saw it, and the person written to 30 s earlier was held as one "you have never written to"): the receipt's, the envelope's, the
-    # answered mail's, else the one the send road itself defaults to
-    box = sent.get('mailbox') or env.get('mailbox') or msg.get('SourceName') or outbound.sending_mailbox(store, rv, msg or None)
-    if not box:
-        try: box = outbound._mailbox(store)
-        except Exception: box = None
+    # answered mail's, else where the send itself leaves from (outbound.leaves_from)
+    box = sent.get('mailbox') or env.get('mailbox') or msg.get('SourceName') or outbound.leaves_from(store, rv)
     # its thread: the answered mail's, else (SMTP) its own Message-ID - the key an answer to it files under (imapmail.thread_key)
     conv = msg.get('ConversationId') or (refs[0] if refs else mid_)
     # ...and marked the card's own send (by_card), whatever the card's kind: the card draws it, so no surface draws or tells it again - kept
@@ -1295,12 +1299,14 @@ def ingest_own_message(store, msg: dict, why: str, keep_unmatched: bool = True) 
     ours = next((rv for rv in store.sent_replies(conversation_id=conv) if _same_words(body, rv.get('FinalText') or rv.get('DraftText') or '')), None) if conv else None
     # ...then by WHAT IT ANSWERS, the one lookup an arrival takes (ingest.identity_route): his reply to the first mail is the first task's
     # TWO OPEN TASKS IN ONE ROOM: the first snapshot was arbitrary, and a group's answer to a new voice note was filed on the
-    # older ask beside it. The owner answers what was last said to them - or what their line quotes, when it quotes one.
+    # older ask beside it. The owner answers what their line quotes, when it quotes one - else what triage reads his words to answer.
     from .ingest import answers
-    tid = ((ours or {}).get('TaskId') or store.task_of_parent(conv, answers(msg))
-           or (_answered_task(store, conv, msg.get('sent_at'), msg.get('quoted'), set(on)) if len(set(on)) > 1 else None)
-           or (on[0] if on else None) or store.task_for_conversation(conv, msg.get('subject'))
-           or drafted_letter(store, {'Subject': msg.get('subject'), 'RecipientsJson': json.dumps({'to': list(msg.get('to') or []), 'cc': list(msg.get('cc') or [])})}))
+    # ...and in a room with several open tasks, the one his words answer, as triage reads them - or none (_answered_task)
+    tid, read = (ours or {}).get('TaskId') or store.task_of_parent(conv, answers(msg)), False
+    if not tid and len(set(on)) > 1: tid, read = _answered_task(store, msg, set(on))
+    if not tid and not read:
+        tid = ((on[0] if on else None) or store.task_for_conversation(conv, msg.get('subject'))
+               or drafted_letter(store, {'Subject': msg.get('subject'), 'RecipientsJson': json.dumps({'to': list(msg.get('to') or []), 'cc': list(msg.get('cc') or [])})}))
     if not tid and not keep_unmatched: return 0
     mid = store.add_message({'TaskId': tid, 'ExternalId': msg['external_id'], 'ConversationId': conv,
                              'Channel': msg['channel'], 'SourceName': msg.get('source_name'),
@@ -1869,7 +1875,6 @@ def _cloud_explicit(store, channel) -> bool:
     github's per-repo pickers get."""
     return any(json.loads(s.get('ConfigJson') or '{}').get('mode') in ('feed', 'tasks')
                for s in store.list_sources() if s['Channel'] == channel)
-TQ_ISSUE = re.compile(r'^\[TQ-\d+\]')        # issues the agent itself opened - never ingest those back; TQ-10000 has five digits
 
 
 def gh_modes(src: dict, file_only: bool, roles: set | None = None) -> tuple:
@@ -2104,9 +2109,11 @@ def ingest_github_issues(store, src: dict, tok: str, since, llm=None, file_only=
     # stops being returned - there is no event, and the task it opened sat in the work list for
     # good (the owner, 2026-09-15, on the closed PR behind TQ-0550). Asking for all of them is
     # what makes the ending arrive; _gh_ended below is what acts on it.
+    from .ci import opened
+    ours = opened(store, repo)
     for i in reversed(list_items(tok, repo, since=since.astimezone().isoformat(), state='all')):
-        if TQ_ISSUE.match(i.get('title') or ''): continue
         is_pr = 'pull_request' in i
+        if is_pr and i.get('number') in ours: continue
         mode = prs_mode if is_pr else issues_mode
         if mode == 'off': continue
         who = (i.get('user') or {}).get('login') or 'github'

@@ -98,7 +98,7 @@ class ThreadIndexTests(unittest.TestCase):
         s, _ = _file_store()
         tid = s.create_task({'Title': 'x'}, 't')
         s.add_message({'ExternalId': 'p1', 'TaskId': tid, 'Channel': 'email', 'Status': 'triaging'})
-        self.assertIn('idx_message_status', _plan(s, "SELECT * FROM message WHERE Status='triaging'"))
+        self.assertIn('idx_message_state', _plan(s, "SELECT * FROM message WHERE Status='triaging'"))
         self.assertIn('idx_message_task', _plan(s, 'SELECT * FROM message WHERE TaskId=?', (tid,)))
         self.assertEqual(len(s.pending_triage()), 1)
         self.assertEqual(len(s.list_messages(tid)), 1)
@@ -123,6 +123,60 @@ class TimelineIndexTests(unittest.TestCase):
         s.add_message({'ExternalId': 's2', 'Channel': 'email', 'ConversationId': 'c1', 'FromEmail': 'me@corp.example', 'Status': 'context'})
         self.assertTrue(s.known_sender('pat@corp.example'))         # the owner's words on their thread
         self.assertFalse(s.known_sender('nobody@corp.example'))
+        s.close()
+
+
+def _traced(setup, work):
+    """Every statement `work(store)` runs on a file store `setup(store)` filled, on every connection it opens (the rail reads on pooled
+    readers of its own) - never the store's own upkeep on opening, nor the setup's."""
+    import sqlite3
+    from unittest import mock
+    seen, on, connect = [], [], sqlite3.connect
+    def traced(*a, **k):
+        cx = connect(*a, **k); cx.set_trace_callback(lambda q: on and seen.append(q)); return cx
+    with mock.patch('sqlite3.connect', traced):
+        s, _ = _file_store()
+        setup(s); on.append(1); work(s)
+    return s, seen
+
+def _message_scans(s, seen):
+    """The statements among `seen` that read the message table row by row - a mail row carries its whole body, so a scan of it reads the
+    mailbox (his live app, 2026-12-02: 300 MB a scan) - as (statement, plan)."""
+    import re
+    out = []
+    for q in dict.fromkeys(seen):
+        if not q.lstrip().upper().startswith('SELECT'): continue
+        names = {m[1] or 'message' for m in re.finditer(r'\b(?:FROM|JOIN)\s+message\b(?:\s+(?:AS\s+)?(?!WHERE|JOIN|LEFT|ON|ORDER|GROUP|LIMIT)(\w+))?', q, re.I)}
+        plan = [r['detail'] for r in s._rows('EXPLAIN QUERY PLAN ' + q)]
+        if any(d.startswith(f'SCAN {n}') and 'COVERING INDEX' not in d for d in plan for n in names): out.append((q, plan))
+    return out
+
+
+class MailboxScanTests(unittest.TestCase):
+    """A read that runs on every poll never reads the mailbox whole: the rail's rebuild after any write, and a task's read with a quoted
+    sender in its chain. Asserted over every statement they ran, so a new one that scans is caught too."""
+
+    def test_the_rails_rebuild_reads_no_message_row_by_row(self):
+        def setup(s):
+            f = Factory(s)
+            for n in range(3):
+                tid = s.create_task({'Title': f'task {n}', 'Kind': 'task', 'Status': 'open'}, 'test')
+                f.message(task=tid, subject=f'subject {n}', body=f'body {n}')
+            f.message(status='skipped', subject='a notice')
+            s.reconcile_processing_membership()
+        s, seen = _traced(setup, lambda s: s.processing_inventory_snapshot(fixed_now='2026-09-14 12:00:00', display_only=True, live_state=[]))
+        self.assertTrue(any('processing_member' in q for q in seen), 'the rail was not built')
+        self.assertEqual(_message_scans(s, seen), [])
+        s.close()
+
+    def test_a_quoted_sender_is_looked_up_by_name_through_an_index(self):
+        from taskuary import senders
+        def work(s):
+            self.assertEqual(senders._by_name(s, 'Blake, Erin'), 'erin@vendor.example')
+            self.assertEqual(senders._by_name(s, 'Gail Moreno'), '')
+        s, seen = _traced(lambda s: Factory(s).message(from_name='Erin Blake', from_email='erin@vendor.example', subject='hello'), work)
+        self.assertTrue(any('FromName' in q for q in seen), 'the name was not looked up')
+        self.assertEqual(_message_scans(s, seen), [])
         s.close()
 
 
@@ -455,3 +509,56 @@ class InventoryCacheIsolationTests(unittest.TestCase):
         Factory(s).message(task=tid, subject='brand new', body='brand new')
         s.reconcile_processing_membership()
         self.assertGreater(len(self._snap(s)['items']), before)
+
+
+class OneReadPerRequestTests(unittest.TestCase):
+    """THE OWNER, 2026-12-06: "reading the same thing a billion times? we fixed this already" - his words on an item read the task 19 times,
+    its mail 19 and its comments 20 in one press. Inside one answer (store.request_reads) a read asked again is the rows it read, until
+    something is written to a table it reads - a trigger's tables counted with its statement - and never kept inside an open transaction."""
+    def setUp(self):
+        from taskuary.store import request_reads
+        self.s, _ = _file_store(); self.req = request_reads
+        self.tid = self.s.create_task({'Title': 'Erin: October close', 'Kind': 'general', 'Status': 'open'}, 'owner')
+        self.seen = []; self.s.cx.set_trace_callback(self.seen.append)
+        for cx in self.s._readers: cx.set_trace_callback(self.seen.append)
+        if self.s._rail_cx is not None: self.s._rail_cx.set_trace_callback(self.seen.append)
+        import sqlite3; self._connect = sqlite3.connect
+    def tearDown(self): self.s.close()
+    def reads(self, table): return len([q for q in self.seen if q.lstrip().upper().startswith('SELECT') and f'FROM {table} ' in q + ' '])
+
+    def test_a_fact_asked_twice_in_one_answer_is_read_once(self):
+        with self.req():
+            for _ in range(5): self.s.get_task(self.tid)
+        self.assertEqual(self.reads('task'), 1)
+
+    def test_a_write_to_another_table_keeps_it_and_one_to_its_own_reads_it_again(self):
+        with self.req():
+            self.assertEqual(self.s.get_task(self.tid)['Title'], 'Erin: October close')
+            self.s.set_setting('owner_email', 'alex@northwind.example', 'owner')       # ...another table: the task's read stands
+            self.s.get_task(self.tid)
+            self.assertEqual(self.reads('task'), 1)
+            self.s.update_task(self.tid, {'Title': 'Gail: October close'}, 'owner')
+            self.assertEqual(self.s.get_task(self.tid)['Title'], 'Gail: October close', 'a write to its table is seen at once')
+
+    def test_a_table_a_trigger_writes_is_read_again(self):
+        from taskuary.store import PROCESSING_DIRTY_TABLES
+        self.assertIn('task', PROCESSING_DIRTY_TABLES)
+        q = 'SELECT COALESCE(MAX(Id),0) AS n FROM processing_dirty_row'
+        with self.req():
+            before = self.s._one(q)['n']
+            self.s.update_task(self.tid, {'Title': 'Ray: schema sign-off'}, 'owner')      # ...its trigger writes processing_dirty_row
+            self.assertGreater(self.s._one(q)['n'], before)
+
+    def test_nothing_is_kept_outside_an_answer_or_inside_a_transaction(self):
+        self.s.get_task(self.tid); self.s.get_task(self.tid)
+        self.assertEqual(self.reads('task'), 2)
+        with self.req(), self.s.lock:
+            self.s.cx.execute('BEGIN IMMEDIATE')
+            self.s.get_task(self.tid); self.s.cx.rollback()
+            self.s.get_task(self.tid)
+        self.assertEqual(self.reads('task'), 4, 'a read inside a transaction may yet be rolled back - never kept')
+
+    def test_each_caller_gets_its_own_rows(self):
+        with self.req():
+            self.s.get_task(self.tid)['Title'] = 'changed by a caller'
+            self.assertEqual(self.s.get_task(self.tid)['Title'], 'Erin: October close')

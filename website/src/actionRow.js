@@ -14,7 +14,7 @@ const live = new Map();          // id -> the latest verb (its run closes over t
 const ofs = new Map();           // id -> the card that registered it: the item a button drawn from it was drawn for (press)
 const owners = new Map();        // owner -> { verbs, ref, at }
 const subs = new Set();
-const view = (v) => ({ id: v.id, label: v.label, group: v.group, tone: v.tone || "s", title: v.title || "", disabled: !!v.disabled, why: v.why || "", ...(v.blank ? { blank: v.blank } : {}), promote: v.promote !== false, lead: !!v.lead, ...(v.closes ? { closes: true } : {}), ...(v.fill ? { fill: true } : {}), ...(v.beside ? { beside: true } : {}), ...(v.onCard ? { onCard: true } : {}), ...(v.card ? { card: true } : {}), ...(v.tucked ? { tucked: true } : {}), ...(v.spine ? { spine: v.spine } : {}), ...(v.stage ? { stage: v.stage } : {}), ...(v.laid ? { laid: v.laid } : {}), ...(v.bar ? { bar: true } : {}), ...(v.unblocks ? { unblocks: true } : {}) });
+const view = (v) => ({ id: v.id, label: v.label, group: v.group, tone: v.tone || "s", title: v.title || "", disabled: !!v.disabled, why: v.why || "", ...(v.blank ? { blank: v.blank } : {}), promote: v.promote !== false, lead: !!v.lead, ...(v.closes ? { closes: true } : {}), ...(v.fill ? { fill: true } : {}), ...(v.beside ? { beside: true } : {}), ...(v.card ? { card: true } : {}), ...(v.tucked ? { tucked: true } : {}), ...(v.spine ? { spine: v.spine } : {}), ...(v.stage ? { stage: v.stage } : {}), ...(v.laid ? { laid: v.laid } : {}), ...(v.bar ? { bar: true } : {}), ...(v.unblocks ? { unblocks: true } : {}) });
 let snap = { list: [], ref: "" }, sig = "";
 // THE WALK'S TWO WAYS, ONE PILL (the owner, 2026-10-27: "We have a Next button - let's have a Back button that goes up the line as well ...
 // on the first one no Back, like no Next on the last one. Combine Next/Back into one big pill called Nav"): Back is the walk's step up the
@@ -301,10 +301,6 @@ export const aimed = (item, e = null, now = Date.now()) => {
 };
 export const pressInFlight = (list) => (list || []).some((v) => v.busy || /…$/.test(String(v.label || "")));
 
-// A `card` verb is one the card draws itself, under the draft (ReviewDecision): registered so the Advisor can find it, drawn here
-// only when it is the advice. holdsMove: the card holds a move of its own under the draft (its filled button, or the task's Mark done
-// standing on it) - what the Advisor's Why? names as "under the draft".
-export const holdsMove = (list) => list.some((v) => v.onCard || (v.card && v.tone === "p"));
 export function rowOf({ list, ref, end: last = false }, pick = null) {
   const by = (g) => list.filter((v) => v.group === g && !v.card);
   // the card's own idea of its move (its filled tone) only says which greyed button the row explains - it never fills one
@@ -376,14 +372,14 @@ export function rowOf({ list, ref, end: last = false }, pick = null) {
 export const TYPES = [["move", ""], ["change", "Change"]];
 export const NAV = "Nav";                 // the pill Back and Next share, labelled like the types
 const TYPE_OF = {
-  reply: "reply", approve: "reply", send_close: "reply", redraft: "reply", palt: "reply", reject: "reply", email: "reply", hand: "reply", attach: "reply", "email-file": "reply", copy: "reply",
-  "start-agent": "agent", "run-another": "agent", "strong-again": "agent", continue: "agent", "send-general": "agent", diff: "agent",
+  reply: "reply", approve: "reply", send_close: "reply", palt: "reply", reject: "reply", email: "reply", hand: "reply", attach: "reply", "email-file": "reply", copy: "reply",
+  "start-agent": "agent", "run-another": "agent", continue: "agent", "send-general": "agent", diff: "agent",
   done: "close", "close-note": "close", reopen: "close",
   remind: "task", watch: "task", nat: "task", reshape: "task",
   // what the task's pills used to change (section 1's redesign, 2026-10-16): the pills read now, the row changes
   kind: "task", priority: "task", repo: "task",
   // the Advisor's moves a card has no button for join the row in their type (AdvisorNext), never beside the line (2026-10-16)
-  chase: "reply", mine: "agent", answer_agent: "agent", coding_agent: "agent", regular_agent: "agent", rerun: "agent",
+  mine: "agent", answer_agent: "agent", coding_agent: "agent", regular_agent: "agent", rerun: "agent",
   elsewhere: "close", not_ours: "task", not_ours_sender: "task", not_ours_kind: "task", block_sender: "task",
   let_go: "task", defer: "task", split: "task", test_connection: "task", report_off: "task",
   // the calendar's answers (calwrite.py) are what goes back: an invite's yes, no or other time, and a thread's meeting
@@ -509,7 +505,7 @@ export const shortParts = (m) => ({ ...m, back: m.backShort ?? m.back, next: m.n
 // The task page's verbs say which pane is open (`laid`; none where it lays no panes - a phone, the Tasks
 // tab): carried WITH the verbs, so the row never draws a set where the item's moves and the panes they ride on disagree (row-draws-once).
 // The row draws the rest and hands the stage moves here, by pane (putSpineVerbs, useSpineVerbs)
-const CHAT_STAGE = new Set(["reply", "redraft", "chase", "accept_invite", "decline_invite", "propose_time", "find_time", "hand"]);
+const CHAT_STAGE = new Set(["reply", "accept_invite", "decline_invite", "propose_time", "find_time", "hand"]);
 const FROM_STAGE = new Set(["nat", "remind", "watch"]);
 export const stageOf = (v) => { const k = String(v?.id || "").split(":").pop(), t = typeOf(v);
   return (CHAT_STAGE.has(k) ? "agent" : FROM_STAGE.has(k) ? "from" : t === "agent" && k !== "diff" ? "agent" : ""); };
@@ -562,8 +558,8 @@ export function splitRow(row, on, desk = false) {
 export const TASK_GROUPS = [
   ["finish", "Finish", ["closed-result", "done", "reopen", "close-note", "send_close", "approve", "elsewhere"]],
   ["later", "Pass on", ["hand", "remind", "nat", "watch", "defer", "let_go", "not_ours", "not_ours_sender", "not_ours_kind", "block_sender"]],
-  ["agent", "Agent", ["run-another", "send-general", "start-agent", "continue", "strong-again", "rerun", "diff", "attach", "email-file", "prepare",
-    "reply", "redraft", "palt", "reject", "chase", "email", "copy", "accept_invite", "decline_invite", "propose_time", "find_time"]],
+  ["agent", "Agent", ["run-another", "send-general", "start-agent", "continue", "rerun", "diff", "attach", "email-file", "prepare",
+    "reply", "palt", "reject", "email", "copy", "accept_invite", "decline_invite", "propose_time", "find_time"]],
   ["more", "More", ["share", "change"]],
 ];
 const GROUP_BY_TYPE = { agent: "agent", reply: "agent", close: "finish" };

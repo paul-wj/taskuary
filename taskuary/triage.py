@@ -7,6 +7,7 @@ import re as _re
 
 from . import kinds as task_kinds
 from .workstreams import from_menu
+from . import shipped
 
 # What each verdict COSTS is part of the judgement, so it is in the prompt: a task starts a
 # real agent in a real repo; a reply is one cheap draft the owner approves. Defaulting to
@@ -83,7 +84,8 @@ FIELDS = {
 }
 
 # TRIAGE ROUTES, AND NOTHING ELSE (the redesign, 2026-11-23): which task an arrival belongs to, who sent it, work or FYI - and a name for
-# its row. It writes no summary, no to-dos, no offer, no difficulty: those were readings the task's agent got as fact, and a reading of a
+# its row - and the task's level (difficulty), which only picks the AI the owner set for it (brainroute), never told to the agent. It
+# writes no summary, no to-dos, no offer: those were readings the task's agent got as fact, and a reading of a
 # file it never opened ("no attached data") overrode what the message said. The agent reads the message itself.
 # room for the verdict: the default 400 cut a thinking model off before it wrote a word (llm.ROOM, 2026-10-15)
 TRIAGE_TOKENS = 2000
@@ -115,8 +117,7 @@ def person_name(name) -> str:
 # THE SHIPPED GUIDE IS ONE TEXT: templates/triage.md. It is what a blanked TRIAGE.md falls back to, and the source of
 # the few parts appended to an owner-written document that never mentions them (the answer's shape, urgent, due) -
 # so a wording lives in one place and every reader of it reads the same words.
-from pathlib import Path as _Path
-SHIPPED = re.sub(r'<!--.*?-->', '', (_Path(__file__).parent / 'templates' / 'triage.md').read_text(encoding='utf-8'), flags=re.S).strip()
+SHIPPED = re.sub(r'<!--.*?-->', '', shipped.text('triage'), flags=re.S).strip()
 # the combine level is explained in the guide's own words, for an owner-written document that never mentions it (combine.py)
 _m = re.search(r'^\*\*How far to combine\*\*.*?(?=\n\s*\n|\Z)', SHIPPED, re.M | re.S)
 FIELDS['combine'] = ("combine is the owner's setting for this message's connection - {connection, level}, level 1 (keep separate) to 5 (combine). "
@@ -176,6 +177,8 @@ URGENT = PRIORITY        # the 2026-09-25 name for the one bullet an older docum
 DUE, SENDER, DANGER, MEET = (_bullet('due'), _bullet('sender_class'), _bullet('danger'), _bullet('meet'))
 LEVELS = ('regular', 'important', 'urgent')
 DATA = _bullet('data_class')
+DIFFICULTY = _bullet('difficulty')   # the task's level - quick, standard, hard - for Settings > AI routing (the owner, 2026-12-03)
+DIFFICULTIES = ('quick', 'standard', 'hard')
 DANGER_KINDS = {'steer': 'agent', 'scam': 'owner'}      # the attack, and whom it is aimed at (message.DangerAim)
 def danger_of(v) -> tuple | None:
     """(warning, aim) when the verdict's `danger` names an attack by its kind, else None. A bare sentence is no verdict: it is how a model's
@@ -204,7 +207,7 @@ def worded(text: str, lean: bool = True) -> str:
 # the keys few mails answer: under a schema the provider enforces every key must be written, so these ride in ONE group that is null
 # as a whole (verdict_schema) - the title stays enforced, which is what the schema is for (TQ-0665)
 MORE = ('danger', 'needs_browser', 'needs_desktop', 'meet')
-ALWAYS = ('intent', 'why', 'title', 'sender_class', 'asks_owner')
+ALWAYS = ('intent', 'why', 'title', 'sender_class', 'asks_owner', 'difficulty')
 # ...said in words to a brain with no schema to carry it (a CLI), and the group named to one that has
 # ...`same_problem` with them on a chat line: its "no" makes a line that continues a task a new job (relationship_of), which silence does not
 def lean_out(chat: bool = False) -> str:
@@ -362,6 +365,8 @@ def verdict_schema(candidates=None, skills=None, same=False, goals=False, coding
     if notes and not lean: p['notes_applied'] = {'type': ['array', 'null'], 'items': {'type': 'string'}}
     # what kind of data it carries: once the owner limits sensitive data to marked AIs, this is what is limited
     p['data_class'] = {'type': ['string', 'null'], 'enum': [*DATA_CLASSES, None]}
+    # ...and how much thought the work takes: the level Settings > AI routing gives an AI (brainroute.judged)
+    p['difficulty'] = {'type': ['string', 'null'], 'enum': [*DIFFICULTIES, None]}
     if goals: p['serves'] = {'type': ['object', 'null'], 'additionalProperties': False, 'required': ['task', 'step', 'done'],
                              'properties': {'task': {'type': 'integer'}, 'step': {'type': 'string'}, 'done': {'type': 'boolean'}}}
     if lean:
@@ -623,6 +628,54 @@ def own_words(text: str) -> str:
     return split_own(text)[0]
 
 
+# THE CHAIN, AS THE MAILS IT IS (the owner, 2026-11-30: a forward's earlier mails were nowhere on its task - "Show the whole email" showed
+# the note alone). Structure only: Outlook's From:/Sent: block, a "----- Original/Forwarded Message -----" rule, Gmail's "On ... wrote:"
+_SEP = _re.compile(r'^\s*(-{2,}[^-]*-{2,}|_{5,})\s*$')
+_FIELD = _re.compile(r'^\s*(from|sent|date|to|cc|subject):\s*(.*)$', _re.I)
+_WROTE = _re.compile(r'^\s*on\s+(.{6,200}?)\s+wrote:\s*$', _re.I)
+_CLOCK = _re.compile(r'\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?m\.?)?', _re.I)
+
+
+def _wrote(line: str) -> dict:
+    "{'sent', 'from'} off 'On Tue, Nov 24, 2026 at 8:00 AM Erin Blake <erin@...> wrote:' - the day ends at its clock, else at the last comma."
+    if not (w := _WROTE.match(line)): return {}
+    x = w.group(1)
+    if t := list(_CLOCK.finditer(x)): return {'sent': x[:t[-1].end()].strip(' ,'), 'from': x[t[-1].end():].strip(' ,')}
+    a, _, b = x.rpartition(',')
+    return {'sent': a.strip(), 'from': b.strip()} if a else {'sent': '', 'from': x.strip()}
+_AT = _re.compile(r'\s*[<\[(]\s*(?:mailto:)?([^<>\[\]()\s]+@[^<>\[\]()\s]+)\s*[>\])]\s*', _re.I)
+
+
+def _who(v: str) -> tuple:
+    "('Erin Blake', 'erin@vendor.example') off 'Erin Blake <erin@...>', 'Erin Blake [mailto:erin@...]' or a bare address."
+    v, m = str(v or '').strip(), _AT.search(str(v or ''))
+    name = _AT.sub(' ', v).strip(' "\'') if m else v
+    return (name if '@' not in name else ''), (m.group(1) if m else v if '@' in v else '')
+
+
+def chain(text: str, own: str = None, cap: int = 60) -> list:
+    """The earlier mails quoted under a message, newest first: [{'from', 'email', 'sent', 'to', 'subject', 'text'}] - each its own words,
+    the next one down cut off it (split_own). [] for a message with no chain. `own`: the mailbox's cut of the newest words (below)."""
+    out, rest = [], below(text, own) if own and str(own).strip() else split_own(text, floor=1)[1]
+    while rest.strip() and len(out) < cap:
+        lines, i, head = rest.splitlines(), 0, {}
+        while i < len(lines) and (not lines[i].strip() or _SEP.match(lines[i])): i += 1
+        if i < len(lines) and (head := _wrote(_norm_line(lines[i]))): i += 1
+        else:
+            while i < len(lines) and (f := _FIELD.match(lines[i])):
+                head.setdefault({'date': 'sent'}.get(f.group(1).lower(), f.group(1).lower()), f.group(2).strip()); i += 1
+        body = lines[i:]
+        if body and all(l.lstrip().startswith('>') or not l.strip() for l in body):      # Gmail's quote: one level off, the next level stays
+            body = [_re.sub(r'^\s*> ?', '', l) for l in body]
+        own, rest = split_own(NL.join(body), floor=0) if head else (NL.join(body), '')
+        if not head and not own.strip(): break
+        name, addr = _who(head.get('from'))
+        out.append({'from': name or addr, 'email': addr, 'sent': head.get('sent', ''), 'to': head.get('to', ''),
+                    'subject': head.get('subject', ''), 'text': own.strip()})
+        if not i and not head: break
+    return out
+
+
 def below(text: str, own: str) -> str:
     """The chain under `own` when the MAILBOX said where the sender's words end (Graph's uniqueBody).
     Found by the last line of `own` that the body still holds - the two come from the same mail but
@@ -837,7 +890,7 @@ def classify_intent(msg: dict, llm=None, soul: str = None, notes: list = None, i
             system = guide + (f"\n\nOperator's document:\n{soul[:SOUL_CHARS]}" if soul else '')
             # the job weighs importance - what this arrival means to what the owner is accountable for;
             # it defines no intent, and the document says so in its own first line
-            if job: system += f"\n\nThe owner's job (their own document - what they are responsible for, who they serve, what to protect; weigh how much this matters with it):\n{job[:JOB_CHARS]}"
+            if job: system += f"\n\nThe owner's job (their own document - what they are responsible for, who they serve, what to protect):\n{job[:JOB_CHARS]}"
             # `learned` is LEARNED.md's active sections: the profile distilled from the owner's
             # past verdicts. It refines the operator's document; explicit notes still outrank it.
             cut, memory = len(system), ''
@@ -847,9 +900,8 @@ def classify_intent(msg: dict, llm=None, soul: str = None, notes: list = None, i
                 # about something the system knows it") - read for its meaning, a legacy job by any of its names
                 # ...the whole of it since 2026-10-27 (learned_cut.whole): a line ending `(about: ...)` is about that one sender or topic
                 memory = ("\n\nLearned profile - the owner's whole memory: what they care about and what they do not, from their own words "
-                           "and their past verdicts, their people, how they work and what they promised. Something they said they do "
-                           "not care about is never a task on its own - an fyi at most; the people lines weigh the priority only, never "
-                           "whether it is a task; a line ending `(about: ...)` bears only on mail about that sender or topic "
+                           "and their past verdicts, their people, how they work and what they promised; a line ending `(about: ...)` "
+                           "is about that sender or topic "
                            '(the document above outranks it where they disagree):\n' + learned)
             # From here down the code only LABELS what it hands over. Every sentence about how to judge it - the
             # report brief, kind, repositories, chat lines, same_as - lives in the guide (2026-10-09:
@@ -862,8 +914,8 @@ def classify_intent(msg: dict, llm=None, soul: str = None, notes: list = None, i
                                        'null only when two fit it equally or none does:\n' + str(workstreams)[:2000])
             if workflows: system += "\n\nWORKFLOWS A MAIL STARTS - the owner's configured jobs, each with the arrival that starts it (when):\n" + str(workflows)[:3000]
             # a FACT about this install, not a rule of judgement: no coding tool is connected, so coding is not a kind it has
-            if not coding: system += ('\n\nTHERE IS NO CODING AGENT on this install (no coding tool, or developer mode is off). Never choose '
-                                      'kind coding - work that would be coding is general.')
+            if not coding: system += ('\n\nTHERE IS NO CODING AGENT on this install (no coding tool, or developer mode is off): kind coding '
+                                      'is not one it has, and work that would be coding is general.')
             # THE CACHED CONTEXT, THEN THE NEW MAIL (the owner, 2026-11-10: "keep the triage context cached and then just the new info should
             # query it"): the guide and the owner's documents (the same for hours), the skills, workstreams and workflows (for days), the
             # learned memory (a line added at 3pm re-bills only itself) - each a cached block (llm.stable) - and only what follows is this mail's
@@ -937,6 +989,7 @@ def classify_intent(msg: dict, llm=None, soul: str = None, notes: list = None, i
             if not shape and DANGER not in base: system += '\n\n' + DANGER
             if not shape and '"meet"' not in base: system += '\n\n' + MEET         # ...and whether it asks for a time to meet (2026-10-20)
             if not shape and '"data_class"' not in base: system += '\n\n' + DATA                   # ...and what data it carries (2026-10-25)
+            if not shape and '"difficulty"' not in base: system += '\n\n' + DIFFICULTY       # ...and the task's level (2026-12-03)
             # ...and whether a joining line refines the task's own ask, wherever a task it may join was shown (2026-10-28)
             if not shape and 'refines' not in base and (home or same_ids or candidates is not None): system += '\n\n' + REFINES
             if not shape and '**repeat**' not in base and (home or same_ids or candidates is not None): system += '\n\n' + REPEAT
@@ -1045,11 +1098,12 @@ def classify_intent(msg: dict, llm=None, soul: str = None, notes: list = None, i
                 if j.get('refines') is True and (home or same_ids or candidates is not None): out['refines'] = True
                 if j.get('repeat') in ('same', 'changed') and (home or same_ids or candidates is not None): out['repeat'] = j['repeat']
                 wide = ' '.join(str(j.get('task_title') or '').split())[:120]
-                if wide and wide.lower() not in ('null', 'none') and not out.get('refines') and (home or same_ids or candidates is not None):
+                if wide and wide.lower() not in ('null', 'none') and (home or same_ids or candidates is not None):
                     out['task_title'] = wide
                 if j.get('data_class') in DATA_CLASSES: out['data_class'] = j['data_class']
                 # ...left out on the lean answer it IS ordinary - the one answer that was recorded where a missing one was not (store.judge_task)
                 elif lean and 'data_class' not in j: out['data_class'] = 'ordinary'
+                if j.get('difficulty') in DIFFICULTIES: out['difficulty'] = j['difficulty']
                 if out['intent'] == 'task' and j.get('needs_browser') is True: out['needs_browser'] = True
                 if out['intent'] == 'task' and j.get('needs_desktop') is True: out['needs_desktop'] = True
                 # ...and whether it is an attack (TRIAGE.md's danger), which holds the unattended start (ingest.danger, the owner 2026-10-28)
@@ -1091,3 +1145,4 @@ def classify_intent(msg: dict, llm=None, soul: str = None, notes: list = None, i
 # reader, so the reader decides, on the one question that matters, with the exchange in front of
 # it: the lines they sent AND the answers we sent back, in order, because a reply of ours is the
 # clearest boundary there is.
+

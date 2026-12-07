@@ -29,6 +29,19 @@ class SearchTests(unittest.TestCase):
 
     def hits(self, q): return search.everything(self.s, q)['hits']
 
+    def test_a_run_its_next_run_superseded_is_never_what_search_shows(self):
+        """The whole-app walk, 2026-12-02: search showed a dashboard's earlier run - "Came in 39" - while the rail showed this morning's,
+        "Came in 47". A run the next one superseded (reports.expire_previous_runs) is not news: search finds the run that stands."""
+        from taskuary import reports
+        sid = self.s.save_source({'Channel': 'report', 'Address': 'Northwind at a glance', 'Active': 1}, 't')
+        run = lambda n, day: self.s.add_message({'Channel': 'report', 'Subject': f'Northwind at a glance - Came in {n}', 'BodyText': f'Came in {n} this week.',
+                                                 'ConversationId': f'report:{sid}', 'SentAt': f'2026-10-{day} 07:00:00', 'Status': 'filed',
+                                                 'Direction': 'in', 'ExternalId': f'run:{day}'})
+        old = run(39, 12); new = run(47, 13)
+        self.assertEqual(reports.expire_previous_runs(self.s, self.s.get_source(sid), {}, new), [old])
+        self.assertEqual([x['mid'] for x in self.hits('glance') if x.get('mid')], [new])
+        self.assertEqual([x['mid'] for x in self.hits('came in 39') if x.get('mid')], [], 'its old numbers find nothing')
+
     def test_a_mail_no_task_holds_is_found_by_the_start_of_a_word(self):
         h = [x for x in self.hits('certif still') if x['type'] == 'email']
         self.assertEqual([x['mid'] for x in h], [self.fw])
@@ -155,6 +168,13 @@ if __name__ == '__main__':
 class TheAppIndexed(unittest.TestCase):
     """search.places: everything the app can bring up, best first, each with its link (the owner, 2026-10-20: "index the entire app")."""
     def first(self, s, q): return (search.places(s, q) or [{}])[0].get('href')
+
+    def test_a_capitalised_title_is_found_by_its_word(self):
+        """A whitespace helper named _fold, added to store.py, replaced the store's case-fold that search imports: "routines" no longer
+        hit "Reports → Routines" and brought up Mail rules (the merge check, 2026-11-27)."""
+        s = MemoryStore()
+        self.assertEqual(self.first(s, 'routines'), '#report=workflows')
+        self.assertEqual(self.first(s, 'sound'), '#settings=config&group=Notifications&key=hand_sound')
 
     def test_a_setting_by_the_word_that_names_it_and_the_rest_weighs_nothing(self):
         s = MemoryStore()

@@ -20,24 +20,14 @@ import SyncIcon from "@mui/icons-material/SyncRounded";
 import ToolIcon from "@mui/icons-material/BuildOutlined";
 import ThoughtIcon from "@mui/icons-material/LightbulbOutlined";
 import { Md } from "./md.jsx";
-import { stepLabel } from "./agentSteps.js";
-import { askOn } from "./chatStream.js";
+import { stepLabel, withOutputs } from "./agentSteps.js";
+import api from "./api.js";
+import { skillHref } from "./skillLinks.js";
+import { openAppLink } from "./appLinks.js";
 import "./agentStepRows.css";
 import { t, translateDescriptor } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
 import { stepsOf } from "./agentSteps.js";
-
-// THE PERMISSIONS WAITING ON HIM, BY THE CALL THEY ARE ABOUT (GeneralWorkspace provides it on a coding chat): {byCall, answer(p, kind), busy}
-export const PermitCtx = React.createContext(null);
-const AskBar = ({ asked }) => {
-  const permit = React.useContext(PermitCtx), busy = permit?.busy?.[asked.p.id];
-  return <div className="tq-aui-step-ask" role="group" aria-label="The agent asks permission" data-tq-permission={asked.p.id}>
-    <span className="tq-aui-step-ask-q">Waits for your answer{asked.p.why ? ` - ${asked.p.why}` : ""}</span>
-    {asked.options.map((o) => <button key={o.kind} type="button" className={`tq-chip${o.kind === "allow_once" ? " tq-chip-on" : ""}`} disabled={!!busy}
-      data-tq-permission-answer={o.kind} onClick={() => permit.answer(asked.p, o.kind)}>{busy === o.kind ? "…" : o.label}</button>)}
-    {permit?.err?.[asked.p.id] && <span className="tq-aui-asking-err" role="alert">{permit.err[asked.p.id]}</span>}
-  </div>;
-};
 
 // A SMALL MARK BY KIND (the owner, 2026-11-05: "look how other chat libraries show intermediately the tool calls"): a search, a web page, a
 // file, a command, the browser - read at a glance down the column, the words beside it say which
@@ -51,17 +41,39 @@ const Mark = ({ step }) => { const I = iconOf(step); return I ? <I aria-hidden c
 // ...a failure the agent made good by trying again (`recovered`, agentSteps.stepsOf) says so quietly; red is for one it did not
 // ...and one Taskuary held for the owner's yes (`held`) waits, quietly - its card below says what Approve runs
 // ...and a look whose non-zero exit was its answer (`none`: `ls notes*`, nothing there) found none - plainly, no red
-// ...and one put to the owner that nobody allowed (`refused`: his no, no answer in time) was never run - never its "Deleted …" alone, as done
-const STATUS_WORD = { running: "working", recovered: "retried - worked", held: "waits for your yes", refused: "not run", none: "found none", error: "failed" };
+const STATUS_WORD = { running: "working", recovered: "retried - worked", held: "waits for your yes", refused: "not run", none: "found none", notdone: "not done", error: "failed" };
 import { whyFailed } from "./stepWhy.js";
 // ...a command shown as itself (agentSteps `code`) sits in a code span inside its words: "Ran `git log --oneline -10`"
+// ...and HIS SKILL'S NAME on its row opens it (skillLinks.skillTurn `slug`): Reports -> Skills, that one - never a toggle of the row it sits in
 const Label = ({ step }) => {
-  const t = stepLabel(step), at = step.code ? t.indexOf(step.code) : -1;
+  const t = stepLabel(step), at = step.code ? t.indexOf(step.code) : -1, a = step.slug ? t.indexOf("'") : -1, b = t.lastIndexOf("'");
+  if (a >= 0 && b > a) return <span>{t.slice(0, a + 1)}<a href={skillHref(step.slug)} data-tq-skill-link={step.slug} className="tq-aui-step-link"
+    onClick={(e) => { e.preventDefault(); e.stopPropagation(); openAppLink(skillHref(step.slug)); }}>{t.slice(a + 1, b)}</a>{t.slice(b)}</span>;
   return at < 0 ? <span>{t}</span> : <span>{t.slice(0, at)}<code className="tq-aui-step-code">{step.code}</code>{t.slice(at + step.code.length)}</span>;
+};
+// A FINISHED TURN'S LONG OUTPUTS COME WHEN HE OPENS A ROW (chatlog._cut - the owner, 2026-12-04: "loading of tasks still is not instant"):
+// asked once per turn (`more`), kept for every row of it. Until they come the row shows what it showed - its command, or the output it showed
+// while the turn was at work - and nothing drawn moves: the row, its words and its mark are the same either way
+// ...and its edits' diffs ({steps, edits}: server.turn_outputs) - one ask per turn for both
+const OUTS = new Map();
+export const turnMore = (more) => {
+  if (!OUTS.has(more)) OUTS.set(more, api.get(more).then((r) => ({ steps: r.data?.steps || {}, edits: r.data?.edits || {} })).catch((e) => { OUTS.delete(more); throw e; }));
+  return OUTS.get(more);
+};
+const outputsOf = (more) => turnMore(more).then((o) => o.steps);
+const useFilled = (step, box) => {
+  const [got, setGot] = React.useState(null), seen = React.useRef("");
+  if (!step.more && step.detail) seen.current = step.detail;
+  const fetch = React.useCallback(() => {
+    if (step.more && step.outs) outputsOf(step.more).then((o) => setGot(withOutputs(step.outs, o))).catch(() => {});
+  }, [step.more, step.outs]);
+  React.useEffect(() => { if (box.current?.open) fetch(); }, [fetch, box]);
+  return [step.more ? got || seen.current || step.detail : step.detail, fetch];
 };
 export const StepRow = ({ step }) => {
   useLocale();
   const summary = step.summary_i18n ? translateDescriptor(step.summary_i18n) : step.summary;
+  const box = React.useRef(null), [detail, fetch] = useFilled(step, box);
   if (step.kind === "said") return <div className="tq-aui-said"><Md text={step.summary} /></div>;
   if (step.kind === "note" || step.kind === "error") return <div className={`tq-aui-note tq-aui-note-${step.kind}`}>{summary}</div>;
   // ...and the one at work now says what it is doing, with a quiet spinner where its word was
@@ -81,16 +93,13 @@ export const StepRow = ({ step }) => {
   // ...a helper's own steps open under its row (agentSteps `kids`), never interleaved with the main agent's
   if (step.kids?.length) return <details className={`${cls} tq-aui-step-helper`} data-tq-helper=""><summary>{head}</summary>
     <div className="tq-aui-helper-steps"><AgentSteps data={{ steps: step.kids }} /></div></details>;
-  // ...A PERMISSION IT WAITS ON IS ON ITS ROW, open, the agent's options as buttons (chatStream.askOn) - answered, the row reads how it went
-  const asked = askOn(step, React.useContext(PermitCtx)?.byCall);
-  if (asked) return <div className={cls}><div className="tq-aui-step-line">{head}</div><AskBar asked={asked} /></div>;
   // ...A COMMAND AT WORK IS THE ROW IT WILL BE WHEN DONE (the owner, 2026-11-23: "on everything mode it flashes black for the commands then closes
   // quickly"): its newest output (agentSteps.tailOf) waits behind the row's own disclosure, as the whole of it does once it ends - one <details>
   // all its life, so nothing opens or shuts by itself and a row he opened stays open as it finishes
-  const body = step.tail ? [step.raw, `→ ${step.tail}`].filter(Boolean).join("\n") : step.detail;
+  const body = step.tail ? [step.raw, `→ ${step.tail}`].filter(Boolean).join("\n") : detail;
   return body
-    ? <details className={cls}><summary>{head}</summary>
-      {failed && <div className="tq-aui-step-why" data-tq-step-why="">{step.why || whyFailed(step.detail, step.own)}{step.status === "recovered" ? " It tried again another way, and that worked." : ""}</div>}
+    ? <details className={cls} ref={box} onToggle={(e) => e.currentTarget.open && fetch()} {...(step.more ? { "data-tq-step-more": "" } : {})}><summary>{head}</summary>
+      {failed && <div className="tq-aui-step-why" data-tq-step-why="">{step.why || whyFailed(detail, step.own)}{step.status === "recovered" ? " It tried again another way, and that worked." : ""}</div>}
       {failed ? <details className="tq-aui-step-raw"><summary>Raw output</summary><pre>{body}</pre></details>
         : <pre {...(step.tail ? { "data-tq-step-tail": "" } : {})}>{body}</pre>}</details>
     : <div className={cls}><div className="tq-aui-step-line">{head}</div></div>;

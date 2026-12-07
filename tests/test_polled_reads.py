@@ -2,20 +2,15 @@
 the task's own read and the chat's state, each 5-9 KB and re-read every 3-5 s while an agent works, now take it through the same function
 (server._revisioned): the page sends the name of what it holds and gets only that name back while it is still the answer. A working
 session's idle clock moves on every read and is outside the name; a real change is a new name at once. Invented people only."""
-import json, threading, time, unittest
+import json, threading, unittest
 from fastapi.testclient import TestClient
-from taskuary import chatlog, general, server
+from taskuary import general, server
 
 c = TestClient(server.app)
 store = server.store
 
 
 def made():
-    # ...after the one copy before the log is made (chatlog.backed_up, its own thread): until then a chat reads as the old build drew it and
-    # its name moves once when it is frozen - the macOS shard read across that moment (CI, 2026-11-23)
-    for _ in range(100):
-        if chatlog.backed_up(store): break
-        time.sleep(0.1)
     tid = store.create_task({'Title': 'Vendor review for Erin', 'Kind': 'general', 'Status': 'open', 'Summary': 'Erin Blake asks for a review'}, 'owner')
     store.add_message({'TaskId': tid, 'ExternalId': f'fx-{tid}', 'Channel': 'email', 'FromName': 'Erin Blake', 'FromEmail': 'erin@northwind.example',
                        'ToEmail': 'alex@northwind.example', 'Subject': 'Your review?', 'SentAt': '2026-11-10 08:00:00', 'BodyText': 'Hi Alex, a review?', 'Status': 'routed'})
@@ -44,75 +39,39 @@ class PolledReadsAnswerUnchanged(unittest.TestCase):
             self.assertFalse(after.get('same'), path)
             self.assertNotEqual(after['rev'], before, path)
 
-    def test_only_a_task_page_opened_starts_what_its_chats_first_turn_will_read(self):
-        """The first turn's prompt waited seconds on the judgement of what is known about its task (context.recall). The task page's own first
-        read (`opened`) starts it (general.warm); a prefetch, a rail card's read and a poll - none of them an open - start nothing."""
-        from unittest import mock
-        from taskuary import context
-        tid, warmed = made(), []
-        with mock.patch.object(context, 'warm', lambda st, t: warmed.append(t)):
-            rev = c.get(f'/api/tasks/{tid}').json()['rev']                     # ...a prefetch under the pointer, a rail card
-            c.get(f'/api/tasks/{tid}', params={'rev': rev})                     # ...a poll
-            self.assertEqual(warmed, [], 'a read that is not an open asked for a judgement')
-            c.get(f'/api/tasks/{tid}', params={'opened': 1})
-            self.assertEqual(warmed, [tid])
-
-    def own(self):
-        "A task the owner opened himself - not a stranger's, whose agent is told nothing known (context.recall)."
-        tid = store.create_task({'Title': 'Plan the vendor review with Erin', 'Kind': 'general', 'Status': 'open', 'Summary': 'Erin Blake and the sheet'}, 'owner')
-        store._exec('UPDATE task SET OriginBase=? WHERE TaskId=?', ('owner', tid))
-        store.create_task({'Title': 'Vendor sheet for Paula, closed', 'Kind': 'general', 'Status': 'done'}, 'owner')
-        from taskuary import origin
-        self.assertNotEqual(origin.of_task(store, tid)[0], 'stranger')
-        return tid
-
-    def judged(self, tid, **params):
-        "One read, and whatever judgement it started, to its end: claimed as the read runs (context._judging), so nothing is left to time."
-        from taskuary import context
-        c.get(f'/api/tasks/{tid}', params=params)
-        for f in list(context._judging.values()): f.result(10)
-
-    def test_a_task_opened_with_no_ai_connected_writes_nothing(self):
-        from unittest import mock
-        from taskuary import capabilities, context, textsim
-        context._recalled.clear(); tid = self.own()
-        n = lambda: store._one('SELECT COUNT(*) n FROM brainroute')['n']
-        with mock.patch.object(textsim, 'embedder', lambda st: None), mock.patch.object(capabilities, 'has_ai', lambda st: False):
-            was = n()
-            for _ in range(3): self.judged(tid, opened=1)
-            self.assertEqual(n() - was, 0, 'a read recorded the route of a brain that was never going to answer')
-
-    def test_a_ranking_that_failed_is_not_asked_again_on_every_open(self):
-        from unittest import mock
-        from taskuary import capabilities, context, llm, textsim
-        context._recalled.clear(); tid = self.own()
-        asked = []
-        def failing(system, user, **k): asked.append(1); raise RuntimeError('the model is down')
-        with mock.patch.object(textsim, 'embedder', lambda st: None), mock.patch.object(capabilities, 'has_ai', lambda st: True), \
-             mock.patch.object(llm, 'build_llm', lambda *a, **k: failing):
-            for _ in range(3): self.judged(tid, opened=1)
-            self.assertEqual(len(asked), 1, f'a failing model was asked {len(asked)} times by 3 opens of one task')
-
-    def test_an_open_whose_ranking_failed_does_not_leave_the_turn_without_what_is_known(self):
-        """The failure an open met is held against the NEXT OPENS only: the model came back, the owner typed, and his turn's own recall asks
-        again - it never reads the open's failure as its answer (the turn's prompt would lead with nothing known and no model asked)."""
-        from unittest import mock
-        from taskuary import capabilities, context, llm, textsim
-        context._recalled.clear(); tid = self.own()
-        up, asked = [False], []
-        def flaky(system, user, **k):
-            asked.append(up[0])
-            if not up[0]: raise RuntimeError('rate limited')
-            return json.dumps({'picks': ['PAST1']})
-        with mock.patch.object(textsim, 'embedder', lambda st: None), mock.patch.object(capabilities, 'has_ai', lambda st: True), \
-             mock.patch.object(llm, 'build_llm', lambda *a, **k: flaky):
-            self.judged(tid, opened=1)
-            self.judged(tid, opened=1)
-            self.assertEqual(asked, [False], 'a second open asked the failing model again')
-            up[0] = True
-            got = context.recall(store, tid, context.brief_messages(store, tid))
-        self.assertEqual(asked, [False, True], 'the turn read the open\'s failure instead of asking')
-        self.assertTrue(got['past'], got)
+    def test_a_changed_chat_poll_sends_only_what_moved_and_the_list_held_with_it_is_the_list_read_whole(self):
+        """The judge, round 3: every chat poll ran the catch-up and sent the whole list. A poll names the list it holds: a write from any road
+        (a message, his line, a comment no poke announces) is a new name, and the answer is what moved from that list - applied as the page
+        applies it (funnelPile.applySince), it is the list read whole."""
+        from taskuary import chatlog, funnel_presentation as fp
+        tid, path = made(), None
+        path = f'/api/tasks/{tid}/conversation'
+        held = c.get(path).json()
+        def apply(base, d):
+            if 'since' not in d: return d
+            assert base['rev'] == d['since']
+            out = {**{k: v for k, v in base.items() if k not in d['drop']}, **d['set'], 'rev': d['rev']}
+            if 'items' in d:
+                was, keys = {o['id']: o for o in base['items']}, [o['id'] for o in base['items']]
+                if 'order' in d['items']: keys = [x for e in d['items']['order'] for x in (keys[e[0]:e[0] + e[1]] if isinstance(e, list) else [e])]
+                out['items'] = [d['items']['rows'].get(k, was.get(k)) for k in keys]
+            return out
+        writes = [lambda: store.add_message({'TaskId': tid, 'ExternalId': f'fx-poll-{tid}', 'Channel': 'email', 'FromName': 'Erin Blake', 'FromEmail': 'erin@northwind.example',
+                                             'ToEmail': 'alex@northwind.example', 'Subject': 'And one more thing', 'SentAt': '2026-11-10 09:00:00', 'BodyText': 'Also the sheet.', 'Status': 'routed'}),
+                  lambda: store.add_comment(tid, 'Alex Doyle', general.WAITING_TYPE, 'Send her the sheet too'),
+                  lambda: chatlog.put(store, tid, 'note', 'n-poll', {'text': 'Taskuary checked the connection.'})]
+        for w in writes:
+            w()
+            for _ in range(5):          # ...what the poll asked the worker to catch up is a write of its own: the next poll brings it
+                chatlog.settled(10)
+                said = c.get(path, params={'rev': held['rev']}).json()
+                if said.get('same'): break
+                self.assertIn('since', said, 'the list the page held was kept')
+                whole = fp._SENT[store][('chat', tid)][said['rev']]
+                self.assertLess(len(json.dumps(said, default=str)), len(json.dumps(whole, default=str)))
+                held = apply(held, said)
+                self.assertEqual(json.loads(json.dumps(held, default=str)), json.loads(json.dumps({**whole, 'rev': said['rev']}, default=str)))
+            self.assertEqual(said, {'rev': held['rev'], 'same': True})
 
     def test_a_sessions_idle_clock_is_not_a_change(self):
         got = {'session': {'sid': 's1', 'idle': 3, 'tail': ['a'], 'busy': True}, 'x': 1}

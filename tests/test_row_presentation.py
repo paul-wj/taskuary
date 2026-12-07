@@ -3,7 +3,7 @@
 "why does fyi say my name??" (2026-10-13) reached the desktop only, and a drafted reply read "draft ready" on the phone."""
 from datetime import datetime, timedelta
 
-from taskuary import funnel_presentation as fp, remote_assistant as ra
+from taskuary import funnel_presentation as fp, lanes, remote_assistant as ra
 
 
 def test_a_services_mail_names_the_service_not_the_name_it_borrowed():
@@ -27,10 +27,10 @@ def test_the_state_word_is_the_lanes_except_an_agents_proposed_action():
     assert fp.state_of({'lane': 'approve', 'kind': 'review'}) == 'ready to send'
     assert fp.state_of({'lane': 'approve', 'kind': 'action'}) == 'wants a yes'
     assert fp.state_of({'lane': 'approve', 'kind': 'action', 'closeout': 'merges the pull request'}) == 'ready to send'
-    assert fp.state_of({'lane': 'no-such-lane'}) == fp._LANE_WORDS['fyi']
+    assert fp.state_of({'lane': 'no-such-lane'}) == lanes.word('fyi')
     # a finished run's row says the finish its line says, as the page's pill does (railStatus.js) - "on you" under "finished" (2026-11-08)
     assert fp.state_of({'lane': 'yours', 'kind': 'todo', 'finished': True}) == 'agent finished'
-    assert fp.state_of({'lane': 'yours', 'kind': 'todo'}) == fp._LANE_WORDS['yours']
+    assert fp.state_of({'lane': 'yours', 'kind': 'todo'}) == lanes.word('yours')
 
 
 
@@ -55,8 +55,8 @@ def test_every_presented_card_carries_its_words_and_a_stale_one_is_redone():
                                       {'key': 'b', 'kind': 'asked', 'lane': 'asked', 'who': 'Erin Blake', 'title': 'Q3',
                                        'shows': {'who': 'stale', 'state': 'stale', 'move': ''}}]})
     a, b = out['items']
-    assert a['shows'] == {'who': 'github', 'state': fp._LANE_WORDS['fyi'], 'move': ''}
-    assert b['shows']['who'] == 'Erin Blake' and b['shows']['state'] == fp._LANE_WORDS['asked']
+    assert a['shows'] == {'who': 'github', 'state': lanes.word('fyi'), 'move': ''}
+    assert b['shows']['who'] == 'Erin Blake' and b['shows']['state'] == lanes.word('asked')
     # the words are a pure function of the card: the same card, the same stamp
     again = fp.present(None, {'items': [dict(a)]})['items'][0]
     assert again['presentation_revision'] == a['presentation_revision']
@@ -67,12 +67,3 @@ def test_the_phone_draws_the_servers_words():
     assert '· github - Run failed: ci' in ra.who_wants_what([row])
     # ...and what the server set, when it set it
     assert '· the server - Run failed: ci (its word)' in ra.who_wants_what([row | {'shows': {'who': 'the server', 'state': 'its word', 'move': ''}}])
-
-
-def test_for_later_says_back_in_once():
-    soon = (datetime.now() + timedelta(minutes=200)).strftime('%Y-%m-%d %H:%M:%S')
-    # For later is Remind me's (the owner, 2026-10-21) - a row Next walked past stays under Tasks
-    row = {'key': 'l', 'lane': 'asked', 'kind': 'asked', 'who': 'Gail Moreno', 'title': 'Budget tab', 'deferred': True,
-           'order_band': 2, 'back_at': soon}
-    text = ra.who_wants_what([row])
-    assert 'FOR LATER · 1' in text and '(back in 3h)' in text, text

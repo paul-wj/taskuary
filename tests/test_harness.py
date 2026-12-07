@@ -6,6 +6,7 @@ except ImportError: import tomli as tomllib
 from unittest import mock
 
 import pytest
+from tests.waiting import until
 
 from taskuary import agents, cliinstall, config, harness, llm, relay
 from taskuary.store import MemoryStore
@@ -14,8 +15,14 @@ KEY = 'sk-card-secret-0001'
 
 
 def _card(s, **cfg):
-    cfg = {'base_url': 'https://gateway.example/v1', 'model': 'hydrogen', 'light_model': 'flash', 'strong_model': 'neon', **cfg}
-    return s.save_connector({'Type': 'hipaa_ai', 'Name': 'HIPAA AI', 'ConfigJson': json.dumps(cfg), 'Secret': KEY, 'Active': 1}, 't')
+    "His HIPAA AI card - and the Hard row under AI routing on it, `strong` (hard work's one place), unless blank."
+    strong = cfg.pop('strong', 'neon')
+    cfg = {'base_url': 'https://gateway.example/v1', 'model': 'hydrogen', 'light_model': 'flash', **cfg}
+    cid = s.save_connector({'Type': 'hipaa_ai', 'Name': 'HIPAA AI', 'ConfigJson': json.dumps(cfg), 'Secret': KEY, 'Active': 1}, 't')
+    if strong:
+        from taskuary import brainroute
+        brainroute.save_by_level(s, {'hard': {'pick': f'connector:{cid}', 'model': strong}})
+    return cid
 
 
 def _row(s, cid): return next(c for c in s.list_connectors() if c['ConnectorId'] == cid)
@@ -53,7 +60,33 @@ def test_an_api_cards_agent_launches_codex_on_the_cards_provider_with_the_key_in
     assert c['analytics']['enabled'] is False and c['feedback']['enabled'] is False and c['otel']['exporter'] == 'none'
     assert c['check_for_update_on_startup'] is False and c['web_search'] == 'disabled' and c['forced_login_method'] == 'api'
     assert not any(c['features'][k] for k in ('apps', 'plugins', 'remote_plugin', 'image_generation', 'in_app_updates'))
+    assert c['features']['goals'] is False, "Codex's own goal tools ride every call beside the task's to-dos (walk 27)"
     assert harness.KEY_ENV in c['shell_environment_policy']['exclude']
+    # ...AND IT LISTS WHAT find_tools NAMES (walk 29, C: a found `calendar` was "unsupported call") - the very keys his own Codex is started with
+    assert c['features']['mcp_tool_list_changed'] is True and c['suppress_unstable_features_warning'] is True
+    from taskuary import agenttools
+    assert all(f'{k}=true' in agenttools.codex_args(5) for k in harness.TOOL_KEYS)
+
+
+def test_a_general_tasks_agent_on_the_cards_codex_runs_without_codexs_coding_persona_and_a_coding_task_keeps_it(here):
+    """Walk 35, D5/D9: every HIPAA turn carried Codex's ~26K-character base instructions (its coding style, frontend design, skills, "start with a
+    message in the commentary channel" - the card's model narrated "I'll look up the tools ..." above its cards). A general task's Codex on a card
+    runs on one line in their place (model_instructions_file); a coding task keeps Codex's own, and his own Codex is left as it is."""
+    s = MemoryStore(); cid = _card(s)
+    gen = s.create_task({'Title': 'Tell the customers', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    code = s.create_task({'Title': 'Fix the rounding', 'Kind': 'coding', 'Status': 'open'}, 'owner')
+    def args_of(tid):
+        seen = {}
+        def run(prof, prompt, trace, **k): seen['args'] = list(prof.get('args') or []); return 'ok', 'sid-1', None
+        with mock.patch.object(agents, 'run_cli', run):
+            llm.make_cli_llm(s, f'card-{cid}', task_id=tid, keep=f'general:{tid}', cli_tools=True, gear='main')('brief', 'go')
+        return seen['args']
+    key = lambda a: [a[i + 1] for i in range(len(a) - 1) if a[i] == '-c' and a[i + 1].startswith('model_instructions_file=')]
+    [k] = key(args_of(gen))
+    f = tomllib.loads(k)['model_instructions_file']
+    assert open(f, encoding='utf-8').read() == harness.GENERAL_BASE
+    assert agents.codex_acp_config(['-c', k])['model_instructions_file'] == f          # ...and the ACP road hands it to Codex as the same key
+    assert key(args_of(code)) == []
 
 
 def test_the_relays_address_is_loopback_wherever_the_server_listens_there_else_its_one_address():
@@ -96,7 +129,7 @@ def test_gears_quick_is_the_cards_model_thinking_less_hard_is_its_strong_model_n
     assert harness.spell(s, f'cli:card-{cid}', 'flash') == ''                   # the router's light model is not agent work's
     assert harness.spell(s, f'cli:card-{cid}', 'hydrogen@low') == 'hydrogen@low'
     # ...a card with no strong model works hard on its one model at high effort; Codex takes it as model_reasoning_effort
-    assert harness.gears({}, 'hydrogen') == ('hydrogen@low', 'hydrogen', 'hydrogen@high')
+    assert harness.gears('hydrogen') == ('hydrogen@low', 'hydrogen', 'hydrogen@high')
     assert agents._model_args({'model': 'hydrogen@low'}, 'codex') == ['--model', 'hydrogen', '-c', 'model_reasoning_effort=low']
 
 
@@ -140,7 +173,7 @@ def test_install_no_api_card_installs_nothing_and_an_opencode_card_installs_only
     assert harness.road(s, 'cli:claude') == 'cli:claude' and harness.road(s, '') == '' and started == []
     cid = _card(s, harness='opencode')
     for c in s.list_connectors(): harness.line(s, c)
-    assert harness.road(s, f'connector:{cid}') == f'connector:{cid}'           # ...its own loop (apiagent) until it is in
+    assert harness.road(s, f'connector:{cid}') == f'cli:card-{cid}' and not harness.ready(s, f'connector:{cid}')    # ...its road, waiting for it
     assert started == ['opencode']
 
 
@@ -155,13 +188,148 @@ def test_a_card_switched_off_starts_no_install(monkeypatch):
     assert started == [] and 'once this card is on' in line['line']
 
 
-def test_no_harness_can_run_here_so_the_agent_keeps_its_own_loop_and_the_card_says_so(monkeypatch):
+def test_a_card_whose_harness_is_not_here_never_runs_its_agent_on_the_gateway_its_task_waits_for_the_cards_install(monkeypatch):
+    """The owner, 2026-12-01: "it can't talk to gateway directly. That would break the whole thing" - a card whose Codex is missing ran its
+    agent on Taskuary's own loop straight at the gateway ("Taskuary's own, simpler agent works instead"). Now its start waits, in the card's
+    own line with its press, and the card offers that press."""
     harness._TRIED.clear(); monkeypatch.setattr(harness, 'ON', True)
     monkeypatch.setattr(cliinstall, 'find', lambda n: '')
-    monkeypatch.setattr(cliinstall, 'plan', lambda n, **k: [])
+    monkeypatch.setattr(cliinstall, 'plan', lambda n, **k: [{'how': 'npm'}])
+    monkeypatch.setattr(cliinstall, 'start', lambda n, **k: None)
     s = MemoryStore(); cid = _card(s)
-    assert harness.road(s, f'connector:{cid}') == f'connector:{cid}'
-    assert "can't run on this computer" in harness.line(s, _row(s, cid))['line']
+    assert harness.road(s, f'connector:{cid}') == f'cli:card-{cid}'
+    with mock.patch.object(llm, 'make_cli_llm') as cli, mock.patch.object(llm, 'make_llm') as api, pytest.raises(harness.NotReady) as e:
+        llm._build_llm(s, f'connector:{cid}', keep='general:7', task_id=7, gear='main', cli_tools=True)
+    assert not api.called and not cli.called
+    assert str(e.value) == "HIPAA AI's Codex isn't on this computer yet. Open HIPAA AI on Connections and press Install Codex - this task starts once it is ready."
+    assert e.value.fix == {'label': 'Open HIPAA AI', 'href': f'#connector={cid}'}
+    h = harness.line(s, _row(s, cid))
+    assert (h['install'], h['installed'], h['installable'], h['updatable']) == ('codex', False, True, False)
+    assert 'wait' in h['line'] and 'simpler agent' not in h['line'] and "Taskuary's own" not in h['line']
+    # ...installing, it says so; installed, the card offers its Update and the task's start goes ahead
+    monkeypatch.setattr(cliinstall, 'state', lambda: {'phase': 'installing', 'name': 'codex'})
+    assert str(harness.not_ready(s, cid, harness.why_not(s, cid))) == "HIPAA AI's Codex is installing - this task starts once it is ready."
+    monkeypatch.setattr(cliinstall, 'state', lambda: {'phase': 'done', 'name': 'codex'})
+    monkeypatch.setattr(cliinstall, 'find', lambda n: '/bin/codex'); monkeypatch.setattr(cliinstall, 'update_plan', lambda n, **k: [{'how': 'self'}])
+    harness.ensure(s, f'connector:{cid}')
+    assert harness.line(s, _row(s, cid))['updatable'] is True
+
+
+def _missing(monkeypatch):
+    harness._TRIED.clear(); harness._FAULT.clear(); monkeypatch.setattr(harness, 'ON', True)
+    monkeypatch.setattr(cliinstall, 'find', lambda n: '')
+    monkeypatch.setattr(cliinstall, 'plan', lambda n, **k: [{'how': 'npm'}])
+    monkeypatch.setattr(cliinstall, 'start', lambda n, **k: None)
+    monkeypatch.setattr(cliinstall, 'state', lambda: {})
+
+
+def _assistant_on(monkeypatch, cid):
+    from taskuary import concierge
+    monkeypatch.setattr(concierge, 'pick', lambda store: f'connector:{cid}'); monkeypatch.setattr(concierge, 'model_of', lambda store: '')
+    return concierge
+
+
+def test_the_assistants_chat_on_a_card_speaks_through_the_cards_codex_never_its_gateway(here, monkeypatch):
+    """The owner, 2026-12-01: "it can't talk to gateway directly" - the Assistant's own chat on HIPAA AI ran on the card's endpoint, while
+    every task's agent on it ran on its Codex. It is the card's Codex now, as a CLI Assistant is - its own conversation kept (keep)."""
+    s = MemoryStore(); cid = _card(s); concierge = _assistant_on(monkeypatch, cid)
+    assert concierge.is_cli(s) and concierge.waits(s) is None
+    with mock.patch.object(llm, 'make_cli_llm', return_value=lambda *a, **k: 'ok') as cli, mock.patch.object(llm, 'make_llm') as api:
+        assert concierge.brain(s, keep='concierge:3')
+    assert cli.call_args.args[1] == f'card-{cid}' and cli.call_args.kwargs['keep'] == 'concierge:3' and not api.called
+    from taskuary import brainroute                                               # ...nor its quick look-up pass on the card's endpoint
+    brainroute.save_by_level(s, {'quick': {'pick': f'connector:{cid}', 'model': 'x-swift'}})
+    with mock.patch.object(llm, 'make_llm') as api: assert concierge.look_brain(s) is None and not api.called
+    # ...and the dock's own session (the chat on a phone) the same, by build_llm's agent road
+    with mock.patch.object(llm, 'make_cli_llm', return_value=lambda *a, **k: 'ok') as cli, mock.patch.object(llm, 'make_llm') as api:
+        llm._build_llm(s, f'connector:{cid}', keep='dock:3', task_id=3, gear='light')
+    assert cli.call_args.args[1] == f'card-{cid}' and not api.called
+
+
+def test_the_assistants_chat_on_a_card_whose_codex_is_missing_says_the_cards_line_and_its_press(monkeypatch):
+    "Its harness missing, the chat never falls back to the card's endpoint, nor says \"connect an AI\" over a card that is connected."
+    _missing(monkeypatch)
+    from taskuary import funnel, terminal
+    s = MemoryStore(); cid = _card(s); concierge = _assistant_on(monkeypatch, cid)
+    for k in ('calendar_enabled', 'coding_auto_enabled', 'auto_draft_enabled'): s.set_setting(k, '0', 't')
+    funnel.invalidate(); funnel.forget_states()
+    line = "HIPAA AI's Codex isn't on this computer yet. Open HIPAA AI on Connections and press Install Codex - ask me again once it is ready."
+    with mock.patch.object(llm, 'make_cli_llm') as cli, mock.patch.object(llm, 'make_llm') as api, \
+         mock.patch.object(terminal, 'live_sessions', return_value=[]), mock.patch('taskuary.server.store', s):
+        assert concierge.brain(s) is None and str(concierge.waits(s)) == line
+        out = concierge.say(s, 'what is on my plate?')
+    assert not cli.called and not api.called
+    assert out['say'] == line and out['chips'][0] == {'verb': 'go', 'label': 'Open HIPAA AI', 'href': f'#connector={cid}'} and not out.get('no_brain')
+
+
+def test_a_card_as_a_tasks_backup_ai_runs_on_its_codex_and_one_whose_codex_is_missing_is_no_backup(here, monkeypatch):
+    """A general task's backup AI (the fallback chain) on an AI card was called on the card's endpoint directly, without tools - the one road
+    its own agent may not take. As a backup it is the card's Codex, fresh (no conversation of the first AI's); with no Codex here, none."""
+    s = MemoryStore(); cid = _card(s)
+    first = s.save_connector({'Type': 'anthropic', 'Name': 'Claude', 'ConfigJson': json.dumps({'model': 'm'}), 'Secret': 'k', 'Active': 1}, 't')
+    go = lambda: llm._build_llm(s, f'connector:{first}', keep='general:7', task_id=7, gear='main', cli_tools=True, backups=[f'connector:{cid}'])
+    with mock.patch.object(llm, 'make_cli_llm', return_value=lambda *a, **k: 'ok') as cli, mock.patch.object(llm, 'make_llm', return_value=lambda *a, **k: 'ok') as api:
+        go()
+    assert api.call_count == 1 and api.call_args.args[0] == 'anthropic'
+    assert cli.call_args.args[1] == f'card-{cid}' and cli.call_args.kwargs['keep'] is None and cli.call_args.kwargs['cli_tools'] is True
+    _missing(monkeypatch)
+    with mock.patch.object(llm, 'make_cli_llm') as cli, mock.patch.object(llm, 'make_llm', return_value=lambda *a, **k: 'ok') as api:
+        go()
+    assert api.call_count == 1 and api.call_args.args[0] == 'anthropic' and not cli.called
+
+
+def test_a_cards_codex_that_cannot_read_the_settings_taskuary_wrote_waits_for_its_update(here, monkeypatch):
+    """Measured 2026-12-01 on Codex 0.170-0.172: a config.toml it cannot read is dropped whole ("Invalid configuration; using defaults."), it
+    runs on OpenAI's own provider, and codex-acp answers session/new "Authentication required" before a call is made - every task failed in 3 s.
+    Its own `features list` reads that config first; refused, the card's start waits for its Update and says what it said."""
+    from types import SimpleNamespace
+    from taskuary import spawn
+    harness._READ.clear(); harness._UNREAD.clear()
+    said = "Error loading configuration: config.toml:55:11: unknown variant `mxc`, expected one of `elevated`, `unelevated`"
+    monkeypatch.setattr(harness.os.path, 'getmtime', lambda p: 1.0)
+    monkeypatch.setattr(spawn, 'run', lambda cmd, **k: SimpleNamespace(returncode=1 if cmd[1:] == ['features', 'list'] else 0, stdout='', stderr=said))
+    s = MemoryStore(); cid = _card(s)
+    with pytest.raises(harness.NotReady) as e: harness.ensure(s, f'connector:{cid}')
+    assert str(e.value).startswith("HIPAA AI's Codex could not start (it could not read its settings: Error loading configuration")
+    assert 'press Update Codex' in str(e.value) and agents.agent_row(s, f'card-{cid}') is None
+    assert harness.line(s, _row(s, cid))['fault'] is True
+    monkeypatch.setattr(spawn, 'run', lambda cmd, **k: SimpleNamespace(returncode=0, stdout='', stderr=''))
+    monkeypatch.setattr(harness.os.path, 'getmtime', lambda p: 2.0)            # ...his Update: a new binary, asked again
+    harness.ensure(s, f'connector:{cid}')
+    assert json.loads(agents.agent_row(s, f'card-{cid}')['Config'])['card'] == cid
+
+
+def test_a_codex_too_old_for_the_cards_settings_is_never_started_on_them_it_updates_and_the_task_waits(here, monkeypatch):
+    """The lead, 2026-12-01: a user's Codex 0.142.3 answered every task on the card "Authentication required" - the settings are built for
+    0.170. Below that floor the card's Codex is not started; its update begins by itself, the card and the task say so, and a start failure
+    read on that road is said as the old Codex, never as a sign-in."""
+    from taskuary import hooks
+    harness._VERSION.clear(); harness._UPDATING.clear(); harness._FAULT.clear()
+    monkeypatch.setattr(hooks, 'cli_version', lambda cmd: '0.99.1')
+    monkeypatch.setattr(cliinstall, 'update_plan', lambda n, **k: [{'how': 'self'}])
+    updating = []
+    monkeypatch.setattr(cliinstall, 'start_update', lambda n, **k: updating.append(n))
+    s = MemoryStore(); cid = _card(s)
+    with mock.patch.object(llm, 'make_cli_llm') as cli, mock.patch.object(llm, 'make_llm') as api, pytest.raises(harness.NotReady) as e:
+        llm._build_llm(s, f'connector:{cid}', keep='general:7', task_id=7, gear='main', cli_tools=True)
+    assert not cli.called and not api.called and agents.agent_row(s, f'card-{cid}') is None and updating == ['codex']
+    assert str(e.value) == ("Codex 0.99.1 is too old for HIPAA AI - needs 0.170.0 or newer. Open HIPAA AI on Connections and press Update Codex"
+                            " - this task starts once it is ready.")
+    h = harness.line(s, _row(s, cid))
+    assert h['line'].startswith('Codex 0.99.1 is too old for HIPAA AI - needs 0.170.0 or newer') and h['fault'] and h['updatable']
+    assert updating == ['codex'], 'its update is started once, not on every look'
+    with agents.run_context(s, 7):
+        f = agents.failure_of('/bin/codex', 'session/new: Authentication required', '/npm/codex-acp.cmd', card=cid)
+    assert isinstance(f, harness.NotReady) and 'too old' in str(f) and 'sign' not in str(f)
+    # ...updated, a new binary: asked again, and the card starts
+    monkeypatch.setattr(hooks, 'cli_version', lambda cmd: '0.170.0'); harness._VERSION.clear(); harness._FAULT.clear()
+    harness.ensure(s, f'connector:{cid}')
+
+
+def test_a_cards_codex_never_asks_for_openais_sign_in():
+    "requires_openai_auth is a provider of one's own's default - said in its config, so no Codex reads the card's provider as OpenAI's."
+    c = tomllib.loads(harness.codex_config(1, 'AI', 'https://gateway.example/v1', 'hydrogen'))
+    assert c['model_providers'][c['model_provider']]['requires_openai_auth'] is False and c['forced_login_method'] == 'api'
 
 
 def test_every_switch_the_gateway_proof_needed_is_pinned():
@@ -199,42 +367,104 @@ def test_the_card_agents_web_search_is_its_models_own_through_the_tool_server(he
 def test_a_card_session_is_served_tool_schemas_its_model_takes():
     "Gemini behind the gateway refused the whole turn: propose's parameters were a top-level anyOf, not an OBJECT (the gateway walk, 2026-11-20)."
     from taskuary import agenttools, apiagent
-    raw = {t['name']: t['inputSchema'] for t in agenttools.listing()}
-    fit = {t['name']: t['inputSchema'] for t in agenttools.listing(portable=True)}
-    assert apiagent.portable(raw['propose'])['type'] == 'object' and 'anyOf' not in apiagent.portable(raw['propose'])
+    agenttools.FOUND['1'] = set(agenttools.TOOLS)                     # ...every tool, as find_tools would list it
+    fit = {t['name']: t['inputSchema'] for t in agenttools.listing(tid=1)}
+    assert set(fit) == set(agenttools.TOOLS) and apiagent.portable(agenttools.TOOLS['propose'][2]) == fit['propose']
     assert all(s['type'] == 'object' and 'anyOf' not in s for s in fit.values())
 
 
-def test_a_card_session_is_listed_the_core_and_runs_the_rest_by_use_tool():
-    """The review, 2026-11-23: an AI card's Codex was sent all ~40 Taskuary schemas (~14k) on every call - no tool search through a gateway.
-    It is listed what apiagent offers up front, and any other tool find_tools named runs through use_tool, read back as that tool."""
+def test_a_card_session_is_listed_the_core_and_calls_what_find_tools_names_by_its_own_name():
+    """The review, 2026-11-23: an AI card's Codex was sent all ~40 Taskuary schemas (~14k) on every call - no tool search through a gateway -
+    so it was listed a core and ran the rest through a `use_tool` wrapper. The owner, 2026-11-29 (Pillar 3): every road gets the same core,
+    and what find_tools names is listed from then on - Codex lists the server's tools again on its list_changed - and called by its name."""
     import json
-    from taskuary import agents, agenttools, apiagent
-    whole, card = agenttools.listing(), agenttools.listing(portable=True)
-    names = {t['name'] for t in card}
-    assert {'find_tools', 'use_tool', 'propose', 'end_turn', 'ask_owner'} <= names and not names & apiagent.LATER
-    assert len(json.dumps(card)) < len(json.dumps(whole)) / 2
-    assert 'use_tool' not in {t['name'] for t in whole}                           # ...a CLI that defers tools itself gets them all, as before
-    ran = []
-    call = {'id': 7, 'method': 'tools/call', 'params': {'name': 'use_tool', 'arguments': {'name': 'remind', 'arguments': '{"when": "tomorrow 9am"}'}}}
-    got = agenttools.rpc(call, lambda n, a: ran.append((n, a)) or 'set', portable=True)
-    assert ran == [('remind', {'when': 'tomorrow 9am'})] and got['result']['isError'] is False
-    assert 'error' in agenttools.rpc({**call, 'params': {'name': 'use_tool', 'arguments': {'name': 'remind'}}}, lambda n, a: 'x', skip=('remind',), portable=True)
-    # ...and the step reads as the tool it ran, never the wrapper
+    from taskuary import agents, agenttools
+    card = agenttools.listing(agenttools.CODING_TOOLS, tid=5)
+    assert {t['name'] for t in card} == set(agenttools.CORE)
+    ran, told = [], []
+    call = lambda name, a: agenttools.rpc({'id': 7, 'method': 'tools/call', 'params': {'name': name, 'arguments': a}},
+                                          lambda n, x: agenttools.find(None, 5, x['query']) if n == 'find_tools' else ran.append((n, x)) or 'set', (), 5, told)
+    assert call('find_tools', {'query': 'remind'})['result']['isError'] is False and told
+    assert 'remind' in {t['name'] for t in agenttools.listing(agenttools.CODING_TOOLS, tid=5)}
+    assert call('remind', {'when': 'tomorrow 9am'})['result']['isError'] is False and ran == [('remind', {'when': 'tomorrow 9am'})]
+    no = call('use_tool', {'name': 'remind', 'arguments': '{"when": "tomorrow 9am"}'})['result']        # ...no wrapper, said with the way on
+    assert no['isError'] and 'find_tools' in no['content'][0]['text'] and ran == [('remind', {'when': 'tomorrow 9am'})]
+    # ...and a saved session's old wrapper step still reads as the tool it ran
     c = {'raw': {'server': 'taskuary', 'tool': 'use_tool', 'arguments': {'name': 'propose', 'arguments': {'action': 'pay', 'why': 'due'}}}}
     assert agents.ACPSteps._call(c) == ('mcp__taskuary__propose', {'action': 'pay', 'why': 'due'})
+    # ...and every Codex is started listening for it (agenttools.codex_args - the card's harness and his own CLI alike)
+    assert 'features.mcp_tool_list_changed=true' in agenttools.codex_args(5)
+
+
+def test_a_cards_codex_is_handed_a_prefixed_tool_name_as_taskuary_lists_it_and_its_own_refusal_is_taskuarys(here):
+    """Walk 28, A1: the card's model called `mcp__taskuary__calendar`, Codex answered its own bare "unsupported call", and the agent told the
+    owner his calendar was not connected. The model's answer reaches Codex with the name as Taskuary lists it - even split across chunks -
+    and a refusal Codex wrote goes back to the model as Taskuary's own: not done, and find_tools next."""
+    import json
+    from taskuary import agenttools
+    sse = b'data: {"type":"response.output_item.done","item":{"type":"function_call","name":"mcp__taskuary__cal'
+    rest = b'endar","arguments":"{\\"name\\":\\"mcp__taskuary__x\\"}"}}\n\ndata: {"name": "mcp__other__thing"}\n'
+    got = b''.join(relay.named(iter([sse, rest])))
+    assert b'"name":"calendar"' in got and b'mcp__other__thing' in got and b'\\"name\\":\\"mcp__taskuary__x\\"' in got, got
+    body = json.dumps({'model': 'm', 'input': [{'type': 'function_call', 'call_id': 'c1', 'name': 'calendar', 'arguments': '{}'},
+                                               {'type': 'function_call_output', 'call_id': 'c1', 'output': 'unsupported call: mcp__taskuary__calendar'}]})
+    out, n, model = relay.masked(body.encode(), {})
+    said = json.loads(out)['input'][1]['output']
+    assert n and model == 'm' and said.startswith(agenttools.NOT_DONE) and 'unsupported' not in said
+    # ...one of Taskuary's own is said as there, not listed yet - never "no tool named calendar" (walk 29: "calendar tools are not connected")
+    assert 'no tool named' not in said and "it is Taskuary's" in said and f'{agenttools.NEXT_STEP}call calendar again' in said, said
+    body = body.replace('mcp__taskuary__calendar', 'not_a_tool')
+    said = json.loads(relay.masked(body.encode(), {})[0])['input'][1]['output']
+    assert 'no tool named' in said and f'{agenttools.NEXT_STEP}find_tools' in said, said
+    assert relay.masked(b'{"input": [{"type": "message", "content": "hi"}]}', {})[1] == 0         # ...anything else goes as its own bytes
+
+
+def test_a_streamed_answer_with_no_cost_said_is_priced_from_its_own_usage_and_one_nothing_prices_is_said_so(monkeypatch):
+    """Walk 29, C: the card read "Spent $0.05" over 73 streamed calls - a stream carries no x-litellm-response-cost, so none was kept. Each is
+    priced from the token counts its own last event states and its model's price as the gateway publishes it (/model/info, read once); a call
+    nothing prices is kept as one, and the line never reads a part as the whole."""
+    s = MemoryStore(); cid = _card(s)
+    monkeypatch.setattr(relay.threading, 'Thread', lambda target, args, daemon: type('T', (), {'start': lambda self: target(*args)})())
+    reads = []
+    rows = [{'model_name': 'hydrogen', 'model_info': {'input_cost_per_token': 2e-06, 'cache_read_input_token_cost': 5e-07, 'output_cost_per_token': 1e-05}}]
+    monkeypatch.setattr(llm, '_model_rows', lambda t, cfg, key: reads.append(t) or rows)
+    llm._price_cache.pop(cid, None)
+    done = {'type': 'response.completed', 'response': {'usage': {'input_tokens': 10_000, 'input_tokens_details': {'cached_tokens': 8_000}, 'output_tokens': 500}}}
+    sse = [b'data: {"type":"response.output_text.delta","delta":"hi"}\n\n', b'data: ' + json.dumps(done).encode()[:40], json.dumps(done).encode()[40:] + b'\n\n']
+    for _ in range(2): assert b''.join(relay.metered(s, cid, 'hydrogen', iter(sse))) == b''.join(sse)      # ...every byte goes as it came
+    assert reads == ['hipaa_ai'], 'the price list is read once'
+    assert llm.counted(s, cid).startswith('Spent $0.03 here since ')         # 2 x (2000*2e-6 + 8000*5e-7 + 500*1e-5) = 2 x 0.013
+    # ...a model the gateway gives no price for is a call said as unpriced, beside what was
+    list(relay.metered(s, cid, 'neon', iter(sse)))
+    assert llm.counted(s, cid).startswith('Spent over $0.03 here since ') and llm.counted(s, cid).endswith('1 call came with no price')
+
+
+def test_the_harness_shell_tool_says_which_shell_runs_its_commands():
+    # walk 28, C: the card's agent ran `ls -la`, PowerShell refused it on three tasks - Codex's exec_command named no shell
+    from unittest import mock
+    from taskuary import relay
+    body = json.dumps({'model': 'm', 'tools': [{'type': 'function', 'name': 'exec_command', 'description': 'Runs a command in a PTY.'},
+                                               {'type': 'function', 'name': 'search_messages', 'description': 'Search mail.'}]}).encode()
+    with mock.patch('sys.platform', 'win32'):
+        out = json.loads(relay.masked(body, {})[0])
+        again = json.loads(relay.masked(json.dumps(out).encode(), {})[0])
+    ds = {t['name']: t['description'] for t in out['tools']}
+    assert ds['exec_command'] == 'Runs a command in a PTY. Commands run in Windows PowerShell on Windows.' and ds['search_messages'] == 'Search mail.'
+    assert again['tools'][0]['description'] == ds['exec_command'], 'said once, the same bytes every turn'
 
 
 def test_every_act_that_raises_a_card_is_offered_on_every_road(monkeypatch):
-    """Walk 10, 2026-11-23: on an AI card's harness propose and hand_over were deferred by apiagent.LATER while agenttools.ALWAYS_LOAD said they
-    ride every turn - asked to post, the agent saw no tool that posts and said "I cannot publish directly"."""
+    """Walk 10, 2026-11-23: on an AI card's harness propose and hand_over were deferred by a second table while another said they ride every
+    turn - asked to post, the agent saw no tool that posts and said "I cannot publish directly". One table, CORE, on every road. The owner,
+    2026-11-29 (progressive disclosure): the view and the cards whole, the hand-off, the browser and the turn's end one line each of find_tools'."""
     from taskuary import agenttools, apiagent
-    acts = {'propose', 'hand_over', 'ask_owner', 'browser_signup', 'show', 'end_turn'}       # ...and the view and the turn's end AGENTS.md names
-    assert acts <= set(agenttools.ALWAYS_LOAD) and not acts & apiagent.LATER
-    assert acts - {'browser_signup'} <= {t['name'] for t in agenttools.listing(portable=True)}
+    acts, lines = {'propose', 'ask_owner', 'show', 'end_turn'}, {'hand_over', 'browser'}     # ...and the view and the turn's end AGENTS.md names
+    assert acts <= set(agenttools.CORE) and lines <= set(agenttools.ROSTER) and not (acts | lines) & apiagent.LATER
     listed = [apiagent._fn(t['name'], t['description'], t['inputSchema']) for t in agenttools.listing()]
     monkeypatch.setattr(apiagent, 'taskuary_tools', lambda *a, **k: listed)
-    assert acts <= {t['function']['name'] for t in apiagent.tools_for(1, 'acts', browser=True, hands=False)}
+    for road in ({t['name']: t['inputSchema'] for t in agenttools.listing()},
+                 {t['function']['name']: t['function']['parameters'] for t in apiagent.tools_for(1, 'acts', browser=True, hands=False)}):
+        assert acts <= set(road) and all(f'- {n}: ' in road['find_tools']['properties']['query']['description'] for n in lines)
 
 
 def test_the_cards_models_are_in_codexs_own_catalogue_so_no_metadata_warning_fires(here, monkeypatch):
@@ -256,7 +486,7 @@ def test_the_cards_models_are_in_codexs_own_catalogue_so_no_metadata_warning_fir
                                                     'You are neon, an agent running in Codex. Use apply_patch.']
     assert ms[0]['model_messages']['instructions_template'] == 'You are hydrogen, an agent running in Codex. Hi.'
     assert all(m['multi_agent_version'] is None for m in ms) and c['features']['multi_agent'] is False
-    assert all(m['tool_mode'] is None and m['supports_search_tool'] is False and m['service_tiers'] == [] and m['context_window'] == 1_000_000 for m in ms)
+    assert all(m['tool_mode'] == 'direct' and m['supports_search_tool'] is False and m['service_tiers'] == [] and m['context_window'] == 1_000_000 for m in ms)
     assert prof['env']['CODEX_HOME'] == str(home)
 
 
@@ -293,3 +523,201 @@ def test_a_card_whose_harness_runs_here_takes_a_coding_level_and_says_so(here, m
     monkeypatch.setattr(harness, 'ON', False)                    # no harness can run here: the card has no shell for coding
     assert next(b for b in brainroute.brains(s) if b['pick'] == p)['coding'] is False
     assert 'has no shell' in brainroute._level(s, 'coding', 'strong', None, None, hands, None)[1]
+
+
+# THE RELAY KEEPS WHAT EACH CALL CAME BACK AS (walk 27): Codex says any 500 as "We're currently experiencing high demand", and the relay let an
+# exception of its own out as a bare 500 - so a call it never sent read as a busy gateway, and a used-up budget as an error
+class _Said:
+    "The card's endpoint answering one status with its own body."
+    def __init__(self, status, body=b''):
+        self.status_code, self.content, self.headers, self.closed = status, body, {'Content-Type': 'application/json'}, False
+    def iter_content(self, chunk_size=None): return iter([self.content])
+    def close(self): self.closed = True
+
+
+def _call(s, cid, answer, model='hydrogen'):
+    "(status, the bytes handed back) of one harness call through the relay, its endpoint answering `answer` - a _Said, or what it raises."
+    def endpoint(*a, **kw):
+        if isinstance(answer, BaseException): raise answer
+        return answer
+    with mock.patch('requests.request', endpoint):
+        st, _, it, close = relay.send(s, cid, 'POST', 'responses', '', {'authorization': 'Bearer x', 'content-type': 'application/json'},
+                                      json.dumps({'model': model, 'input': 'Book the visit.'}).encode())
+    try: return st, b''.join(it)
+    finally: close()
+
+
+def _down(e):
+    from taskuary import general
+    return general.provider_down(e)
+
+
+def test_the_relay_keeps_each_calls_status_its_model_and_the_endpoints_own_reason(here):
+    import time
+    from taskuary import failures
+    s = MemoryStore(); cid = _card(s); t0 = time.time()
+    assert _call(s, cid, _Said(200, b'data: ok\n\n')) == (200, b'data: ok\n\n') and relay.failure(cid, t0) is None
+    said = json.dumps({'error': {'message': '/responses: Invalid model name passed in model=gpt-x. Call `/v1/models` to view available models',
+                                 'type': 'invalid_request_error', 'code': '400'}}).encode()
+    assert _call(s, cid, _Said(400, said), model='gpt-x') == (400, said), 'the refusal goes back to the CLI as the very bytes it came as'
+    last = relay.heard(cid)[-1]
+    assert (last.model, last.status, last.path) == ('gpt-x', 400, 'responses')
+    assert failures.refused(relay.failure(cid, t0)).startswith('HIPAA AI refused the request - it said: /responses: Invalid model name passed in model=gpt-x')
+    assert _down(relay.failure(cid, t0)) == '', 'a refused request is said once, never tried again by itself'
+
+
+def test_a_key_the_gateway_tells_no_total_shows_what_its_calls_were_said_to_cost(here, monkeypatch):
+    """Walk 28: the gateway answers /key/info 403 to a virtual key, so the card showed no spend and a cap could still surprise him. The card
+    then reads what each call's own answer said it cost (x-litellm-response-cost) - the relay's harness calls and the one-shot ones, as
+    Taskuary kept them. No call is made for it."""
+    import time
+    from taskuary import llm
+    s = MemoryStore(); cid = _card(s)
+    paid = _Said(200, b'data: ok\n\n'); paid.headers = {**paid.headers, 'x-litellm-response-cost': '0.125'}
+    for _ in range(2): _call(s, cid, paid)
+    _call(s, cid, _Said(200, b'data: ok\n\n'))                     # ...a call that said no cost and no usage is one with no price (walk 29)
+    until(lambda: json.loads(s.get_setting(llm.SPENT.format(cid)) or '{}').get('unpriced'), 2)    # ...priced behind the answer's end, on a thread of its own (relay.metered)
+    s._exec("INSERT INTO brainroute (At, Job, Pick, Cost) VALUES (?, 'triage', ?, 0.01)", (time.strftime('%Y-%m-%d %H:%M:%S'), f'connector:{cid}'))
+    refused = type('R', (), {'status_code': 403, 'text': '{"error": {"message": "Virtual key is not allowed to call this route"}}',
+                             'json': lambda self: {'error': {}}})()
+    monkeypatch.setattr(llm.requests, 'get', lambda *a, **k: refused)
+    llm._read_spend(cid, 'hipaa_ai', {'base_url': 'https://gateway.example/v1'}, KEY, s)
+    assert llm._spend_cache[cid][1] == f"Spent over $0.26 here since {time.strftime('%Y-%m-%d')} - 1 call came with no price", llm._spend_cache[cid]
+
+
+def test_a_used_up_budget_is_said_as_that_the_card_rests_on_it_and_its_next_call_is_not_sent(here):
+    import time
+    from taskuary import brainroute
+    s = MemoryStore(); cid = _card(s); t0 = time.time()
+    spent = json.dumps({'error': {'message': 'Budget has been exceeded! Key=Northwind (sk-...0001) Current cost: 60.0, Max budget: 60.0',
+                                  'type': 'budget_exceeded', 'param': None, 'code': '400'}}).encode()
+    assert _call(s, cid, _Said(422, spent))[0] == 422
+    e = relay.failure(cid, t0)
+    assert isinstance(e, llm.BudgetSpent) and str(e) == llm.BUDGET_LINE.format(name='HIPAA AI')
+    assert _down(e) == '', 'his to raise: never "high demand", never a try each hour'
+    assert brainroute.spent(s, f'connector:{cid}') == str(e), 'the card reads spent, as a one-shot call leaves it (llm._Cooling)'
+    st, back = _call(s, cid, AssertionError('a spent card is not asked'))
+    assert st == 422 and llm.BUDGET_LINE.format(name='HIPAA AI') in back.decode()
+
+
+def test_a_gateway_down_is_tried_again_and_the_relays_own_failure_is_never_a_bare_500(here):
+    import time, requests
+    from taskuary import general
+    s = MemoryStore(); cid = _card(s); t0 = time.time()
+    assert _call(s, cid, _Said(503, b'{"error": {"message": "upstream unavailable"}}'))[0] == 503
+    assert isinstance(relay.failure(cid, t0), llm.ProviderDown) and _down(relay.failure(cid, t0)) == general.DOWN[2]
+    # ...the walk's own shape: the socket under the call raised what no request library names - said in words, never let out as a 500
+    st, back = _call(s, cid, RuntimeError("blocked outbound socket connection to ('2001:db8::1', 443, 0, 0)"))
+    assert st == 502 and 'Taskuary could not send the call on' in json.loads(back)['error']['message']
+    assert isinstance(relay.failure(cid, t0), llm.ProviderDown) and _down(relay.failure(cid, t0)) == general.DOWN[2]
+    assert _call(s, cid, requests.ConnectionError('no route'))[0] == 502 and _down(relay.failure(cid, t0)) == general.DOWN[3]
+
+
+# ── Codex waits at a card: our tools are called directly, never from a code cell that yields (locked rule 3) ─────────────────────────
+# The owner's live app, 2026-12-02: his Codex asked from a code cell that answered "Script running" a second later, and its model wrote on and
+# ended its turn under the waiting question. OpenAI's catalogue gives every model tool_mode "code_mode_only"; the catalogue Taskuary hands his
+# Codex (harness.direct_catalog, on `codex exec` and over ACP alike - codex_args) makes each model call our tools directly.
+CODE_CELL = {'slug': 'gpt-stand', 'display_name': 'gpt-stand', 'description': 'A stand-in model.', 'default_reasoning_level': 'low',
+             'supported_reasoning_levels': [{'effort': 'low', 'description': 'low'}], 'shell_type': 'unified_exec', 'visibility': 'list',
+             'supported_in_api': True, 'priority': 1, 'additional_speed_tiers': [], 'service_tiers': [], 'available_access_programs': {'cyber': []},
+             'availability_nux': None, 'upgrade': None, 'model_messages': {'instructions_template': 'You are a stand-in model.'},
+             'include_skills_usage_instructions': False, 'include_plugin_usage_instructions': False, 'include_apps_usage_instructions': False,
+             'default_reasoning_summary': 'none', 'support_verbosity': False, 'default_verbosity': 'low', 'apply_patch_tool_type': 'freeform',
+             'web_search_tool_type': 'text', 'truncation_policy': {'mode': 'tokens', 'limit': 10000}, 'supports_image_detail_original': False,
+             'context_window': 100000, 'max_context_window': 100000, 'effective_context_window_percent': 95, 'experimental_supported_tools': [],
+             'input_modalities': ['text'], 'supports_experimental_context': False, 'use_responses_lite': True,
+             'supports_reasoning_effort_updates': False, 'node_repl_auto_review_required': False, 'node_repl_disabled': True,
+             'multi_agent_version': None, 'tool_mode': 'code_mode_only', 'supports_search_tool': True}       # ...as OpenAI's catalogue gives each model
+
+
+def _catalog_args() -> list:
+    from taskuary import agenttools
+    a, keys = agenttools.codex_args(5), ('model_catalog_json=',)
+    return [x for i, x in enumerate(a) if str(x).startswith(keys) or i + 1 < len(a) and str(a[i + 1]).startswith(keys)]
+
+
+def test_his_codex_is_handed_a_catalogue_where_every_model_calls_our_tools_directly(tmp_path, monkeypatch):
+    from taskuary import agenttools
+    from taskuary.climodels import codex_home
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path / '.codex'))     # ...its own: a catalogue left in the shared home is every later test's Codex
+    codex_home().mkdir(parents=True, exist_ok=True)
+    (codex_home() / 'models_cache.json').write_text(json.dumps({'models': [CODE_CELL, {**CODE_CELL, 'slug': 'gpt-other'}]}), encoding='utf-8')
+    args = dict(x.split('=', 1) for x in _catalog_args()[1::2])
+    assert set(args) == {'model_catalog_json'}, args
+    f = json.loads(args['model_catalog_json'])
+    ms = json.loads(open(f, encoding='utf-8').read())['models']
+    assert [m['slug'] for m in ms] == ['gpt-stand', 'gpt-other'], 'his own models, every one'
+    assert all(m['tool_mode'] == 'direct' and m['supports_search_tool'] is False and m['use_responses_lite'] is False for m in ms), ms
+    assert all(m['priority'] == 1 for m in ms), 'the rest of each entry as his Codex keeps it'
+    assert agents.codex_acp_config(agenttools.codex_args(5))['model_catalog_json'] == f, 'over ACP the same catalogue (CODEX_CONFIG)'
+
+
+_SLOW_MCP = '''import sys, json, time
+def send(o): sys.stdout.write(json.dumps(o) + "\\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line); i, meth = m.get("id"), m.get("method")
+    if meth == "initialize": send({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": m["params"].get("protocolVersion", "2025-06-18"),
+                                   "capabilities": {"tools": {}}, "serverInfo": {"name": "taskuary", "version": "1"}}})
+    elif meth == "tools/list": send({"jsonrpc": "2.0", "id": i, "result": {"tools": [{"name": "ask_owner", "description": "a card",
+                                     "inputSchema": {"type": "object", "properties": {}}}]}})
+    elif meth == "tools/call":
+        time.sleep(5)        # the sleep is the point: his press comes 5s later, past the code cell's 1s yield
+        send({"jsonrpc": "2.0", "id": i, "result": {"content": [{"type": "text", "text": "He answered: Thursday at ten."}]}})
+    elif i is not None: send({"jsonrpc": "2.0", "id": i, "result": {}})
+'''
+
+
+@pytest.mark.skipif(not __import__('shutil').which('codex'), reason='the real Codex CLI is not on this machine')
+def test_the_real_codex_waits_at_a_call_held_at_his_card_and_is_handed_his_answer(tmp_path):
+    """On the real Codex binary, on OpenAI's own provider pointed at a stand-in endpoint that refuses what OpenAI's API refuses (a function
+    `web.run`, walk 7), and a stand-in Taskuary whose ask_owner answers 5s later (his press). The model calls it the way its catalogue lets it:
+    from a code cell that yields after 1s, or directly. It must be handed his answer - never "Script running", never a refused turn."""
+    import os, re, shutil, subprocess, sys, threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from taskuary.climodels import codex_home
+    got = []
+    def sse(item):
+        ev = [{'type': 'response.created', 'response': {'id': 'r'}}, {'type': 'response.output_item.done', 'item': item},
+              {'type': 'response.completed', 'response': {'id': 'r', 'usage': {'input_tokens': 1, 'output_tokens': 1, 'total_tokens': 2}}}]
+        return ''.join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in ev).encode()
+    class Model(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self): self.send_response(404); self.end_headers()
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get('content-length') or 0))); got.append(body)
+            if re.search(r'"type": "namespace", "name": "web", [^]]*"name": "run"', json.dumps(body)):        # ...as OpenAI's API answers it
+                out = json.dumps({'error': {'type': 'invalid_request_error', 'param': 'tools', 'message': "Invalid Value: 'tools'. Function "
+                                            "'web.run' is reserved for use by this model and must match the configured schema."}}).encode()
+                self.send_response(400); self.send_header('content-type', 'application/json'); self.send_header('content-length', str(len(out)))
+                self.end_headers(); self.wfile.write(out); return
+            if len(got) > 1: item = {'type': 'message', 'role': 'assistant', 'id': 'm2', 'content': [{'type': 'output_text', 'text': 'Done.'}]}
+            elif '"mcp__taskuary"' in json.dumps(body):          # ...ours listed as functions: called directly
+                item = {'type': 'function_call', 'id': 'f1', 'call_id': 'c1', 'namespace': 'mcp__taskuary', 'name': 'ask_owner', 'arguments': '{}'}
+            else: item = {'type': 'custom_tool_call', 'id': 't1', 'call_id': 'c1', 'name': 'exec',
+                          'input': '// @exec: {"yield_time_ms": 1000}\ntext(await tools.mcp__taskuary__ask_owner({}))\n'}
+            out = sse(item)
+            self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.send_header('content-length', str(len(out)))
+            self.end_headers(); self.wfile.write(out)
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), Model); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    home = codex_home(); home.mkdir(parents=True, exist_ok=True)
+    (home / 'models_cache.json').write_text(json.dumps({'models': [CODE_CELL]}), encoding='utf-8')       # ...OpenAI's, as his Codex keeps it
+    (tmp_path / 'mcp.py').write_text(_SLOW_MCP, encoding='utf-8')
+    fwd = lambda p: str(p).replace(chr(92), '/')
+    (home / 'config.toml').write_text(f'''model = "gpt-stand"
+openai_base_url = "http://127.0.0.1:{srv.server_port}/v1"
+forced_login_method = "api"
+model_catalog_json = "{fwd(home / 'models_cache.json')}"
+check_for_update_on_startup = false
+[mcp_servers.taskuary]
+command = "{fwd(sys.executable)}"
+args = ["-I", "{fwd(tmp_path / 'mcp.py')}"]
+tool_timeout_sec = 604800
+default_tools_approval_mode = "approve"
+''', encoding='utf-8')
+    try:
+        r = subprocess.run([shutil.which('codex'), 'exec', '--skip-git-repo-check', *_catalog_args(), 'hi'], capture_output=True, timeout=120,
+                       env={**os.environ, 'CODEX_HOME': str(home), 'OPENAI_API_KEY': 'x'}, stdin=subprocess.DEVNULL, cwd=tmp_path)
+    finally: srv.shutdown()
+    handed =[json.dumps(x.get('output')) for b in got[1:] for x in b.get('input', []) if isinstance(x, dict) and str(x.get('type', '')).endswith('_output')]
+    assert handed and 'Script running' not in ' '.join(handed), f'the model was handed a yielding cell, not his answer: {handed} {r.stderr[-600:]!r}'
+    assert any('Thursday at ten' in h for h in handed), handed

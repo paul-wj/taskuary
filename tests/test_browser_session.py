@@ -49,18 +49,9 @@ class AskingForOneTests(unittest.TestCase):
         with mock.patch.object(terminal.shutil, 'which', return_value=None):
             self.assertNotIn('A BROWSER IS OPEN', terminal.seed_text(s, tid, repo=None, cwd=''))
 
-    def test_what_the_agent_is_told_covers_driving_it_and_the_line_it_must_not_cross(self):
+    def test_what_the_agent_is_told_never_points_it_at_the_owners_own_door(self):
         said = bv.guide()
-        self.assertIn('agent-browser', said)
-        self.assertIn('skills get core', said)          # the CLI documents its own commands
-        self.assertIn('NEVER type a password', said)    # ...and the owner types those, in the pane
-        self.assertNotIn('$TASKUARY_URL', said); self.assertNotIn('--link', said)   # ...never pointed at the owner's own door (walk 19, M5)
-        self.assertIn('NEVER use --session, --headed', said)
-        # ...and it is told to LOOK with the accessibility tree, which is what the browser already
-        # knows about its own page - an order of magnitude cheaper than the same page as pixels.
-        self.assertIn('snapshot -i -c', said)
-        self.assertIn('@ref', said)
-        self.assertIn('screenshot only when', said)
+        self.assertNotIn('$TASKUARY_URL', said); self.assertNotIn('--link', said)   # (walk 19, M5)
 
 
 class TheChatIsNamedTooTests(unittest.TestCase):
@@ -234,7 +225,7 @@ class StartingItTests(unittest.TestCase):
     def test_two_simultaneous_starts_launch_one_browser_for_the_session(self):
         opened, calls = threading.Event(), []
         def launch(cmd, **kwargs):
-            calls.append(cmd); time.sleep(.05); opened.set()
+            calls.append(cmd); time.sleep(.05); opened.set()      # the sleep is the point: a launch slow enough for the second start to arrive during it
         with mock.patch.object(bv.shutil, 'which', return_value='ab'), \
              mock.patch.object(bv, 'state', side_effect=lambda *a, **k: {'open': opened.is_set()}), \
              mock.patch.object(bv.spawn, 'popen', side_effect=launch):

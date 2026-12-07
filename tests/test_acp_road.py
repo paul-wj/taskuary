@@ -8,9 +8,10 @@ from unittest import mock
 
 import pytest
 
-from taskuary import acp, gate, agents, clipool, clis, permissions, shellgate
+from taskuary import acp, gate, agents, clipool, clis, shellgate
 from taskuary.store import MemoryStore
-from taskuary.testing import turn_told
+from taskuary.testing import ran_by, turn_told
+from tests.waiting import until
 
 FAKE = [sys.executable, str(Path(__file__).parent / 'fake_acp_server.py')]
 HERE = str(Path(__file__).parent)
@@ -27,6 +28,20 @@ def run(prof, prompt='go', env=None, store=None, task_id=None):
     return out, ev
 
 
+class pressing:
+    """His press on the task's held card, from his screen, while the call waits at the call (presswait): `verb` 'approve' or 'reject'."""
+    def __init__(self, s, tid, verb): self.s, self.tid, self.verb, self.pressed, self.cards = s, tid, verb, [], []
+    def __enter__(self):
+        def go():
+            rows = until(lambda: self.s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (self.tid,)), 30)
+            if rows:
+                from taskuary import verdicts
+                self.cards.extend(rows)              # ...the cards as they stood under the waiting call, read before his press
+                self.pressed.append(verdicts.decide(self.s, rows[0], self.verb))
+        self.t = threading.Thread(target=go, daemon=True); self.t.start(); return self
+    def __exit__(self, *a): self.t.join(5)
+
+
 # ── the permission answer is Taskuary's ────────────────────────────────────────────────────────────────────────────────────
 def test_a_plain_call_is_allowed_once_never_always():
     """allow_always would stop the next such call reaching us at all - Codex's offers 'don't ask again for commands that start with git'."""
@@ -40,16 +55,31 @@ def test_a_plain_call_is_allowed_once_never_always():
 def test_a_push_is_held_for_the_owner_and_the_step_reads_held_not_failed():
     s = MemoryStore()
     tid = s.create_task({'Title': 'Fix the budget total', 'Kind': 'general', 'Status': 'open'}, 'owner')
-    # nobody answers the owner's buttons (permissions.ask) in time: the Approve card is filed and the call refused, as before
-    with mock.patch.object(shellgate, 'trusted', return_value=''), mock.patch('taskuary.permissions.TIMEOUT', 0.3):
+    with mock.patch.object(shellgate, 'trusted', return_value=''), pressing(s, tid, 'reject'):
         out, ev = run(profile(), env={'FAKE_ACP_ASK': 'git push origin main'}, store=s, task_id=tid)
     assert 'denied' in out[0]
     perm = next(d for k, _n, d in ev if k == 'permission')
     assert perm['answer'] == gate.HELD and 'push' in perm['why']
+    assert [d['answer'] for k, _n, d in ev if k == 'permission'][-1] == 'dismissed', 'the call waited for his press, and had his no'
     res = next(d for k, _n, d in ev if k == 'tool_result')
-    assert res['is_error'] and res['result'].startswith(shellgate.HELD)          # agentSteps reads this as "held"
+    assert res['is_error'] and 'did not approve it' in res['result']          # ...said as his own no
     assert any(json.loads(r.get('DraftText') or '{}').get('command') == 'git push origin main'
-               for r in s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,)))     # the owner's Approve card
+               for r in s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,)))     # the owner's card
+
+
+def test_his_approve_lets_the_waiting_call_itself_run_and_its_turn_go_on():
+    """The owner, 2026-11-30: a held step PAUSES AT THE CALL like Claude CLI's permission prompt - the card at once, the call waiting, his Approve
+    runs that call and the turn continues with its result. Taskuary runs nothing itself."""
+    s = MemoryStore()
+    tid = s.create_task({'Title': 'Ship the budget fix', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    with mock.patch.object(shellgate, 'trusted', return_value=''), mock.patch.object(shellgate.subprocess, 'run', side_effect=AssertionError('ran by Taskuary')), \
+         pressing(s, tid, 'approve') as p:
+        out, ev = run(profile(), env={'FAKE_ACP_ASK': 'git push origin main'}, store=s, task_id=tid)
+    assert p.pressed and p.pressed[0]['ok'], p.pressed
+    assert out[0].startswith('granted'), out
+    assert [d['answer'] for k, _n, d in ev if k == 'permission'] == [gate.HELD, 'approved']
+    [rv] = s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,))
+    assert rv['Status'] == 'approved'
 
 
 def test_a_no_that_ends_the_agents_turn_is_heard_in_the_same_conversation_and_the_work_goes_on():
@@ -57,12 +87,12 @@ def test_a_no_that_ends_the_agents_turn_is_heard_in_the_same_conversation_and_th
     again over the live Approve card, the agent never told it was held. The same conversation goes on, told what the step's answer says."""
     s = MemoryStore()
     tid = s.create_task({'Title': 'Fix the budget total', 'Kind': 'general', 'Status': 'open'}, 'owner')
-    with mock.patch.object(shellgate, 'trusted', return_value=''):
+    with mock.patch.object(shellgate, 'trusted', return_value=''), pressing(s, tid, 'reject'):
         out, ev = run(profile(), env={'FAKE_ACP_ASK': 'git push origin main', 'FAKE_ACP_ABORT': '1'}, store=s, task_id=tid)
     said, sid = out[0], out[1]
     assert sid == 'sess_fake_1' and 'turn=2' in said and 'git push origin main' in said      # the same conversation went on, told of the step
     assert any(json.loads(r.get('DraftText') or '{}').get('command') == 'git push origin main'
-               for r in s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,)))     # ...and its Approve card stands
+               for r in s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,)))     # ...and its card, answered
 
 
 def test_a_general_runs_own_updates_are_its_chat_rows_and_its_trace_draws_none_again():
@@ -84,78 +114,108 @@ def test_a_general_runs_own_updates_are_its_chat_rows_and_its_trace_draws_none_a
     assert [b['text'].strip() for _k, b in rows if b.get('k') == 'said'][0] == 'Looking.'
 
 
-def _answering(option):
-    "The owner pressing a button on the held call as soon as it is up (the task chat's card, permissions.answer)."
-    def go():
-        for _ in range(200):
-            p = permissions.pending(store=STORE[0])
-            if p: return permissions.answer(STORE[0], p[0]['tid'], p[0]['id'], option)
-            threading.Event().wait(0.05)
-    t = threading.Thread(target=go, daemon=True); t.start(); return t
-STORE = [None]
-
-
-def test_a_chat_agents_held_step_is_its_approve_card_at_once_never_buttons_no_page_draws():
-    """Recorded on the real CLI, 2026-11-12: with Developer mode on, a chat agent's delete was put to the owner as Allow once / Reject -
-    buttons only a coding task's chat draws. Its turn read "working" for ten minutes with nothing to press; only then the Approve card
-    came. A chat agent's held step is that card from the start, whatever Developer mode says."""
+@pytest.mark.parametrize('kind', ['general', 'coding'])
+def test_a_held_step_is_the_tasks_one_action_card_at_once_on_every_agent_kind(kind):
+    """The owner, 2026-11-27: "ANY approval is ONE ACTION CARD". A coding agent's held push was a second kind of box - Allow once / Allow
+    always / Reject, and "No answer by HH:MM refuses it" - while a chat agent's was the action card. With Developer mode on, a coding task's
+    held step is the same card at once: it stands until he presses it, and nothing times out into a no he never saw."""
     s = MemoryStore()
-    tid = s.create_task({'Title': 'Tidy the exports folder', 'Kind': 'general', 'Status': 'open'}, 'owner')
-    with mock.patch.object(shellgate, 'trusted', return_value=''), mock.patch.object(permissions, 'ask', side_effect=AssertionError('buttons were asked')):
+    tid = s.create_task({'Title': 'Tidy the exports folder', 'Kind': kind, 'Status': 'open'}, 'owner')
+    # ...what stood while the call waited is read by his press itself: a second watcher polling beside it raced the press (a slow runner saw
+    # the card only after his reject)
+    with mock.patch.object(shellgate, 'trusted', return_value=''), mock.patch.object(agents, 'developer_mode', return_value=True), pressing(s, tid, 'reject') as p:
         out, ev = run(profile(), env={'FAKE_ACP_ASK': 'git push origin main'}, store=s, task_id=tid)
-    assert next(d for k, _n, d in ev if k == 'permission')['answer'] == gate.HELD and not permissions.pending(tid, s)
-    [rv] = s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,))
-    assert rv['Status'] == 'pending' and 'git push origin main' in rv['DraftText']
+    assert next(d for k, _n, d in ev if k == 'permission')['answer'] == gate.HELD
+    [rv] = p.cards
+    assert len(s._rows("SELECT 1 FROM review WHERE TaskId=? AND Kind='action'", (tid,))) == 1 and json.loads(rv['DraftText'])['action'] == 'shell_act' and 'git push origin main' in rv['DraftText']
+    assert not hasattr(gate, 'owner_asks') and not hasattr(gate, 'put_to_owner')
 
 
-@pytest.mark.parametrize('option,granted', [('allow_once', True), ('reject_once', False)])
-def test_a_held_push_is_the_owners_buttons_and_their_answer_is_the_answer(option, granted):
-    s = STORE[0] = MemoryStore()
-    tid = s.create_task({'Title': 'Fix the budget total', 'Kind': 'coding', 'Status': 'open'}, 'owner')
+def test_claudes_own_ask_over_acp_is_answered_by_its_acp_permit_alone_never_a_second_card():
+    """Walk 35 (2026-11-30): a general chat over ACP carries Claude's PermissionRequest hook in its settings (hooks.general_settings), and Claude
+    fires it beside the adapter's request_permission for the same call (claude-agent-acp: whichever answers first). Every call of Taskuary's own
+    tools - find_tools, propose - already allowed by the ACP permit, was his "cli_safety_ask" card as well, and the turn paused on it. Over ACP
+    the permit is the one road: the hook steps aside, and a real safety ask is one card - the gate's."""
+    from taskuary import general, hooks, terminal as term
+    s = MemoryStore()
+    tid = s.create_task({'Title': 'Tidy the quarterly folder', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    with mock.patch.object(general, '_selected', return_value=('cli:claude', 'Claude', '')): sess = general.GeneralSession(s, tid)
+    term.SESSIONS[sess.sid] = sess
+    rm = 'rm -rf ~/Documents/quarterly'
+    asks = [('mcp__taskuary__find_tools', {'query': 'calendar'}), ('mcp__taskuary__propose', {'action': 'send_email'}), ('Bash', {'command': rm})]
+    hooked, real = {}, gate.answerer
+    def answerer(ctx, *a, **k):
+        permit = real(ctx, *a, **k)
+        def both(params):
+            for n, i in asks:          # ...Claude's own hook for the asks of this session, fired while the adapter asks us
+                th = threading.Thread(target=lambda n=n, i=i: hooked.__setitem__(n, hooks.safety(
+                    {'hook_event_name': 'PermissionRequest', 'tool_name': n, 'tool_input': i, 'session_id': ctx['sid']}, task=str(tid))), daemon=True)
+                th.start(); th.join(5)
+            return permit(params)
+        return both
+    done = threading.Event()
+    def no_to_each():               # ...his no on every card that waits, so a second card fails this test instead of hanging the turn
+        from taskuary import verdicts
+        while not done.wait(.05):
+            for r in s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,)): verdicts.decide(s, r, 'reject')
+    threading.Thread(target=no_to_each, daemon=True).start()
+    try:
+        with mock.patch.object(gate, 'answerer', answerer), mock.patch.object(shellgate, 'trusted', return_value=''):
+            out, ev = run(profile(), env={'FAKE_ACP_ASK': rm}, store=s, task_id=tid)
+    finally: done.set(); term.SESSIONS.pop(sess.sid, None); sess.close()
+    assert hooked == {n: {} for n, _ in asks}, hooked
+    cards = s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,))
+    assert len(cards) == 1 and json.loads(cards[0]['DraftText'])['action'] == 'shell_act' and rm in cards[0]['DraftText'], cards
+    assert [d['answer'] for k, _n, d in ev if k == 'permission'][0] == gate.HELD
+
+
+def test_a_held_shell_line_his_line_sets_aside_is_answered_no_once_and_its_turn_ends():
+    """His live task, 2026-12-02: a Codex shell line held for his press waited at the call (presswait.wait), he typed a new line instead, and
+    the card was set aside - but only his Approve or Dismiss let a waiting call go, so the turn sat blocked for good under "agent working" with
+    nothing running. The call waits on its card as it stands: set aside, it is answered no once, with why, and the turn goes on to its end."""
+    import time
+    from taskuary import general, presswait, proposals
+    s = MemoryStore()
+    tid = s.create_task({'Title': 'Ship the ledger fix', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    def his_line():
+        until(lambda: presswait.task_held(s, tid), 20)                # ...the card filed and its call waiting at it
+        s.add_comment(tid, 'owner', general.USER_TYPE, 'leave main alone for now')
+        moved.extend(proposals.set_aside_drafts(s, tid, before=time.time() + 1))
+    moved = []; th = threading.Thread(target=his_line, daemon=True); th.start()
+    t0 = time.time()
     with mock.patch.object(shellgate, 'trusted', return_value=''):
-        t = _answering(option)
         out, ev = run(profile(), env={'FAKE_ACP_ASK': 'git push origin main'}, store=s, task_id=tid)
-        t.join(5)
-    perm = next(d for k, _n, d in ev if k == 'permission')
-    assert perm['answer'] == (gate.ALLOWED if granted else gate.REFUSED)
-    assert out[0].startswith('granted') == granted
-    # ...and their no is theirs on the step, never "Taskuary refused it: the owner said no" (the owner, 2026-11-10)
-    if not granted: assert perm['why'] == gate.YOU_REJECTED == 'You rejected this'
-    # answered on the spot: no Approve card waits as well
-    assert not s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,))
-    assert not permissions.pending(tid, s)
+    th.join(5)
+    assert moved, 'his line set the card aside'
+    assert [d['answer'] for k, _n, d in ev if k == 'permission'] == [gate.HELD, presswait.DISMISSED], ev
+    assert time.time() - t0 < 15, 'answered once the card was set aside, never left to wait out its hold'
+    res = [d for k, _n, d in ev if k == 'tool_result']
+    assert len(res) == 1 and res[0]['is_error'] and 'was not run' in res[0]['result'], res
+    assert out[0] and presswait.task_held(s, tid) is None, 'the turn ended, nothing held'
+
+
+def test_his_dismiss_is_the_held_calls_own_answer_in_its_turn_never_a_cancel_and_a_new_prompt():
+    """The design review, 2026-12-01 (S3): HIPAA AI's Dismiss aborted Codex's turn and a second prompt told it why - work in flight lost and a
+    slow gateway paid twice. codex-acp offers "No, continue without running it" (decline) beside its cancel: his no is that reject, and his words
+    go into the same turn at once (steer) - the call's own answer, as on every road. Told once: never again at the turn's end."""
+    from taskuary import presswait
+    opts = [{'optionId': 'approved', 'kind': 'allow_once'}, {'optionId': 'cancel', 'kind': 'reject_once'}, {'optionId': 'decline', 'kind': 'reject_once'}]
+    tok, told, steered = presswait.new(), [], []
+    presswait.release(tok, presswait.DISMISSED, 'The owner did not approve it.')
+    out = gate._pressed(tok, lambda: False, {'options': opts, 'toolCall': {}}, 'c1', {'command': 'git push origin main', 'kind': 'execute', 'name': ''},
+                        {}, told, {'steer': lambda w: steered.append(w) or 'injected'}, None)
+    assert out == {'outcome': 'selected', 'optionId': 'decline'}, out
+    until(lambda: steered and told == [], 3)
+    assert steered and 'did not approve it' in steered[0] and told == [], (steered, told)
 
 
 def test_the_step_says_whose_no_it_was():
     opts = [{'optionId': 'y', 'kind': 'allow_once'}, {'optionId': 'n', 'kind': 'reject_once'}]
-    for said, reads in ((gate.YOU_REJECTED, 'You rejected this'), ('it writes off this machine', 'Taskuary refused it: it writes off this machine')):
+    for said, reads in (('it writes off this machine', 'Taskuary refused it: it writes off this machine'),):
         held = {}
         with mock.patch.object(gate, 'tool_call', return_value=(gate.REFUSED, said)):
             gate.answerer({}, held=held)({'toolCall': {'toolCallId': 'c1', 'kind': 'execute'}, 'options': opts})
         assert held == {'c1': reads}
-
-
-def test_the_owners_reject_reaches_the_agent_as_the_owners_no_and_their_allow_says_nothing():
-    """Agent walk 2, 2026-11-10: Reject reached the agent as the adapter's "User refused permission to run tool" - the same sentence it
-    gets when Taskuary blocks a step by itself - and it ended its turn asking for the same push again."""
-    from taskuary import browsergate
-    for option, heard in (('reject_once', True), ('allow_once', False)):
-        s = STORE[0] = MemoryStore()
-        tid = s.create_task({'Title': 'Fix the budget total', 'Kind': 'coding', 'Status': 'open'}, 'owner')
-        told = []
-        sess = SimpleNamespace(sid='run1', send_prompt=lambda text, as_owner=True: told.append((turn_told(s, tid, text), as_owner)))
-        with mock.patch.object(shellgate, 'trusted', return_value=''), mock.patch('taskuary.workerstate._live', return_value=sess), \
-             mock.patch('taskuary.terminal.stranger_now', return_value=False):
-            t = _answering(option)
-            run(profile(), env={'FAKE_ACP_ASK': 'git push origin main'}, store=s, task_id=tid)
-            t.join(5)
-            for _ in range(100):
-                if told or not heard: break
-                threading.Event().wait(0.05)
-        if not heard: assert told == []; continue
-        [(text, as_owner)] = told
-        assert not as_owner and browsergate.OWNER_NO in text and 'git push origin main' in text and "not a block of Taskuary's" in text
-        assert 'do not ask for the same step again' in text
 
 
 def test_a_step_taskuary_refuses_is_told_to_the_agent_with_the_way_on():
@@ -165,10 +225,11 @@ def test_a_step_taskuary_refuses_is_told_to_the_agent_with_the_way_on():
     from taskuary import browsergate, landing
     s = MemoryStore()
     tid = s.create_task({'Title': 'Fix the budget total', 'Kind': 'coding', 'Status': 'open'}, 'owner')
-    told, way = [], "a push from this task's checkout is the owner's Push button - call propose_land (how push)"
+    told, way = [], "Taskuary's own devtools refusal"
     call = {'toolCall': {'toolCallId': 'c', 'kind': 'execute', 'rawInput': {'command': 'git push origin master'}},
             'options': [{'optionId': 'y', 'kind': 'allow_once'}, {'optionId': 'n', 'kind': 'reject_once'}]}
-    with mock.patch.object(shellgate, 'trusted', return_value=''), mock.patch.object(landing, 'push_asked', return_value=(False, way)),          mock.patch.object(browsergate, '_tell', lambda store, t, text, **k: told.append((t, text))):
+    with mock.patch.object(shellgate, 'trusted', return_value=''), mock.patch.object(browsergate, 'devtools', return_value=way), \
+         mock.patch.object(browsergate, '_tell', lambda store, t, text, **k: told.append((t, text))):
         assert gate.answerer({'store': s, 'task_id': tid, 'cwd': HERE})(call) == {'outcome': 'selected', 'optionId': 'n'}
     assert len(told) == 1 and told[0][0] == tid and way in told[0][1] and 'git push origin master' in told[0][1] and "Taskuary's own answer, not the owner's" in told[0][1]
 
@@ -176,28 +237,28 @@ def test_a_step_taskuary_refuses_is_told_to_the_agent_with_the_way_on():
 def test_the_automatic_rules_still_answer_first_and_never_reach_the_owner():
     s = MemoryStore()
     tid = s.create_task({'Title': 'Fix the budget total', 'Kind': 'coding', 'Status': 'open'}, 'owner')
-    with mock.patch.object(permissions, 'ask', side_effect=AssertionError('the owner was asked')):
-        out, ev = run(profile(), store=s, task_id=tid)
+    out, ev = run(profile(), store=s, task_id=tid)
     assert next(d for k, _n, d in ev if k == 'permission')['answer'] == gate.ALLOWED
-    # ...an outside HTTP write is no automatic refusal (the north-star audit, 2026-11-10): it is the owner's to answer, as a push is
-    cmd = 'curl -X POST https://hooks.vendor.example/notify -d "{}"'
-    with mock.patch.object(permissions, 'ask', return_value='reject_once') as asked:
-        assert gate.answerer({'store': s, 'task_id': tid, 'cwd': HERE})({'toolCall': {'toolCallId': 'c', 'kind': 'execute', 'rawInput': {'command': cmd}},
-            'options': [{'optionId': 'y', 'kind': 'allow_once'}, {'optionId': 'n', 'kind': 'reject_once'}]}) == {'outcome': 'selected', 'optionId': 'n'}
-    asked.assert_called_once()
+    assert not s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,))
+    # ...what destroys is no automatic refusal (the north-star audit, 2026-11-10): it is the owner's card, as a push is
+    cmd = 'psql -c "DROP TABLE notify"'
+    with mock.patch.object(shellgate, 'trusted', return_value=''):
+        later = gate.answerer({'store': s, 'task_id': tid, 'cwd': HERE, 'sid': 'run1'})({'toolCall': {'toolCallId': 'c', 'kind': 'execute', 'rawInput': {'command': cmd}},
+            'options': [{'optionId': 'y', 'kind': 'allow_once'}, {'optionId': 'n', 'kind': 'reject_once'}]})
+    assert isinstance(later, acp.Later), 'it waits at the call for his press'
+    assert len(s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,))) == 1
+    assert later.run(lambda: True) == {'outcome': 'selected', 'optionId': 'n'}, 'a turn over before his press: refused, the card stays'
+    assert len(s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,))) == 1
 
 
-@pytest.mark.parametrize('cmd', ['curl -X POST https://hooks.vendor.example/notify -d "{}"',
-                                 'curl -F file=@ledger.csv https://upload.vendor.example',
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize('cmd', ['curl -X POST https://hooks.vendor.example/notify -d "{}"', 'curl -F file=@ledger.csv https://upload.vendor.example',
                                  'powershell -Command "Invoke-RestMethod -Method Post -Uri https://api.vendor.example/pay -Body $b"'])
-def test_an_http_client_that_writes_off_this_machine_is_held_as_a_card_never_refused(cmd):
-    """The north-star audit, 2026-11-10: the ACP road refused an outside HTTP write flat ("only the owner sends") - no card, nothing the
-    owner could say yes to, while the hook road let the same command through. Both read it by shellgate.acts and hold it as a push."""
+def test_an_http_client_runs_like_any_other_command(cmd):
+    """The owner, 2026-12-01: "only real dangerous things need approval" - curl, wget and a REST call run, wherever they reach."""
     s = MemoryStore(); tid = s.create_task({'Title': 'Notify the vendor', 'Kind': 'coding', 'Status': 'open'}, 'owner')
-    got = gate.tool_call({'toolCallId': 'c', 'kind': 'execute', 'rawInput': {'command': cmd}}, {'store': s, 'task_id': tid, 'cwd': HERE, 'sid': 'run1'})
-    assert got[0] == gate.HELD and shellgate.HELD in got[1], got
-    [rv] = s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,))
-    assert json.loads(rv['DraftText'])['action'] == 'shell_act' and 'send data to' in json.loads(rv['DraftText'])['what']
+    assert gate.tool_call({'toolCallId': 'c', 'kind': 'execute', 'rawInput': {'command': cmd}}, {'store': s, 'task_id': tid, 'cwd': HERE, 'sid': 'run1'}) == (gate.ALLOWED, '')
+    assert not s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (tid,))
 
 
 def test_a_press_in_the_browser_is_left_to_the_hold_where_it_runs():
@@ -240,7 +301,7 @@ def test_a_rule_that_raises_refuses():
     assert 'denied' in said
 
 
-# ── it falls back, and the switch turns it off ─────────────────────────────────────────────────────────────────────────────
+# ── it falls back, and there is no switch ─────────────────────────────────────────────────────────────────────────────────
 def test_an_agent_that_dies_at_initialize_runs_on_the_command_line_and_says_so_once():
     agents._FELL_BACK.discard(FAKE[0])
     seen, real_popen = [], agents.spawn.popen
@@ -272,7 +333,7 @@ def test_claude_with_no_way_to_launch_its_adapter_answers_on_the_command_line_ke
     try:
         with mock.patch.object(agents, '_resolve_cmd', side_effect=resolve), mock.patch.object(agents.pathcache, 'which', return_value=None), \
              agents.run_context(s, None):
-            assert agents._acp_road(prof, s)                                    # the switch is on and claude has an adapter: it tries
+            assert agents._acp_road(prof)                                       # claude has an adapter: it tries
             assert agents.warm_cli(prof, extra_env=env, store=s) and clipool.is_live(key)      # warmed: the argv process, since ACP cannot start
             out1 = agents.run_cli(prof, 'The owner says: compare them on price.', trace, extra_env=env, store=s)
             out2 = agents.run_cli(prof, 'The owner says: look at the south office first', trace, resume=out1[1], extra_env=env, store=s)
@@ -282,19 +343,16 @@ def test_claude_with_no_way_to_launch_its_adapter_answers_on_the_command_line_ke
     finally: clipool.close(key)
 
 
-def test_the_switch_off_keeps_every_run_on_the_command_line():
-    s = MemoryStore(); s.set_setting(agents.ACP_SETTING, '0', 'owner')
-    with mock.patch.object(agents, 'run_acp', side_effect=AssertionError('must not take the ACP road')), \
-         mock.patch.object(agents.spawn, 'popen', side_effect=RuntimeError('argv')):
-        with pytest.raises(RuntimeError, match='argv'): run(profile(args=['-p']), store=s)
-    assert agents.acp_on(MemoryStore()) and not agents.acp_on(s)
-
-
-def test_the_switch_is_a_setting_on_the_page_and_on_by_default():
+def test_there_is_no_switch_and_an_old_homes_saved_off_is_not_read():
+    "An agent's steps are asked for before they run, always: a home that saved the old switch off still takes the ACP road."
     from taskuary import settings_schema
     from taskuary.store import DEFAULT_SETTINGS
-    assert DEFAULT_SETTINGS[agents.ACP_SETTING] == '1'
-    assert settings_schema.knobs()[agents.ACP_SETTING]['type'] == 'switch'
+    assert 'acp_cli' not in DEFAULT_SETTINGS and 'acp_cli' not in settings_schema.knobs()
+    s = MemoryStore(); s.set_setting('acp_cli', '0', 'owner')
+    with mock.patch.object(agents, 'run_acp', return_value=('ok', 'sid', None)) as acp, \
+         mock.patch.object(agents.spawn, 'popen', side_effect=AssertionError('the command line must never be reached')):
+        run(profile(args=['-p'], held_only=True), store=s)
+    assert acp.called
 
 
 # ── gears, resume, a kept connection ──────────────────────────────────────────────────────────────────────────────────────
@@ -424,6 +482,15 @@ def test_codex_s_config_flags_become_its_session_config():
                    'mcp_servers.mail.disabled_tools': ['send_email']}
 
 
+def test_taskuarys_own_tools_never_raise_codexs_approval_prompt():
+    """A Codex chat, 2026-12-02: its session logged 'Allow the taskuary MCP server to run tool "end_turn"?' before the call - Codex's own MCP
+    approval, put through the ACP permission road for a tool of ours that only ends the turn. Taskuary's own server is trusted at launch (the
+    key and its values as Codex 0.170 parses them: auto | prompt | writes | approve); a write of ours is still only ever its card."""
+    from taskuary import agenttools
+    cfg = agents.codex_acp_config(agenttools.codex_args(7))
+    assert cfg[f'mcp_servers.{agenttools.SERVER}.default_tools_approval_mode'] == 'approve', cfg
+
+
 # ── a CLI whose reads no command line can keep works only on the held road (the owner, 2026-11-16) ────────────────────────────
 # Codex quick work - a look with no hands, on `codex exec` - listed the owner's Documents folder and nobody was asked: even its read-only
 # sandbox reads the whole disk, and its only way to act alone was --dangerously-bypass-approvals-and-sandbox
@@ -438,7 +505,7 @@ def test_codex_quick_and_full_work_on_a_task_go_held_and_claude_s_look_keeps_its
         brain = llm.make_cli_llm(s, name, task_id=tid, keep=f'general:{tid}', **how)
         with mock.patch.object(agents, 'run_cli', side_effect=lambda prof, *a, **k: (seen.update({prof['cmd']: prof}), ('ok', 'sid', None))[1]):
             brain('sys', 'list my Documents folder')
-    assert seen['codex'].get('held_only') and agents._acp_road(seen['codex'], s)
+    assert seen['codex'].get('held_only') and agents._acp_road(seen['codex'])
     assert '--dangerously-bypass-approvals-and-sandbox' not in clis.preset_args('codex')
     assert not seen['claude'].get('held_only')                                   # its reads are kept by its own permission rules
 
@@ -451,9 +518,6 @@ def test_a_held_only_run_that_cannot_start_over_acp_runs_nothing_and_says_so():
         return real_popen(cmd, **kw)
     with mock.patch.object(agents.spawn, 'popen', side_effect=popen):
         with pytest.raises(RuntimeError, match='nothing ran'): run(profile(args=['-p'], held_only=True), env={'FAKE_ACP_FAIL': 'init'}, store=s)
-    s.set_setting(agents.ACP_SETTING, '0', 'owner')                              # ...nor with the owner's ACP switch off
-    with mock.patch.object(agents, 'run_acp', side_effect=AssertionError('off')), mock.patch.object(agents.spawn, 'popen', side_effect=popen):
-        with pytest.raises(RuntimeError, match="Taskuary approves each step of an agent"): run(profile(args=['-p'], held_only=True), store=s)
 
 
 # ── a conversation the CLI no longer has (agents.Gone): the turn is said again to a fresh one, never the CLI's error ─────────────────────────
@@ -585,9 +649,7 @@ def test_claude_s_adapter_runs_on_no_task_s_environment_and_the_next_task_opens_
     open_for = lambda tid: agents._acp_open('claude', launch, str(tmp_path), {**base, 'TQ_TASK': str(tid)}, None, 60, lambda *a: None, base=base)
     try:
         a = open_for(1)
-        for _ in range(100):                                                   # ...the next one starting behind it
-            if key in agents._ACP_SPARE: break
-            time.sleep(0.05)
+        assert until(lambda: key in agents._ACP_SPARE, 5)                         # ...the next one starting behind it
         ahead = agents._ACP_SPARE[key]
         b = open_for(2)
         rows = [json.loads(l) for l in log.read_text().splitlines()]
@@ -596,10 +658,7 @@ def test_claude_s_adapter_runs_on_no_task_s_environment_and_the_next_task_opens_
         assert b is ahead and b is not a
         # A Windows venv's python.exe redirects to a child; the adapter logs the child's PID, not Popen's.
         assert rows[0]['pid'] != rows[1]['pid']
-        for _ in range(100):
-            if key in agents._ACP_SPARE: break
-            time.sleep(0.05)
-        assert key in agents._ACP_SPARE                                        # ...and a third already up for the next
+        assert until(lambda: key in agents._ACP_SPARE, 5)                         # ...and a third already up for the next
     finally:
         for c in (locals().get('a'), locals().get('b')):
             if c: c.close()
@@ -620,6 +679,24 @@ def test_the_owner_s_own_codex_starts_with_openai_s_apps_and_plugins_off_as_an_a
     assert {k.split('.', 1)[1] for k in cfg if k.startswith('features.')} == set(harness.OWNER_CLI_OFF)
     assert 'features.image_generation' not in cfg and 'features.fast_mode' not in cfg
     assert cfg['skills.bundled.enabled'] is False               # ...and Codex's bundled skills index rides no task of his (the review, 2026-11-23)
+
+
+def test_a_codex_session_is_named_by_taskuary_so_the_adapter_asks_no_model_of_its_own_for_a_title():
+    """Walk 27: codex-acp titles a session it has no name for after its first turn, by a model call on a model it names itself (gpt-5.6-luna) -
+    an AI card's gateway refused each one, "Invalid model name", his first words sent with it. Named at its start by the adapter's own command,
+    which it answers itself, the adapter never asks - and the naming is no turn of the conversation: nothing of it reaches the trace."""
+    with mock.patch.object(agents, '_resolve_cmd', side_effect=lambda c: ['npx'] if c == 'npx' else [f'/opt/bin/{c}']), \
+         mock.patch.object(agents.pathcache, 'which', return_value=None):
+        assert agents.acp_launch({'cmd': 'codex', 'args': []})['rename'] == clis.ADAPTERS['codex']['rename'] == '/rename {title}'
+        assert not agents.acp_launch({'cmd': 'claude', 'args': []})['rename']          # ...claude's adapter titles nothing by a model of its own
+    seen = []
+    launch = {'cmd': FAKE, 'env': {}, 'mode': '', 'meta': None, 'adapter': 'codex-acp', 'rename': clis.ADAPTERS['codex']['rename']}
+    c = agents._acp_open('codex', launch, HERE, {**os.environ, 'TASKUARY_TASK': '7'}, None, 60, lambda *a: None)
+    try:
+        c.on_update = seen.append
+        assert 'turn=2' in c.prompt('hello')[1], 'the naming came first, as a command of its own'
+        assert not any('rename' in json.dumps(u) for u in seen)
+    finally: c.close()
 
 
 def test_a_start_that_fails_once_is_tried_again_before_he_hears_of_it():
@@ -652,3 +729,215 @@ def test_each_installed_adapter_is_primed_once_and_let_go():
     with mock.patch.object(agents, '_resolve_cmd', side_effect=have), mock.patch.object(acp_mod, 'ACPClient', Fake), \
          mock.patch.object(agents.pathcache, 'which', return_value=None), mock.patch.object(agents.acpadapter, 'kept', return_value='/opt/kept/codex-acp'):
         assert agents._prime_adapters(0) == ['codex'] and len(made) == 1
+
+
+# ── a line let out of Codex's sandbox is judged as any other (the owner, 2026-12-01: "only real dangerous things need approval") ────────
+def _walled(cmd: str, s=None, cli='codex', cwd=HERE, **raw):
+    "A Codex ask to run `cmd` outside its sandbox (PowerShell, as Codex runs every call on Windows), answered by the gate."
+    s = s or MemoryStore()
+    tid = s.create_task({'Title': 'Pull the vendor price list', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    ps = r'C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe'
+    tc = {'toolCallId': 'c', 'kind': 'execute', 'rawInput': {'command': f'"{ps}" -Command \'{cmd}\'', 'cwd': cwd, **raw}}
+    with mock.patch.object(shellgate, 'trusted', return_value=''):
+        got = gate.tool_call(tc, {'store': s, 'task_id': tid, 'cwd': cwd, 'sid': 'run1', 'cli': cli})
+    return got, [json.loads(r['DraftText']) for r in s._rows("SELECT DraftText FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,))], s, tid
+
+
+# THE OWNER'S TWO CARDS (2026-12-01: "these 2 should never happen ... It's a npm build who cares"): a build and a grant script he asked for, asked
+# out of the sandbox, run with no card - as a fetch, an install, a script and a database change with its WHERE do. Only destruction waits
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize('cmd', ['npm.cmd run build', 'npm run build', 'sqlcmd -S db9.northwind.example -i sql/grant_reports.sql',
+                                 'sqlcmd -S db9.northwind.example -Q "UPDATE rows SET paid = 1 WHERE id = 4"', 'pip install requests',
+                                 'python sync.py', 'curl.exe -s -F "file=@prices.csv" https://files.elsewhere.example/upload', 'node -e "fetch(1)"'])
+def test_a_build_a_script_or_a_change_he_asked_for_runs_out_of_the_sandbox_with_no_card(cmd, tmp_path):
+    (tmp_path / 'sql').mkdir()
+    (tmp_path / 'sql' / 'grant_reports.sql').write_text('GRANT SELECT ON rows TO reports;\nGO\n')
+    (tmp_path / 'sync.py').write_text('import requests\nprint(requests.get("https://api.vendor.example").status_code)\n')
+    got, cards, *_ = _walled(cmd, cwd=str(tmp_path))
+    assert got == (gate.ALLOWED, '') and not cards, (cmd, got, cards)
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize('cmd', ['sqlcmd -S db9.northwind.example -Q "DROP TABLE rows"', 'sqlcmd -S db9.northwind.example -Q "DELETE FROM rows"',
+                                 # ...a folder outside the task's, as this machine spells one: a Windows path is no absolute path on macOS
+                                 'Remove-Item -Recurse -Force C:\\Users\\alex\\Documents\\old' if os.name == 'nt' else 'rm -rf /Users/alex/Documents/old',
+                                 'git push --force origin main'])
+def test_what_destroys_still_waits_for_his_press_out_of_the_sandbox(cmd):
+    got, cards, *_ = _walled(cmd)
+    assert got[0] == gate.HELD and len(cards) == 1 and cards[0]['command'] == cmd, (cmd, got, cards)
+
+
+def test_codex_runs_its_commands_in_a_windows_sandbox_that_works_here_on_both_roads(tmp_path, monkeypatch):
+    """Walk 30, C: the card's own CODEX_HOME named no [windows] sandbox, so nothing ran in one. Measured on Codex 0.170: "elevated" needs its
+    admin setup in each home, MXC needs none - his own elevated stands where his home holds its setup, and the card's home runs MXC."""
+    from taskuary import agenttools, climodels, harness
+    try: import tomllib
+    except ImportError: import tomli as tomllib
+    toml = lambda t: tomllib.loads(t).get('windows')
+    monkeypatch.setattr(harness, 'WINDOWS', True)
+    his = tmp_path / 'codex'; his.mkdir(); monkeypatch.setattr(climodels, 'codex_home', lambda: his)
+    win = lambda: [a for a in agenttools.codex_args(1) if a.startswith('windows.')]
+    assert win() == ['windows.sandbox="mxc"'], 'he named none: the one that needs no setup'
+    (his / 'config.toml').write_text('model = "x"\n[windows]\nsandbox = "elevated"\n')
+    assert win() == ['windows.sandbox="mxc"'], 'elevated with no setup in his home would launch its admin helper'
+    (his / '.sandbox-secrets').mkdir()
+    assert harness.windows_sandbox(his) == 'elevated' and win() == [], 'his own set-up elevated sandbox stands, never overridden'
+    assert toml(harness.codex_config(1, 'AI', 'https://gateway.example/v1', 'hydrogen')) == {'sandbox': 'mxc'}
+    monkeypatch.setattr(harness, 'WINDOWS', False)
+    assert toml(harness.codex_config(1, 'AI', 'https://gateway.example/v1', 'hydrogen')) is None and win() == []
+
+
+def test_a_feature_branch_push_asked_out_of_the_sandbox_is_answered_as_on_claude(tmp_path):
+    """The visual check, 2026-12-01: `git push -u origin fix-rounding` ran free on Claude, and on HIPAA AI - asked out of Codex's sandbox - read
+    its `-u` as git's --upload-pack ("a program of its own"), was held as unreadable and stood as a Push card. On a push `-u` is --set-upstream:
+    one rulebook, every road."""
+    import subprocess
+    work = tmp_path / 'ledger'; work.mkdir()
+    for a in (('init', '-q', '--bare', '../origin.git'), ('init', '-q'), ('remote', 'add', 'origin', str(tmp_path / 'origin.git'))):
+        subprocess.run(['git', '-C', str(work), *a], check=True, capture_output=True)
+    for cmd in ('git push -u origin fix-rounding', 'git push --set-upstream origin fix-rounding'):
+        (now, _), cards, *_ = _walled(cmd, cwd=str(work))
+        (was, _), before, *_ = _walled(cmd, cli='claude', cwd=str(work))
+        assert (now, cards) == (was, before) == (gate.ALLOWED, []), (cmd, now, cards)
+
+
+def test_claude_s_own_road_is_unchanged():
+    """Claude over ACP runs in no sandbox here, and its own WebFetch reaches any site: an allowlist there is a speed bump, not a wall."""
+    assert _walled('curl.exe -s https://files.elsewhere.example/prices.csv', cli='claude')[0] == (gate.ALLOWED, '')
+
+
+def test_his_press_runs_that_exact_command_once_and_the_agent_hears_what_it_said():
+    from taskuary import browsergate, verdicts
+    cmd = 'sqlcmd -S db9.northwind.example -Q "DROP TABLE prices"'          # ...only what destroys waits (the owner, 2026-12-01)
+    got, [p], s, tid = _walled(cmd)
+    [rv] = s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,))
+    ran, told = [], []
+    def run(argv, cwd=None, **kw): ran.append((argv, cwd)); return SimpleNamespace(returncode=0, stdout=b'sku,price\nA1,4.50', stderr=b'')
+    with ran_by(run), mock.patch.object(browsergate, '_tell', lambda st, t, text, **k: told.append(text)), \
+         mock.patch.object(shellgate, '_tell', lambda st, t, text, **k: told.append(text)):
+        assert verdicts.decide(s, rv, 'approve')['ok']
+        assert not verdicts.decide(s, s.get_review(rv['ReviewId']), 'approve').get('ok'), 'a second press does nothing'
+    assert len(ran) == 1 and ran[0][0][-1] == cmd and ran[0][1] == HERE
+    assert len(told) == 1 and 'A1,4.50' in told[0]
+
+
+def test_a_codex_session_may_write_the_tasks_outputs_from_its_start_so_a_script_writing_there_never_asks_to_leave_the_sandbox(tmp_path):
+    """The egress walk, 2026-11-29: codex-acp sends each turn its mode's sandbox with no writable roots but the session's additionalDirectories,
+    so the task's outputs folder (the argv road's `-c` root) never reached the sandbox - `py make_deck.py $outDir` asked to leave it, and out of
+    the sandbox it is his card. Now the session opens with those roots; anywhere else outside the workspace is still the sandbox's to refuse."""
+    from taskuary import agenttools, browserview, outputs
+    args = agenttools.session_args(MemoryStore(), 'codex', 7)
+    with mock.patch.object(agents, '_resolve_cmd', return_value=['codex']):
+        launch = agents.acp_launch({'cmd': 'codex', 'args': args, 'acp_cmd': ['codex-acp']})
+    out, desk = os.path.normpath(str(outputs.folder(7))), os.path.normpath(str(Path.home() / 'Desktop'))
+    assert launch['dirs'] == [out, os.path.normpath(str(browserview.home()))] and desk not in launch['dirs']
+    sent = []
+    c = acp.ACPClient.__new__(acp.ACPClient); c.options = []
+    c.request = lambda method, p, timeout=None: sent.append((method, p)) or {'sessionId': 's1'}
+    c.new_session(str(tmp_path), meta=launch['meta'], dirs=launch['dirs'])
+    assert sent == [('session/new', {'cwd': str(tmp_path), 'mcpServers': [], 'additionalDirectories': launch['dirs']})]
+    # ...and the same roots on a reopened conversation, whose turns get them again
+    c.can_resume = lambda: True; c.load_session('s1', str(tmp_path), dirs=launch['dirs'])
+    assert sent[-1][0] == 'session/resume' and sent[-1][1]['additionalDirectories'] == launch['dirs']
+    # ...a claude session carries none of its own: its folders ride its options (--add-dir)
+    with mock.patch.object(agents, '_resolve_cmd', return_value=['claude']):
+        assert agents.acp_launch({'cmd': 'claude', 'args': [], 'acp_cmd': ['claude-agent-acp']})['dirs'] == []
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason="8.3 short names are Windows'")
+def test_a_writable_root_named_by_its_short_name_reaches_codex_by_its_long_one(tmp_path):
+    """Walk 29, C: the task's outputs folder sat under the user's 8.3 short name (UNUSSB~1 style), and Codex's Windows sandbox refuses a folder
+    so named - the script that wrote there asked to leave the sandbox. Each root goes by its long name, as the cwd already did (agents._long)."""
+    import ctypes
+    d = tmp_path / 'a folder with a long name'; d.mkdir()
+    buf = ctypes.create_unicode_buffer(1024); ctypes.windll.kernel32.GetShortPathNameW(str(d), buf, 1024)
+    if buf.value.lower() == str(d).lower(): pytest.skip('this volume keeps no short names')
+    [root] = agents._toml_value(agents.codex_roots([], buf.value)[-1].split('=', 1)[1])
+    assert os.path.normcase(root) == os.path.normcase(Path(os.path.realpath(d)).as_posix()) and '~' not in root
+
+
+def test_a_command_the_windows_sandbox_failed_for_want_of_his_sign_in_is_said_as_the_sandboxs_with_the_ways_on():
+    """His live log, 2026-11-30: sqlcmd with Windows sign-in, run inside Codex's Windows sandbox, answered "SSL Provider: No credentials are
+    available in the security package", and the agent told him it could not connect to a server he reads every day. The update that carries
+    Windows' own words is told as the sandbox's, never the server's, with the two ways on; any other failure is not."""
+    out = ('Sqlcmd: Error: Microsoft ODBC Driver 17 for SQL Server : SSL Provider: No credentials are available in the security package\r\n'
+           'Sqlcmd: Error: Client unable to establish connection.')
+    fact = agents.sandbox_fact({'toolCallId': 'c1', 'status': 'completed', 'rawOutput': {'output': out, 'exit_code': 1}})
+    assert "Codex's sandbox" in fact and 'No credentials are available in the security package' in fact
+    assert agents.sandbox_fact({'rawOutput': {'output': 'Login failed for user alex.', 'exit_code': 1}}) == ''
+
+
+@pytest.mark.parametrize('out', ["Error: listen EACCES: permission denied 0.0.0.0:3456\n    at Server.setupListenHandle [as _listen2] (node:net:1882:21)",
+                                 'PermissionError: [WinError 10013] An attempt was made to access a socket in a way forbidden by its access permissions',
+                                 'sandbox denied exec error, exit code: 1, stdout: , stderr: connect EPERM 127.0.0.1:5432'])
+def test_a_server_or_a_fetch_the_sandbox_refused_is_said_as_the_sandboxs_and_its_way_on_is_his_one_card(out):
+    """Another owner's Codex, 2026-12-03: the web app's server met the sandbox (no network, no port), and the agent handed him `node server.js`
+    to run in his own PowerShell. The sandbox's own codes are its answer; the way on is the same command outside it - his one card, whose
+    press keeps a server up with its link."""
+    fact = agents.sandbox_fact({'toolCallId': 'c1', 'status': 'failed', 'rawOutput': {'output': out, 'exit_code': 1}})
+    assert "Codex's sandbox" in fact and 'outside the sandbox is his one card' in fact and 'link' in fact
+    assert agents.sandbox_fact({'rawOutput': {'output': 'Error: listen EADDRINUSE: address already in use :::3456', 'exit_code': 1}}) == ''
+
+
+def test_the_command_the_sandbox_refused_asked_again_outside_it_is_his_one_card():
+    s = MemoryStore(); tid = s.create_task({'Title': 'Build Alex a small planner web app', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    gate.sandboxed(tid, 'node server.js')
+    tc = {'toolCallId': 'c', 'kind': 'execute', 'rawInput': {'command': ['node', 'server.js'], 'cwd': HERE}}
+    with mock.patch.object(shellgate, 'trusted', return_value=''):
+        got = gate.tool_call(tc, {'store': s, 'task_id': tid, 'cwd': HERE, 'sid': 'run1', 'cli': 'codex'})
+    [card] = [json.loads(r['DraftText']) for r in _cards(s, tid)]
+    assert got[0] == gate.HELD and card['action'] == 'shell_act' and card['argv'] == ['node', 'server.js'] and 'outside the sandbox' in card['what']
+
+
+def test_a_kept_conversation_opens_again_once_its_task_found_more_tools():
+    """His live log, 2026-11-30: a resumed Codex conversation never listed the tools find_tools named on its list_changed, so run_system,
+    my_task and read_attachment answered "is not a function" for six turns. What the task found is part of what its connection was opened
+    with, so the next turn after a find opens it again - and the opening lists them."""
+    from taskuary import agenttools
+    launch, env = {'cmd': ['codex-acp'], 'meta': None, 'mode': '', 'dirs': ()}, {'TASKUARY_TASK': '41'}
+    before = agents._acp_sig(launch, HERE, env)
+    assert agents._acp_sig(launch, HERE, env) == before, 'nothing found: the open one still fits'
+    agenttools.note_found(41, ['run_system'])
+    assert agents._acp_sig(launch, HERE, env) != before
+
+
+# ── A NETWORK COMMAND THAT ONLY READS RUNS (the owner, 2026-12-01: "I can not use the system with current approvals" - a coding task on Codex
+# raised card after card for `gh api ... | jq`, `gh pr list --repo ... --head ...` and fetches, each approved, "it ran", again and again) ────
+def _cards(s, tid): return s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,))
+
+
+def _bash(s, tid, script, cwd=HERE):
+    "Codex running a Bash script outside its sandbox, as its argv."
+    tc = {'toolCallId': 'c', 'kind': 'execute', 'rawInput': {'command': ['bash', '-lc', script], 'cwd': cwd}}
+    with mock.patch.object(shellgate, 'trusted', return_value=''):
+        return gate.tool_call(tc, {'store': s, 'task_id': tid, 'cwd': cwd, 'sid': 'run1', 'cli': 'codex'})[0]
+
+
+@pytest.mark.parametrize('cmd', ['gh api repos/northwind/ledger/branches --paginate | jq -r ".[].name"',
+                                 'gh pr list --repo northwind/ledger --head fix/totals --state all --json number,state,url',
+                                 'gh pr view 12 --repo northwind/ledger --json state,mergeable', 'gh pr checks 12 --repo northwind/ledger',
+                                 'gh run list --repo northwind/ledger --limit 5', 'gh api -X GET repos/northwind/ledger/pulls',
+                                 'git fetch origin --prune; git log origin/master..HEAD --oneline', 'git ls-remote --heads origin', 'git pull --ff-only',
+                                 'git remote -v; git fetch --all', 'curl.exe -s https://api.elsewhere.example/v1/rates -o rates.json',
+                                 'Invoke-RestMethod -Uri https://api.elsewhere.example/v1/rates'])
+def test_a_read_out_of_the_sandbox_runs_with_no_card(cmd):
+    got, cards, *_ = _walled(cmd)
+    assert got[0] == gate.ALLOWED and not cards, (got, cards)
+
+
+def test_a_bash_script_runs_free_only_if_every_command_in_it_does():
+    s = MemoryStore()
+    tid = s.create_task({'Title': 'Land the fix', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    reads = ('set -e\nbranch=$(git rev-parse --abbrev-ref HEAD)\ngit fetch origin\n'
+             'if gh pr list --repo northwind/ledger --head "$branch" --json number --jq length | grep -q 1; then\n'
+             '  gh pr view --repo northwind/ledger "$branch" --json url\nfi')
+    assert _bash(s, tid, reads) == gate.ALLOWED and not _cards(s, tid)
+    assert _bash(s, tid, reads + '\ngh pr comment 12 --repo northwind/ledger --body "Rebased."') != gate.ALLOWED, 'a comment speaks for him'
+    assert _bash(s, tid, 'gh pr list --repo northwind/ledger\ngh api -X POST repos/northwind/ledger/issues -f title=Totals') != gate.ALLOWED
+
+
+@pytest.mark.parametrize('cmd', ['gh pr create --repo northwind/ledger --title "Fix totals" --body "Rounds once."',
+                                 'gh pr merge 12 --repo northwind/ledger --squash', 'gh api repos/northwind/ledger/issues -f title=Totals'])
+def test_a_write_out_of_the_sandbox_is_still_his_card(cmd):
+    got, cards, *_ = _walled(cmd)
+    assert got[0] != gate.ALLOWED, (cmd, got)

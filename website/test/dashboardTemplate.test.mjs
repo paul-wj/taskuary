@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { aggregate, componentRows, daysAgo, groupBy, snapshotOf, spanOf } from "../src/dashboard/slice.js";
 const NOW = new Date("2026-10-23T10:00:00");
 
-
 test("a funnel keeps its stages in order, a missing stage at zero; without an order the bars still rank", () => {
   const rows = [{ s: "Came in" }, { s: "Came in" }, { s: "Came in" }, { s: "On a task" }, { s: "Triaged" }, { s: "Triaged" }];
   const order = ["Came in", "Triaged", "On a task", "Task closed"];

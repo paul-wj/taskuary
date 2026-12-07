@@ -9,7 +9,9 @@ from loguru import logger
 from taskuary import server, signin, totp, vault
 from taskuary.store import MemoryStore
 from taskuary.testing import Factory
+from tests.waiting import until
 from tests.test_signin import AGENT, FakeKeyring, FakePage, PW, USER, on_page
+from tests.waiting import until
 
 c = TestClient(server.app)
 # a key as a site prints it: base32, in groups. Invented - no account anywhere holds it
@@ -116,9 +118,7 @@ class Vaulted(unittest.TestCase):
         return json.dumps(rows, default=str) + '\n'.join(self.logs)
 
     def wait_for(self, pred, secs=5):
-        end = time.time() + secs
-        while time.time() < end and not pred(): time.sleep(.02)
-        self.assertTrue(pred())
+        self.assertTrue(until(pred, secs))
 
     def test_a_key_is_kept_sealed_only_with_a_saved_sign_in(self):
         self.assertFalse(signin.set_key(self.s, 'bank.example', KEY))                    # nothing saved: a key alone is kept for nothing
@@ -136,9 +136,9 @@ class Vaulted(unittest.TestCase):
         self.assertNotIn('JBSWY3DP', self.written())
 
     def test_the_server_types_the_code_and_says_so_without_it(self):
-        signin.save(self.s, 'bank.example', USER, PW, key=KEY)
+        signin.save(self.s, 'https://login.bank.example', USER, PW, key=KEY)
         typed = []
-        def fill(sid, site, user, pw, code=None):
+        def fill(sid, site, user, pw, code=None, **k):
             typed.append((sid, site, user, pw, code())); return {'code': True}
         with on_page('https://login.bank.example/'): self.assertTrue(signin.needs(self.s, self.tid, 'sess1', fill=fill)['auto'])
         self.wait_for(lambda: any('authenticator code' in (r.get('Body') or r.get('Text') or '') for r in self.s._rows('SELECT * FROM comment')))
@@ -156,7 +156,7 @@ class Vaulted(unittest.TestCase):
         with self.assertRaises(totp.BadKey): signin.by_owner(self.s, tok, USER, PW, True, fill=lambda *a, **k: None, key='nope')
         self.assertIsNotNone(signin.peek(self.s, tok))                                    # a mistyped key did not spend the link
         got = []
-        out = signin.by_owner(self.s, tok, USER, PW, True, fill=lambda *a, code=None: got.append(code()) or {'code': True}, key=KEY)
+        out = signin.by_owner(self.s, tok, USER, PW, True, fill=lambda *a, code=None, **k: got.append(code()) or {'code': True}, key=KEY)
         self.assertTrue(out['saved'])
         self.assertEqual(got, [totp.code(totp.parse(KEY))])
         self.assertTrue(signin.listing(self.s)[0]['code'])

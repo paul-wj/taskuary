@@ -66,7 +66,6 @@ const Slot = ({ slot, brains, agents, judgeOptions, onSave, onGo }) => {
         </Box>
         {/* four yes/nos do not get better on a bigger model, and this slot owns no model setting to write one to */}
         {!isJudge && model("model", "model", slot.default_hint || "its own default")}
-        {!isJudge && slot.strong_model !== undefined && model("strong_model", "strong model, for hard work", "none - hard work stays on the model")}
         {/* effort only where the AI can actually be told one - an empty list is an AI that takes none */}
         {!isJudge && !!(slot.efforts || []).length && (
           <Box>
@@ -87,8 +86,8 @@ const Slot = ({ slot, brains, agents, judgeOptions, onSave, onGo }) => {
       </Box>
 
       <Box sx={{ mt: 1.5, pt: 1.25, borderTop: `1px solid ${BORDER}`, display: "flex", gap: 1, alignItems: "baseline", flexWrap: "wrap" }}>
-        <Typography variant="caption" sx={{ color: FAINT, fontWeight: 600 }}>RUNS</Typography>
-        <Typography sx={{ ...mono, fontSize: 12.5, color: INK, fontWeight: 600 }} data-tq-slot-runs="">
+        <Typography variant="caption" sx={{ color: FAINT, fontWeight: 600 }}>Runs</Typography>
+        <Typography sx={{ fontSize: 12.5, color: INK, fontWeight: 600 }} data-tq-slot-runs="">
           {slot.runs ? runsLine(slot) : [picked?.label || "—", isJudge ? "" : slot.ready && (slot.model || slot.default_hint)].filter(Boolean).join(" · ")}
         </Typography>
         {/* whose choice it was (the owner, 2026-11-11: "never change from what's in settings") - said only where it was not theirs */}

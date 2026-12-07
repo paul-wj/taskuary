@@ -11,11 +11,8 @@ import { VERBS, choice, hint as btnHint, label as btn, liveVerb } from "./button
 import { getLocale, t, translateDescriptor } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
 import { JiraDetail } from "./JiraDetail.jsx";
-import { jiraStatusText, jiraStatusTip, jiraStatusTone, jiraStatusSub } from "./jiraStatus.js";
+import { jiraStatusSub, jiraStatusText, jiraStatusTip, jiraStatusTone } from "./jiraStatus.js";
 import { Box, Button, TextField } from "@mui/material";
-import SendRoundedIcon from "@mui/icons-material/SendRounded";
-import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
-import DoneRoundedIcon from "@mui/icons-material/DoneRounded";
 import EventIcon from "@mui/icons-material/Event";
 import TerminalIcon from "@mui/icons-material/Terminal";
 import OutlinedFlagIcon from "@mui/icons-material/OutlinedFlag";
@@ -24,11 +21,9 @@ import api from "./api.js";
 import { gistFor, sortedSays } from "./fyiRow.js";
 import { dangerLine } from "./strangerLine.js";
 import { runOperation } from "./taskOps.js";
-import { ChannelIcon, DraftField, LinkedText, TaskuaryMark, channelColor, cleanText, fmtDateTime, fmtTime12 } from "./ui.jsx";
+import { ChannelIcon, LinkedText, TaskuaryMark, channelColor, cleanText, fmtDateTime, fmtTime12 } from "./ui.jsx";
 import { openAppLink } from "./appLinks.js";
 import { CardErr, failOf } from "./failure.jsx";
-import { press, sure } from "./press.js";
-import { hisText } from "./heldEdits.js";
 import { DASH, place } from "./words.js";
 import Dashboard from "./dashboard/Dashboard.jsx";
 import { snapshotOf } from "./dashboard/slice.js";
@@ -39,25 +34,23 @@ import ViewSpec from "./ViewSpec.jsx";
 import { citeHref, ideaSource, ideaView, madeTask, reportView, routineSource } from "./madeTask.js";
 import TodayMeetingsStrip from "./TodayMeetingsStrip.jsx";
 import { useCalendarToday } from "./calendarToday.js";
-import { ROLES, ASSISTANT, ALERT, ALERT_INK } from "./theme.jsx";
+import { ROLES, ASSISTANT } from "./theme.jsx";
 import { laneMeta } from "./funnelPile.js";
 import { age, ago, plural } from "./timeWords.js";
 import { SECTION, WORD, ideaWord } from "./lanes.js";
 import { kindLabel, AGENT_SHOWN } from "./kinds.js";
-import { sendBlockLine, draftState, failureHead, failureWhy, savedSendFailure } from "./sendState.js";
-import { blankAsk, blankSpans } from "./blanks.js";
-import { BlankAsk } from "./ReviewDecision.jsx";
-import { openReply, useDraftJob } from "./replyDraft.js";
+import { askReply, OWN_REPLY, openOwnReply, ownReply } from "./replyDraft.js";
 import { agentRuns } from "./taskFilter.js";
 import { progressLine } from "./checklist.js";
 import { RepoPicker } from "./RepoPicker.jsx";
 import { AgentAsk } from "./RunForm.jsx";
 import { Attachments, mentionsPicture } from "./Attachments.jsx";
 import { remotePicture } from "./mailLinks.js";
+import { WholeMail, wholeOf } from "./MailText.jsx";
 import { useCliSetup, SetupButton, CliPane, canSetup } from "./cliSetup.jsx";
 import OwnerForm from "./OwnerForm.jsx";
 import { FirstSync } from "./SetupWizard.jsx";
-import { gistOf, refOf, summarize, stateOf, whoLabel } from "./walkSummary.js";
+import { gistOf, refOf, summarize, stateOf, whoLabel, whoOf } from "./walkSummary.js";
 import { closeoutOf, reviewText } from "./reviewProposal.js";
 import { OFFER_HINT, OFFER_LABEL, useCloseoutState } from "./closeoutState.js";
 import { READY } from "./taskLifecycle.js";
@@ -65,7 +58,7 @@ import { connError, openBugReport } from "./bugReportOpen.js";
 import { dayLabel, fmtTime } from "./dates.js";
 import { useShare } from "./Share.jsx";
 import ItemSections, { ItemLay, ItemPart, startItem } from "./ItemSections.jsx";
-import { arrivalHand, arrivalMoves, handToItem, whoName } from "./itemHand.js";
+import { arrivalHand, arrivalMoves, cardCovers, handToItem, ownReplies, sendToAgent, whoName } from "./itemHand.js";
 import TaskPage from "./TaskPage.jsx";   // what Taskuary made is drawn by the one task page (useMade)
 import { TYPE_LABELS } from "./reportWords.js";
 import { SECTIONS as STEPS } from "./taskLayout.js";   // a task's sections, by name (ItemSections)
@@ -73,7 +66,7 @@ import { WorkstreamLabel } from "./Workstream.jsx";   // the idea's workstream, 
 import { channelName } from "./taskSources.js";
 import { personName } from "./personName.js";
 import { repliesOf } from "./connectorCatalog.js";
-import Artifact from "./Artifact.jsx";
+import Artifact, { ReviewCard } from "./Artifact.jsx";
 
 const errText = (e) => e?.response?.data?.detail || e?.message || { source: "That did not work" };
 const shownErr = (err) => err?.source ? translateDescriptor(err) : err;
@@ -136,6 +129,8 @@ const Where = ({ card, onOpenTask, label }) => {
 // below the card - the conversation's own verbs - rides INTO the card through CardNav: Next beside
 // the verb, every other word on one quiet "Also" line, so a card is never two rows of buttons.
 export const CardNav = React.createContext({ onNext: null, also: [], items: null, surface: null });
+// ...and its Next in the word the item's own chip carries (`next`): an FYI's is "All read, next", one FYI or a handful (concierge.chips_for)
+export const nextWord = (nav) => ({ label: nav?.next?.label || btn("next"), title: nav?.next?.title || btnHint("next") });
 
 // the first sentence of triage's summary - it now answers "who wants what" (triage.TASK_FIELDS)
 export const firstSentence = (s) => String(s || "").trim().split(/(?<=[.!?])\s+/)[0] || "";
@@ -207,7 +202,7 @@ export function agentLabel(card, name) {
   const chat = ["chat", "assistant"].includes(String(card?.mode || "")) || ["assistant", AGENT_SHOWN.toLowerCase()].includes(p);
   return chat ? AGENT_SHOWN : t("Coding agent");
 }
-// the report an agent files (wrapup.py: AGENT REPORT, CODER REPORT on older rows): Summary is what it found, Actions what it did, Determination its verdict -
+// the report an agent files (wrapup.py: AGENT REPORT): Summary is what it found, Actions what it did, Determination its verdict -
 // the evidence the move is decided on, where one sentence ("PR #81 was reviewed and approved") is not enough
 export function readReport(body) {
   const text = String(body || "").replace(/^((?:AGENT|CODER) REPORT|HANDOVER NOTE)\s*/, "").split(/\n\s*LAST MESSAGE\s*\n/)[0];
@@ -322,7 +317,6 @@ export function YourMove({ title, tone, go, then, children }) {
 }
 // the move's own button: the card's main verb, larger, in the move's ink
 const moveSx = { ...primary, fontWeight: 600, fontSize: 12.5, px: 1.5, py: 0.55, "&.Mui-disabled": { color: "#fff", background: "var(--tq-inset, #b9c2bd)" } };
-const alertSx = { ...moveSx, background: ALERT, "&:hover": { background: ALERT_INK } };
 
 // MORE ONLY WHEN THERE IS MORE (the owner, 2026-09-23: "the less button when there is only one line
 // don't show"). The box shows the opening; the toggle appears only if the text is actually cut off -
@@ -407,7 +401,7 @@ export function Foot({ verb, then, where, covers = [], close, onDone, more, prom
   useVerbs("foot", rowed ? [
     // a move that IS the way on - a batch's "All read, next" (`moves`) - is the row's Next itself (the design, phase A: the batch verb in
     // the Next group), so the batch shows one way on, and the Advisor's lit Next is it
-    ...(nav.onNext && !moves ? [{ id: "next", group: "next", label: btn("next"), disabled: nav.busy, run: () => nav.onNext(), title: btnHint("next"), ...(laid ? { laid } : {}) }] : []),
+    ...(nav.onNext && !moves ? [{ id: "next", group: "next", label: nextWord(nav).label, disabled: nav.busy, run: () => nav.onNext(), title: nextWord(nav).title, ...(laid ? { laid } : {}) }] : []),
     // a Foot's move acts on the WHOLE item on the table - a batch's "All read, next", a report's, a message's - so it rides the row with
     // the task's verbs (the owner, 2026-10-06: "all read next should be on bottom no as it relates to the whole lot?"); what acts on a
     // PIECE of it (a draft under a task, YourMove's send) stays on the piece. Mark done is never behind More.
@@ -421,8 +415,8 @@ export function Foot({ verb, then, where, covers = [], close, onDone, more, prom
     <>
       {then && <div className="tq-card-then">{then}</div>}
       <div className="tq-card-actions">
-        {!rowed && (verb || (lifted && <Button size="small" variant="contained" disableElevation disabled={lifted.disabled} onClick={lifted.onClick} title={lifted.title} data-tq-view-btn={lifted.verb || undefined} data-tq-send={lifted.send ? "" : undefined} sx={primary}>{lifted.label}</Button>))}
-        {nav.onNext && !rowed && <Button size="small" variant="outlined" disabled={nav.busy} onClick={nav.onNext} sx={quiet}>{btn("next")}</Button>}
+          {!rowed && (verb || (lifted && <Button size="small" variant="contained" disableElevation disabled={lifted.disabled} onClick={lifted.onClick} title={lifted.title}
+            data-tq-view-btn={lifted.verb || undefined} data-tq-send={lifted.send ? "" : undefined} sx={primary}>{lifted.label}</Button>))}
         {more}
         {!inline && !rowed && !!words.length && (
           <Button size="small" onClick={() => setOpen((o) => !o)} sx={faint} aria-expanded={open}>
@@ -494,7 +488,9 @@ export function FullText({ mid, revision }) {
   // what they WROTE (ReadText: no chain, signature, legal footer or banner); the whole email on request
   const raw = cleanText(doc.BodyText || "");
   const read = doc.ReadText != null ? cleanText(doc.ReadText) : raw;
-  const body = whole ? raw : read;
+  // ...the whole email is the note over its earlier mails, each its own (MailText.WholeMail) - never the chain as one plain text
+  const chained = whole && !!wholeOf(doc);
+  const body = whole && !chained ? raw : read;
   const cut = body.indexOf("\n--- raw data ---");
   const text = noImages(cut >= 0 ? body.slice(0, cut) : body);
   const morning = isMorning(doc);
@@ -505,7 +501,7 @@ export function FullText({ mid, revision }) {
   return (
     <div className={rows ? "tq-card-full fit" : "tq-card-full"}>
       <JiraDetail message={doc}>
-      {morning ? <DigestText text={text} sourceId={digestOf(doc)} /> : rows ? <RowsTable rows={rows} /> : looksMd(text) ? <Md text={text} /> : text.trim() ? <LinkedText text={text} links={doc.Links} /> : bare ? null : "(empty)"}
+      {chained ? <WholeMail doc={doc} note={text} /> : morning ? <DigestText text={text} sourceId={digestOf(doc)} /> : rows ? <RowsTable rows={rows} /> : looksMd(text) ? <Md text={text} /> : text.trim() ? <LinkedText text={text} links={doc.Links} /> : bare ? null : "(empty)"}
       {/* ...and the pictures pasted into it, drawn - the screenshot is often the whole ask */}
       {!none && !morning && <Attachments messageId={mid} canFetch={String(doc.Channel || "") === "email" && mentionsPicture(doc.BodyText)} dense bare={bare} />}
       {read !== raw && <button type="button" className="tq-card-more" onClick={() => setWhole((v) => !v)}>{whole ? t("Just what they wrote") : t("Show the whole email")}</button>}
@@ -655,213 +651,17 @@ export const sendsBy = (channel, who) => {
   return on ? t("answers {who} {channel}", { who, channel: t(on) }) : t("emails {who}", { who });
 };
 
-// a reply drafted, or an action proposed - the owner's yes is the only thing that moves it
-export function ReplyCard({ card, onDone, onSent, onOpenTask, onTimeline }) {
-  useLocale();
-  const caps = useCapabilities();                     // can a draft leave: its channel asked here, and its row (draftCanSend)
-  const [rv, setRv] = useState(null);
-  const [text, setText] = useState(null);
-  const [busy, setBusy] = useState("");
-  const [err, setErr] = useState("");
-  // A draft on a grouped task must open with the whole grouped ask visible. Otherwise the owner is
-  // asked to approve an answer against only the latest of seven messages.
-  // ...and now it is: the lead says who wants what in triage's words, so what they wrote folds
-  // behind More and the draft is the thing in the open (2026-09-23)
-  const [full, setFull] = useState(false);
-  const nav = React.useContext(CardNav);
-  // the reply waiting beside a close-out: the two are ONE decision here, as on the task page - the merge first,
-  // then this reply goes out (the owner, 2026-09-27)
-  const [mate, setMate] = useState(null);
-  const [coRv, setCoRv] = useState(null);
-  useEffect(() => {
-    let live = true;
-    api.get("/api/reviews", { params: { status: "pending" } }).then(({ data }) => {
-      if (!live) return;
-      setRv((data.data || []).find((x) => x.ReviewId === card.rid) || { gone: true });
-      const found = (data.data || []).find((x) => x.ReviewId === card.rid);
-      setMate(found && closeoutOf(found) ? (data.data || []).find((x) => x.TaskId === found.TaskId && x.Kind !== "action"
-        && (draftCanSend(caps, x) || String(x.Channel || "").toLowerCase() === "github")) || null : null);   // the close-out carries a GitHub comment
-      // the task's close-out, whichever card is on the table - the reply's card reads GitHub's state through it too
-      setCoRv(found && closeoutOf(found) ? found : found ? (data.data || []).find((x) => x.TaskId === found.TaskId && closeoutOf(x)) || null : null);
-    }).catch((e) => live && setErr(failOf(e)));
-    return () => { live = false; };
-  }, [card.rid, card.mid, card.presentation_revision]);
-  // A REPLY OPENED AT ONCE is drawn before its draft exists (replyDraft.js): "Drafting…" until it lands, then it fills the box;
-  // a draft that could not be written says why here
-  const job = useDraftJob(card.rid);
-  const drafting = job?.state === "drafting";
-  useEffect(() => {
-    if (job?.state === "done") setRv((r) => (r && !r.gone ? { ...r, DraftText: job.draft, HasDraft: job.draft ? 1 : 0, DraftError: null, DraftNeeds: job.needs || null } : r));
-    if (job?.state === "failed") setErr({ source: "The draft could not be written - {error}. Write it here, or Draft with AI again.", values: { error: job.error_i18n || job.error } });
-  }, [job]);
-  const action = rv?.Kind === "action";
-  const co = closeoutOf(rv);
-  // THE CARD READS GITHUB FIRST (closeoutState.js): Close out is live only when this repo's rules let it merge now
-  const { gh, reload: reloadGh, act } = useCloseoutState(coRv?.ReviewId);
-  const blocked = !!gh && !gh.ok;
-  const cop = co || closeoutOf(coRv);
-  const draft = () => {
-    if (mate) return mate.DraftText || "";
-    if (!action) return rv?.DraftText || "";
-    if (co) return reviewText(rv);
-    try { const p = JSON.parse(rv.DraftText || ""); return p.text || `${p.action}${p.why ? ` — ${p.why}` : ""}`; } catch { return rv?.DraftText || ""; }
-  };
-  // ...his own words where he typed any on this card elsewhere (heldEdits.js): never the draft under them
-  const value = text ?? (mate ? null : hisText(rv)) ?? draft();
-  const stale = !!(rv?.Stale ?? card.stale);          // a raw review row's Stale is 0, which React would draw
-  // a GitHub author is their login - their "address" is GitHub's own noreply mailbox, which nobody reads
-  const onGithub = String(rv?.Channel || "").toLowerCase() === "github";
-  const who = rv ? (rv.FromName && rv.FromEmail && !onGithub ? `${rv.FromName} <${rv.FromEmail}>` : rv.FromName || rv.FromEmail || t("them")) : "";
-  // a reply still holding a blank asks once before it goes (ReviewDecision's BlankAsk, the owner 2026-11-08)
-  const [asked, setAsked] = useState(null);
-  useEffect(() => { setAsked(null); }, [value]);
-  const decide = async (verb, blanksOk = false) => {
-    const ask = verb !== "reject" && (!action || mate) && !blanksOk ? blankAsk(value) : "";
-    if (ask) { setAsked({ verb, line: ask }); return; }
-    setAsked(null); setBusy(verb); setErr("");
-    try {
-      // Decline and Finish anyway belong to the GitHub finish, whichever card is showing; the reply rides with them
-      const onCo = ["close_pr", "merge_anyway"].includes(verb) && coRv ? coRv.ReviewId : card.rid;
-      const withReply = mate || (onCo !== card.rid && !action);
-      const o = await press(api, onCo, withReply
-        ? { verb, reply_text: verb !== "reject" ? value : null, blanks_ok: blanksOk }
-        : { verb, final_text: verb === "approve" ? value : null, blanks_ok: blanksOk }, action || coRv ? 2 : 1);     // an act or a finish on GitHub runs something
-      if (o.kind === "refused") reloadGh();
-      sure(o, "sent");                 // the one press (press.js): its line is thrown to this card's own reader
-      const ran = ["approve", "merge_anyway"].includes(verb) || verb === co?.alt?.verb;
-      // the button's own label is all that is said of it - its badge on the card it folds to, never a line (the owner, 2026-10-22)
-      const pressed = verb === co?.alt?.verb ? "Decline" : verb === "merge_anyway" ? `${btnSource("approve", "action")} anyway` : btnSource("approve", action ? "action" : undefined);
-      // SENDING AND CLOSING ARE TWO STEPS (the owner, 2026-10-18): a send, or an Approve that ran, leaves the item on the table -
-      // Mark done and Next on the row by the prompt - where it used to settle the item and walk on as if the task were finished.
-      // ...and with no "Sent to Erin Blake." line over them: the badge says it went (the owner, 2026-10-22: "yes")
-      if (ran && onSent) onSent(pressed, card.tid, card.ref);
-      else onDone?.(pressed);
-    } catch (e) { setErr(failOf(e)); }
-    setBusy("");
-  };
-  const redraft = async (e) => {
-    if (repeatClick(`${card.rid}:redraft`, e)) return;    // a double-click is one Redraft (actionRow.repeatClick)
-    setBusy("redraft"); setErr("");
-    try { const { data } = await api.post(`/api/reviews/${card.rid}/draft`); setRv((r) => ({ ...r, DraftText: data.draft, DraftNeeds: data.needs || null, Stale: false })); setText(null); }
-    catch (e) { setErr(failOf(e)); }
-    setBusy("");
-  };
-  // SEND IT BACK TO THE AGENT (the owner, 2026-09-28: "don't see button to send back to agent?"): the one road every
-  // agent continues down (/continue-work), your words the first thing it hears. When GitHub refuses the close-out, the
-  // refusal IS the note - the agent is told what to fix, and the card comes back when it stops.
-  const [back, setBack] = useState(null);
-  const sendBack = async (note) => {
-    setBusy("back"); setErr("");
-    try {
-      await api.post(`/api/tasks/${card.tid}/continue-work`, { note: note || null });
-      onDone?.(btnSource("continue"));
-    } catch (e) { setErr(failOf(e)); }
-    setBusy("");
-  };
-  const conflict = blocked && gh?.state === "dirty" && !!card.tid;
-  const finish = async () => {
-    if (busy || !card.tid) return;
-    setBusy("finish"); setErr("");
-    try {
-      await runOperation(api, "task.complete", card.tid);
-      onDone?.(btnSource("close"));
-    } catch (e) { setErr(failOf(e)); }
-    finally { setBusy(""); }
-  };
-  if (rv?.gone) return <CardShell card={card} kicker={t("already handled")} title={card.title} sub={t("This one is no longer waiting on you.")} />;
-  const goSx = conflict || (co && blocked) ? alertSx : moveSx;
-  const verb = conflict
-    ? <Button size="small" variant="contained" disableElevation disabled={!!busy} onClick={() => sendBack(`The merge was refused: ${gh.reason.split(" - ")[0]}. Resolve that on the pull request and push; the owner approves it once it is clean.`)} sx={goSx}>
-        {busy === "back" ? btn("approve", "busy") : btn("continue")}</Button>
-    : action
-    ? <Button size="small" variant="contained" disableElevation data-tq-verb="approve" data-tq-view-btn="approve" data-tq-send="" disabled={!!busy || !rv || (co && blocked)} title={co && blocked ? gh.reason : btnHint("approve", "action")} startIcon={<DoneRoundedIcon />} onClick={() => decide("approve")} sx={goSx}>{busy === "approve" ? (co ? co.busy : t("Running…")) : btn("approve", "action")}</Button>
-    : rv && !draftCanSend(caps, rv) && !card.closeout ? null : rv && !value.trim() && !stale ? (
-      /* NOTHING TO SEND YET: a disabled Send was the only button, and the redraft word it covers was
-         hidden as its duplicate - no way to get a draft from the card at all (2026-09-23) */
-      <Button size="small" variant="contained" disableElevation data-tq-verb="redraft" disabled={!!busy || drafting} startIcon={<RefreshRoundedIcon />}
-        onClick={redraft} sx={goSx}>{busy === "redraft" || drafting ? t("Drafting…") : btn("redraft", "none")}</Button>
-    ) : stale ? (
-      /* the road out of the warning, on the card that carries it: a stale draft disabled the
-         only button here and named no way forward (the owner, 2026-09-21: "just reprocess it
-         then"). Refreshing is the primary action while the thread is ahead of the draft. */
-      <Button size="small" variant="contained" disableElevation data-tq-verb="redraft" disabled={!!busy || !rv}
-        startIcon={<RefreshRoundedIcon />} onClick={redraft} sx={goSx}
-        title={btnHint("redraft")}>
-        {busy === "redraft" ? t("Drafting…") : btn("redraft")}</Button>
-    ) : (
-      <Button size="small" variant="contained" disableElevation disabled={!!busy || !rv || !value.trim() || blocked} title={blocked ? gh.reason : undefined} startIcon={<SendRoundedIcon />} onClick={() => decide("approve")} sx={goSx}>
-        {busy === "approve" ? btn("approve", "busy") : btn("approve")}</Button>
-    );
-  const then = conflict ? t("tells it to resolve the conflicts and push; this card comes back when it stops, and nothing is merged or sent until then.")
-    : co ? <>{co.then}{mate ? t(", then the reply above {send}", { send: sendsBy(mate.Channel, mate.FromName || t("them")) }) : null}.</>
-    : action ? t("does what the agent proposed - nothing runs until you press it.")
-    : rv && !value.trim() && !stale ? t("writes one for you to approve here - nothing is sent.")
-    : stale ? t("rewrites it from the newest message; you still approve it.")
-    : rv && card.closeout ? <>{card.closeout}{t(", then the reply above {send}", { send: sendsBy(rv.Channel, who) })}.</>
-    : rv ? <>{sendsBy(rv.Channel, who)}{card.tid ? t(" - the task stays open until you {close}", { close: btn("close") }) : ""}.</> : null;
-  // YOUR MOVE, named: what the block decides, in its own words (the canvas's A+B, the owner 2026-09-28)
-  const replyTo = String(mate ? mate.FromName || t("them") : who).replace(/\s*<[^>]*>/g, "");
-  const stopped = conflict || ((co || card.tid) && blocked);
-  const moveTitle = stopped ? t("GitHub won't merge it yet") : action && !co ? t("run what the agent proposed") : co ? t("finish it")
-    : rv && !value.trim() && !stale ? t("no reply drafted yet") : stale ? t("the thread moved on") : t("reply to {name}", { name: replyTo });
-  const via = t(SENDS_ON[String(mate?.Channel || rv?.Channel || "").toLowerCase()] || "by email");
-  // a send that failed before this card was drawn is still said on it (sendState.savedSendFailure): the review holds it, not the press
-  const unsent = !busy && savedSendFailure(mate || rv);
+// a reply drafted, or an action proposed: ITS ONE PRESS IS ON THE CARD INSIDE ITS TASK (the owner, 2026-11-27: "ANY approval is ONE ACTION
+// CARD" - the rail drew its own Send, Redraft and Mark done for the same card). The rail only opens the task at that card
+export function ReplyCard({ card, onOpenTask, onTimeline }) {
+  const action = card.kind === "action";
+  const open = card.tid ? <Button size="small" variant="contained" disableElevation data-tq-open-card={card.rid || ""} onClick={() => onOpenTask?.(card.tid)} sx={moveSx}>
+    {`Open ${card.ref || "the task"}`}</Button> : null;
   return (
-    <CardShell card={card} kicker={(co || card.tid) && blocked ? t("can't finish yet") : co || (card.tid && value.trim()) ? t(READY) : action ? t("an agent asks to act") : value.trim() ? t("reply · draft ready") : t("reply · no draft yet")}
-      lead={action && !co ? <Lead text={rv?.Subject || card.title} /> : <Story card={card} state={card.summary ? t("finished") : undefined} fallback={rv?.Subject} tail />}
-      err={err || (unsent ? `${failureHead(unsent, action && !mate)} ${failureWhy(unsent)}`.trim() : "")}>
-      <YourMove title={moveTitle} tone={stopped ? "alert" : null} go={verb} then={then}>
-        {/* what GitHub says about this pull request now - why Close out is off, or the red it will merge past */}
-        {gh && blocked && <div className="tq-move-say">{capital(gh.reason)}.</div>}
-        {/* WHAT THE BOX IS (the owner, 2026-09-28: "what does the words mean?"): the reply, to whom, and when it goes */}
-        {rv && (!action || mate) && <div className="tq-move-to">{t(stopped ? "Your reply to {name} {via} - it goes when you press {approve}, once it can merge. Edit it here first if you like." : "Your reply to {name} {via} - it goes when you press {approve}. Edit it here first if you like.", { name: replyTo, via, approve: btn("approve", action ? "action" : undefined) })}</div>}
-        {rv && (
-          <DraftField value={value} onChange={(e) => setText(e.target.value)} marks={!action || mate ? blankSpans(value) : []}
-            placeholder={drafting ? t("Drafting…") : action && !mate ? "" : t("Write your answer here")}
-            sx={{ mt: 0.75, "& .MuiOutlinedInput-root": { background: "var(--tq-panel, #fffdf9)" }, "& textarea": { fontSize: 13.5, lineHeight: 1.55 } }} />
-        )}
-        {!action && stale && <div className="tq-card-err">{t("New messages arrived after this draft. Press {redraft} to write it from the latest message before sending.", { redraft: btn("redraft") })}</div>}
-        {!action && rv && drafting && !value.trim() && <div className="tq-card-excerpt">{t("Drafting… it fills in here when the AI is done - or write it yourself.")}</div>}
-        {!action && rv && !drafting && draftState({ ...rv, HasDraft: value.trim() ? 1 : 0 }).line && <div className={draftState(rv).state === "failed" ? "tq-card-err" : "tq-card-excerpt"}>{draftState({ ...rv, HasDraft: value.trim() ? 1 : 0 }).line}</div>}
-        {!action && !card.closeout && sendBlockLine(rv) && <div className="tq-card-excerpt">{sendBlockLine(rv)}</div>}
-        {gh && !blocked && gh.note && <div className="tq-card-excerpt">{capital(gh.note)}.</div>}
-        {asked && <BlankAsk line={asked.line} onSend={() => decide(asked.verb, true)} onCancel={() => setAsked(null)} />}
-      </YourMove>
-      {/* WHAT YOU ARE ANSWERING, said to be that (the owner, 2026-09-14: "though you need to see what
-          you are responding to") - one press away, under the move */}
-      {card.mid && <button type="button" className="tq-card-more" onClick={() => setFull((v) => !v)}>{full ? t("Less") : t("More - what they wrote")}</button>}
-      {full && card.mid && <CombinedTaskText card={card} list={false} />}
-      {back !== null && (
-        <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 8 }}>
-          <TextField fullWidth multiline minRows={1} maxRows={4} autoFocus value={back} onChange={(e) => setBack(e.target.value)}
-            placeholder={t("What should {agent} change?", { agent: card.agent || t("the agent") })} sx={{ "& textarea": { fontSize: 12.5 } }} />
-          <Button size="small" variant="outlined" disabled={!!busy || !back.trim()} onClick={() => sendBack(back.trim())} sx={quiet}>
-            {busy === "back" ? btn("approve", "busy") : btn("continue")}</Button>
-        </div>
-      )}
-      {/* "Mark done" arrives as a conversation word; off the walk (no words), the same road is still offered
-          under More actions */}
-      <Foot covers={["approve", "redraft"]} taskId={card.tid} openTask={onOpenTask}
-        extra={[...(gh?.offers || []).map((o) => ({ verb: o, label: busy === o ? "…" : OFFER_LABEL[o], title: OFFER_HINT[o], disabled: !!busy || !rv, send: o === "anyway",
-          onClick: async () => {
-            if (o === "anyway") return decide("merge_anyway");
-            setBusy(o); setErr("");
-            try { await act(o); onDone?.(o === "update" ? "Update branch" : "Re-run checks"); } catch (e) { setErr(failOf(e)); }
-            setBusy("");
-          } })),
-          ...(cop?.alt ? [{ verb: cop.alt.verb, label: busy === cop.alt.verb ? cop.alt.busy : cop.alt.label, title: `${cop.alt.label} ${cop.alt.then}.`, send: !!(mate || (!action && coRv)),
-          disabled: !!busy || !rv, onClick: () => decide(cop.alt.verb) }] : []),
-        // a draft's choices are Close out, Redraft or Mark done (the owner, 2026-10-01: "rejected is useless - it should be redraft
-        // or close task") - an empty or stale draft has its redraft as the move itself
-        ...(rv && !action && !stale && value.trim() ? [{ verb: "redraft", label: busy === "redraft" ? t("Drafting…") : btn("redraft"),
-          title: btnHint("redraft"), disabled: !!busy, onClick: redraft }] : []),
-        ...(card.tid && !conflict ? [{ verb: "back", label: btn("continue"), title: btnHint("continue"),
-          disabled: !!busy, onClick: () => setBack((b) => (b === null ? "" : null)) }] : []),
-        ...(card.tid && !nav.also?.length ? [{ verb: "finish", label: busy === "finish" ? t("Closing…") : btn("close"),
-          title: t("{hint} - the draft is dismissed, any agent still on it stops, and no reply is sent", { hint: btnHint("close") }),
-          disabled: !!busy || !rv, onClick: finish }] : [])]}
-        where={<Where card={card} onOpenTask={onOpenTask} onTimeline={onTimeline} />} />
+    <CardShell card={card} kicker={action ? "an agent asks to act" : "reply · waiting on you"}
+      lead={action ? <Lead text={card.title} /> : <Story card={card} fallback={card.title} tail />}>
+      <YourMove title={action ? "the agent's card" : "the reply's card"} go={open} then={open ? <>its card is there - you press it in the task.</> : null} />
+      <Foot where={<Where card={card} onOpenTask={onOpenTask} onTimeline={onTimeline} />} />
     </CardShell>
   );
 }
@@ -918,8 +718,8 @@ function useMade(on, card, { kind, label, title, input, source, turn, aside, sha
   const nav = React.useContext(CardNav), src = JSON.stringify(source || {});
   const base = useMemo(() => madeTask({ key: card.key, kind, label, title, when: card.when, channel: card.channel || "", input, source: JSON.parse(src), wide }),
     [card.key, kind, label, title, card.when, card.channel, input.head, input.text, src, wide]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const start = useCallback((o) => startItem({ key: card.key, title: card.title }, { verb: "regular_agent", text: o.text, files: o.files }), [card.key, card.title]);
-  useVerbs("next", on && nav.onNext ? [{ id: "next", group: "next", label: btn("next"), disabled: nav.busy, run: () => nav.onNext(), title: btnHint("next") }] : null,
+  const start = useCallback((o) => startItem({ key: card.key, title: card.title }, { verb: "regular_agent", text: o.text, files: o.files, line: o.line }), [card.key, card.title]);
+  useVerbs("next", on && nav.onNext ? [{ id: "next", group: "next", label: nextWord(nav).label, disabled: nav.busy, run: () => nav.onNext(), title: nextWord(nav).title }] : null,
     on && !!nav.row, nav.ref);
   return { ...base, turn, aside, share, start, said, came: label, navRef: nav.ref || "", moves: [...own.map((v) => ({ ...v, own: true })), ...(nav.also || [])] };
 }
@@ -1175,11 +975,10 @@ export function MessageCard({ card, onDone, onOpenTask, onTimeline, onSurface, o
     }
     setBusy("");
   };
-  // the one immediate road for "asked you": a draft, sent only on your yes (PW-126) - its card at once, "Drafting…" until
-  // the model is done (the owner, 2026-10-01: "never waits on the AI")
+  // "asked you": his ask to the task's agent, which writes the reply and raises its card (replyDraft.askReply, the owner 2026-11-27)
   const draftReply = async () => {
     setBusy("reply"); setErr("");
-    try { const data = await openReply(api, card.mid); onSurface?.(data?.reviewId ? `review:${data.reviewId}` : null, { source: data?.drafting ? "Drafting a reply…" : "Reply opened - write it, or Draft with AI", values: {} }); }
+    try { const data = await askReply(api, card.mid); onSurface?.(data?.taskId ? `task:${data.taskId}` : null, data?.receipt?.text || ""); }
     catch (e) { setErr(failOf(e)); }
     setBusy("");
   };
@@ -1272,9 +1071,8 @@ export function MessageCard({ card, onDone, onOpenTask, onTimeline, onSurface, o
   const startTask = async (o) => {
     setBusy("agent"); setErr("");
     try {
-      await runOperation(api, "dispatch.prepare", card.tid, { kind: o.kind, agent: o.agent || null, brain: o.brain || null, model: o.model || null,
-                                                             instructions: o.text || null });
-      onDone?.(btnSource(o.verb));
+      await sendToAgent(api, card.tid, { kind: o.kind || null, agent: o.agent || null, brain: o.brain || null, model: o.model || null, text: o.text });
+      onDone?.(btn(o.verb));
     } catch (e) { setErr(failOf(e)); }
     setBusy("");
   };
@@ -1286,8 +1084,8 @@ export function MessageCard({ card, onDone, onOpenTask, onTimeline, onSurface, o
     ? handIt && <Button size="small" variant="contained" disableElevation data-tq-verb={suggestedKind === "coding" ? "coding_agent" : "regular_agent"} disabled={!!busy} onClick={handIt} sx={moveSx}>
         {busy === "agent" ? t("Handing it over…") : hand}</Button>
     // ...a Reply only where somebody reads one: the server's `replies` (wrapup.reads_reply_row, the owner 2026-11-10 - never a machine's notice)
-    : card.mid && card.replies && <Button size="small" variant="contained" disableElevation data-tq-verb="reply" disabled={!!busy} onClick={draftReply} sx={moveSx}>{busy === "reply" ? t("Drafting…") : btn("reply")}</Button>;
-  const asker = String(card.who || t("them")).replace(/\s*<[^>]*>/g, "");
+    : card.mid && card.replies && <Button size="small" variant="contained" disableElevation disabled={!!busy} onClick={draftReply} sx={moveSx}>{busy === "reply" ? "Asking…" : btn("reply")}</Button>;
+  const asker = String(card.who || "them").replace(/\s*<[^>]*>/g, "");
   // AN AGENT ALREADY DID IT (the owner, 2026-09-28: TQ-0796 read "who should take it? Hand to agent" under the report of
   // the agent that took it): once a report is filed the move is to close the task. It offered Continue beside it too, and finished
   // work is not sent on from its card (the owner, 2026-10-18: "no keep going if finished") - more is said in the task's own box
@@ -1301,11 +1099,13 @@ export function MessageCard({ card, onDone, onOpenTask, onTimeline, onSurface, o
   // open on the message - who, when, their own words - and Agent and Close out the slim tabs; its moves stay the row's
   // ...ONE ROW FOR ITS WHOLE EMAIL THREAD opens on every mail it speaks for, oldest first (processing_unread.fold_fyi_threads, trust audit P2)
   const thread = [...(card.thread_items || []), card];
+  // ...its row's Reply rides the pane beside Send to agent and opens his OwnReply here (cardCovers `replyHere`; the owner, 2026-11-29: "i still
+  // don't see send reply on fyi's")
   if (table != null && card.kind === "fyi") return (
     <FyiSections card={card} table={table} items={thread} err={err}
       msgs={<>{thread.map((it) => <FyiMessage key={it.key || it.mid} item={it}>{it.mid && <FullText mid={it.mid} revision={it === card ? card.presentation_revision : undefined} />}</FyiMessage>)}</>}
       foot={<Foot openTask={onOpenTask} close={card} onDone={onDone}
-        covers={[...(own || mineAlone ? (suggestedKind === "coding" ? ["coding_agent", "coder"] : ["regular_agent"]) : ["reply"]), ...(mineAlone ? ["reply", "not_ours"] : [])]}
+        covers={cardCovers({ agentish: own || mineAlone, coding: suggestedKind === "coding", mineAlone, replyHere: true })}
         where={<Where card={card} onOpenTask={onOpenTask} onTimeline={onTimeline} />} />} />
   );
   return (
@@ -1326,7 +1126,7 @@ export function MessageCard({ card, onDone, onOpenTask, onTimeline, onSurface, o
             : "writes one for you to approve here - nothing is sent."} />
       ) : card.kind === "fyi" && <><DangerNote danger={card.danger} aim={card.danger_aim} /><div className="tq-card-note">{sortedSays(card).note || "Nothing to decide - it only wants you to know."}</div></>}
       <Foot openTask={onOpenTask} close={card} onDone={onDone}
-        covers={[...(own || mineAlone ? (suggestedKind === "coding" ? ["coding_agent", "coder"] : ["regular_agent"]) : ["reply"]), ...(mineAlone ? ["reply", "not_ours"] : [])]}
+        covers={cardCovers({ agentish: own || mineAlone, coding: suggestedKind === "coding", mineAlone })}
         where={<Where card={card} onOpenTask={onOpenTask} onTimeline={onTimeline} />} />
       {askOpen && <AgentAsk coding={suggestedKind === "coding"} what={card.mid ? t("It gets the message and its attachments.") : t("It gets the task and its messages.")}
         onClose={() => setAskOpen(false)} onStart={handOver} />}
@@ -1579,12 +1379,40 @@ function FyiSections({ card, table, items, msgs, foot, err, next }) {
       { key: "from", n: 1, name: STEPS[0].name, lines: [plural(n, "message"), ...items.slice(0, 3).map((i) => `${whoName(i.who)}: “${i.title || ""}”`)],
         foot: says.foot,
         // ...the handful as ONE list in one card (the owner, 2026-10-28: "too much space in fyi"): a hairline between messages, not a card each
-        body: <><ItemPart className="tq-item-msgs" sx={{ py: 0.25 }}>{msgs}</ItemPart><CardErr err={shownErr(err)} /></> }]}
+        body: <><ItemPart className="tq-item-msgs" sx={{ py: 0.25 }}>{msgs}</ItemPart><CardErr err={err} />{!batch && <OwnReply card={card} />}</> }]}
       moves={<ItemPart data-tq-fyi-close="">
           <div className="tq-card-note">{says.note || `Nothing to decide - ${n === 1 ? "it only wants" : "they only want"} you to know.`}</div>
           <RowMoves next={next} on={batch ? "" : "on its panes"} />
           {foot}
         </ItemPart>} />;
+}
+
+// HIS OWN REPLY ON AN FYI (the owner, 2026-11-27, option A): the row's Reply opens his box here - To and Subject filled in, his words, his
+// Send; no agent, no task (server.open_reply's `own`). The one card component; what he typed is what goes (locked rule 11), and one that did
+// not go is pressed again as the same letter
+function OwnReply({ card }) {
+  const [box, setBox] = useState(null), [text, setText] = useState(""), [busy, setBusy] = useState(false);
+  const [rid, setRid] = useState(null), [went, setWent] = useState(false), [err, setErr] = useState("");
+  useEffect(() => {
+    const on = (e) => { if (e.detail?.key === card.key && card.mid) ownReply(api, card.mid).then(setBox).catch((x) => setErr(failOf(x))); };
+    window.addEventListener(OWN_REPLY, on); return () => window.removeEventListener(OWN_REPLY, on);
+  }, [card.key, card.mid]);
+  if (!box) return err ? <CardErr err={err} /> : null;
+  const send = async () => {
+    setBusy(true); setErr("");
+    try {
+      const data = rid ? (await api.post(`/api/reviews/${rid}/decide`, { verb: "approve", final_text: text })).data : await ownReply(api, card.mid, text);
+      if (data?.reviewId) setRid(data.reviewId);
+      if (data?.ok && !data.send_error) setWent(true); else setErr(data?.send_error || data?.why || "It did not go.");
+    } catch (x) { setErr(failOf(x)); }
+    setBusy(false);
+  };
+  return <ReviewCard id={rid || ""} kind="reply" state={went ? "done" : "waiting"} label="Your reply" failed={err}
+    fields={[{ key: "to", type: "read", label: "To", value: box.to.join(", ") }, ...(box.cc.length ? [{ key: "cc", type: "read", label: "Cc", value: box.cc.join(", ") }] : []),
+      { key: "subject", type: "read", label: "Subject", value: box.subject },
+      { key: "draft", type: "text", box: true, label: "Your reply", value: text, editable: !went && !busy, onChange: setText }]}
+    press={[{ id: "own-send", label: btn("approve", busy ? "busy" : undefined), tone: "p", disabled: busy || !text.trim(), run: send }]}
+    after={went ? { mark: "sent", label: `✓ ${btn("approve", "done")}`, line: `to ${box.to.join(", ")}` } : null} />;
 }
 
 // how many fyi a card can show whole before every line folds to one (FyisCard)
@@ -1606,6 +1434,8 @@ export function FyisCard({ card, onDone, onTimeline, onAgent, table = null, move
   const ask = (i) => { if (!(table != null && handToItem(card.key, arrivalHand(i, items, movedTo, onAgent)))) setAsking(i.key); };
   const actsOf = (i) => (<>
             <div className="tq-card-actions tq-fyi-acts">
+              {ownReplies(i, movedTo[i.key]) && <Button size="small" variant="outlined" onClick={() => openOwnReply(i.key)} title={btnHint("reply", "own")} sx={quiet}
+                data-tq-own-reply={i.key}>{btn("reply")}</Button>}
               {arrivalMoves(i).map((v) => <Button key={v} size="small" variant="outlined" disabled={!!noAi} onClick={() => ask(i)} title={noAi || btnHint(v)} sx={quiet}>{btn(v)}</Button>)}
             </div>
           {asking === i.key && (
@@ -1622,12 +1452,14 @@ export function FyisCard({ card, onDone, onTimeline, onAgent, table = null, move
   // the one pressed opened whole with its own moves under it, as on the card; Agent and Close out the slim tabs, All read, next the row's
   if (table != null) return (
     <FyiSections card={card} table={table} items={items} foot={foot} next={{ label: btn("next", "batch"), title: btnHint("next", "batch") }}
-      msgs={items.map((i) => (
-        <FyiMessage key={i.key} item={i} open={open === i.key} onHead={() => setOpen((o) => (o === i.key ? null : i.key))} moved={movedTo[i.key]} onRef={onOpenRef}>
+      msgs={items.map((i) => (<React.Fragment key={i.key}>
+        <FyiMessage item={i} open={open === i.key} onHead={() => setOpen((o) => (o === i.key ? null : i.key))} moved={movedTo[i.key]} onRef={onOpenRef}>
           {i.mid ? <FullText mid={i.mid} revision={i.presentation_revision || card.presentation_revision} /> : gistFor(i) && <div className="tq-card-full">{gistFor(i)}</div>}
           {/* ...a line made a task belongs to the task now: its moves are the task's, its link the way there (the owner, 2026-11-03) */}
           {open === i.key && !movedTo[i.key] && actsOf(i)}
-        </FyiMessage>))} />
+        </FyiMessage>
+        {/* ...his own reply to that one line, under it - kept while the line folds, so what he typed stays his (locked rule 11) */}
+        {ownReplies(i, movedTo[i.key]) && <OwnReply card={i} />}</React.Fragment>))} />
   );
   return (
     <CardShell card={card} kicker={`${items.length} fyi`}
@@ -1656,6 +1488,7 @@ export function FyisCard({ card, onDone, onTimeline, onAgent, table = null, move
               take (PW-151) - never on the handful, never marking its siblings; and an entry already filed under a
               task is never offered to be made one (the owner, 2026-10-01) */}
           {open === i.key && !movedTo[i.key] && actsOf(i)}
+          {ownReplies(i, movedTo[i.key]) && <OwnReply card={i} />}
         </div>
       ))}
       </div>

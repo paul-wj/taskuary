@@ -14,7 +14,9 @@ from pathlib import Path
 # is this one: each agent-browser command started the desktop app - its log, its sweep of old unpack folders, and the start that found
 # one running and asked it to bring its window forward - and never ran the command. It runs the module, as an interpreter would, and
 # nothing else of the app: only the launchers' own modules
-RUNS = ('taskuary.gate', 'taskuary.cli')
+# ...and the wall's install, run elevated at his Set up (sandboxsetup), the installer's own Set up (installer/taskuary.iss), and a walled
+# pane's pty (ptyrelay)
+RUNS = ('taskuary.gate', 'taskuary.cli', 'taskuary.sandbox_win', 'taskuary.sandboxsetup', 'taskuary.ptyrelay')
 def as_module(argv: list):
     "`-m <module> args...` as the interpreter runs it: its exit code - None for any other start, which is the app's."
     if len(argv) < 2 or argv[0] != '-m': return None
@@ -56,6 +58,7 @@ for _s in ('stdout', 'stderr'):
 import uvicorn
 from loguru import logger
 from taskuary import workerstate as _ws    # here, on the main thread: Server's flag reaches it from a signal or the quit road
+from taskuary import spawn as _spawn
 
 SHUTDOWN_WAIT = 30.0        # the lifespan's cleanup: drain, sessions, CLI children - bounded, and loud when it is not enough
 # uvicorn waits for open requests BEFORE the lifespan shutdown, and a stranger's permit is a request only that shutdown
@@ -78,6 +81,7 @@ class Server(uvicorn.Server):
     def should_exit(self, v):
         self._should_exit = v
         (_ws.STOP.set if v else _ws.STOP.clear)()      # a new server in the same process (tests, a restart) starts unstopped
+        (_spawn.CLOSING.set if v else _spawn.CLOSING.clear)()    # ...and once told to exit, it starts nothing new (spawn.CLOSING)
 BOOT_WAIT = 120.0           # how long the splash will wait for the server before it says so
 
 # Shown in the window from the moment it opens until the server answers. Importing the app is
@@ -267,6 +271,13 @@ def busy(store) -> list:
         return welcome.working(store)
     except Exception as e:
         logger.warning(f'closing: could not count running work - {e}'); return []
+
+
+# THE WINDOW'S TEXT CAN BE SELECTED AND COPIED, as in a browser tab (the owner, 2026-12-02: "we can't copy text in the agent from prompts
+# input"). pywebview's text_select defaults to False, and then its customize.js puts `body {user-select: none}` on every page - his own
+# lines in a chat, an agent's words, a report: nothing could be selected but a box's text. MAXIMIZED, on whatever screen it is: a fixed
+# 1280x840 was taller than a laptop's work area, so every launch opened hanging off the screen's edge (TQ-1251); Restore still gives it.
+WINDOW = dict(width=1280, height=840, min_size=(900, 600), maximized=True, text_select=True)
 
 
 def allow_text_menus() -> str:
@@ -697,6 +708,11 @@ def main():
     argv = sys.argv[1:]
     from taskuary.logs import setup as setup_logs
     setup_logs('--debug' in argv)
+    # AN UPDATE BEING INSTALLED: this start would run from the folder the installer is replacing - leave at once; the update's helper
+    # opens the new build itself when the install is done (update.installing)
+    from taskuary import update
+    if (busy := update.installing()):
+        logger.info(f'start: {busy} - this start leaves'); splash(); return 0
     from taskuary import unpack           # imported here, on the main thread (the import-lock note above)
     threading.Thread(target=unpack.sweep_stale, daemon=True, name='unpack-sweep').start()   # old _MEI folders a sweeper missed
     port =int(argv[argv.index('--port') + 1]) if '--port' in argv else None
@@ -743,9 +759,7 @@ def main():
     if running: splash(); return show_running(running)
     allow_downloads(webview)
     held, booted = {}, threading.Event()
-    # MAXIMIZED, on whatever screen it is: a fixed 1280x840 was taller than a laptop's work area, so every launch - an update's
-    # relaunch included - opened hanging off the screen's edge (TQ-1251). Restore still gives the 1280x840 window.
-    window = webview.create_window('Taskuary', html=SPLASH, width=1280, height=840, min_size=(900, 600), maximized=True)
+    window = webview.create_window('Taskuary', html=SPLASH, **WINDOW)
     # the window is up: the exe's splash hands over to it (and its own spinner and seconds take the wait from here)
     try: window.events.shown += lambda: splash()
     except Exception: pass
@@ -800,7 +814,7 @@ def main():
         except Exception:
             filed(); window.load_html(STALLED); return
         finally: booted.set()
-        threading.Thread(target=gone_with, args=(held['server'],), daemon=True).start()
+        threading.Thread(target=gone_with, args=(held['server'],), daemon=True, name='window-gone-with').start()
         if serving(url): window.load_url(launchkey.link(url))
         else: window.load_html(STALLED)
 

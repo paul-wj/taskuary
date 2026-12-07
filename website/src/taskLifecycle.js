@@ -1,6 +1,8 @@
 import { closeoutOf } from "./reviewProposal.js";
+import { sendFailed } from "./cardView.js";
 import { WORD } from "./lanes.js";
 import { t } from "./i18n.js";
+import { WENT } from "./sentLine.js";
 // Task, agent and reply are deliberately separate state machines. Keep these labels pure so
 // Tasks, Timeline and tests cannot quietly invent different meanings for the same record.
 export const STAY_OPEN_TAG = "stay:open";
@@ -23,10 +25,10 @@ export const AGENT = { waiting: WORD.blocked, working: WORD.working, saved: WORD
 
 // THE SERVER'S STATE WHEREVER THE PAGE OPENS: the list's row carries it, and a task opened on the table has no row - its own detail
 // carries the same word (server task_detail). Without it an agent's own close read "stopped and saved" and opened on Close out (2026-10-21).
-export const pageState = (listRow, detail) => (!closedRowOverOpen(listRow, detail) && listRow?.State) || detail?.state || null;
+export const pageState = (listRow, detail) => (!closedRowOverOpen(listRow, detail) && listRow?.State?.key) || detail?.state || null;
 // ...but a row still saying CLOSED over a task the detail has open is the list a poll behind a Reopen (2026-10-23): the page opened at the
 // press and the stale row put it back to closed until Tasks re-read
-const closedRowOverOpen = (listRow, detail) => ["closed", "dropped"].includes(listRow?.State)
+const closedRowOverOpen = (listRow, detail) => ["closed", "dropped"].includes(listRow?.State?.key)
   && !!detail?.task?.Status && !["done", "dropped"].includes(detail.task.Status);
 // THE PAGE AS IT STANDS ONCE THE SERVER HAS REOPENED IT - drawn at the answer, before the detail is read again: open, any Remind me date
 // cleared (server task.reopen), and an owner's "closed" read as the task on you ('yours'); an agent's finished run stays 'agentdone'
@@ -63,13 +65,6 @@ export const agentPhase = ({ session, run, transcript, report, conversation, fin
 export const sessionWord = (s) => (s ? JSON.stringify([!!s.alive, !!s.waiting, s.state || null, s.line || null, s.request?.request_id || null,
   (s.questions || []).length, !!s.held, !!s.promptPending, s.busy ?? null]) : "");
 
-// A general agent's chat stays open after it answers, so "the session exists" is not "it is working": open and not busy is an
-// answer waiting on you (the owner, 2026-10-15: the heading said "researcher is working" under its finished answer). A pty
-// session has no `busy`, so a coding agent is never read this way.
-// ...and not while the server says it is not waiting (general.waiting): a session opened for a turn that has not taken yet is idle, not answered
-export const generalAnswered = (isGeneral, session) => !!(isGeneral && session?.alive && session.busy === false && session.waiting !== false);
-// ...so a line that says "its agent is still working" is said of a live session that has NOT answered - never of one at rest waiting on him
-export const stillWorking = (live, answered) => !!live && !answered;
 
 // Action proposals (write a skill, push a branch, close an issue) share the review table
 // with outbound replies, but they are not communication. A proposal is normally queued after
@@ -135,17 +130,17 @@ export const pendingProposals = (reviews = []) =>
   (reviews || []).filter((review) => review.Kind === "action" && review.Status === "pending").reverse();
 
 // A row Taskuary wrote itself - work you started here, a scheduled report, the assistant speaking -
-// has no correspondent, so there is nobody a reply could go to. The same list as wrapup.no_one_behind,
-// which is what stops a finished session drafting into the void; the buttons never asked, so "Write
+// has no correspondent, so there is nobody a reply could go to. wrapup.no_one_behind
+// is what stops a finished session drafting into the void; the buttons never asked, so "Write
 // reply" on a task the owner typed himself drafted an answer TO HIM - the model's own analysis, with
 // a letter suggested underneath it, in the box that sends (the owner, 2026-09-22, TQ-0674).
-export const NO_ONE_BEHIND = ["", "own", "report", "assistant"];
 // ...and mail the owner sent from their own address (the server's FromOwner, wrapup.from_owner): a self-forward drafted "Hi Alex"
 // back to the owner (the email walk, 2026-10-29)
 // ...and THE SERVER SAYS IT (the owner, 2026-11-10: "reply by itself makes no sense on github"): the task's rows carry ReadsReply
-// (wrapup.reads_reply_row - a person, not the owner nor a machine's notice), and the page reads it; only a row from before it was sent
-// falls back to the channel and FromOwner
-export const hasCorrespondent = (m) => !!m && (m.ReadsReply != null ? !!m.ReadsReply : !m.FromOwner && !NO_ONE_BEHIND.includes(String(m?.Channel || "").toLowerCase()));
+// (wrapup.reads_reply_row - a person, not the owner nor a machine's notice), and the page reads it
+// ...AND ONLY THE SERVER (the design loop, 2026-12-06: the page kept its own copy of the list for a row with no ReadsReply - a second road
+// deciding who is behind a task, wrapup.no_correspondent being the first): a row that does not say so has no one this page may answer
+export const hasCorrespondent = (m) => !!m?.ReadsReply;
 // WHAT A REPLY ANSWERS: the newest row that came in from SOMEBODY (wrapup.reply_target) - a report joined onto the task is newer
 // than the colleague's mail and said "Nobody sent this one" over a task with a person waiting (2026-10-13); only a task with
 // nobody behind any row falls back to its newest
@@ -164,7 +159,7 @@ export const replyPhase = (reviews = []) => {
   const replyReviews = reviews.filter((review) => review.Kind !== "action");
   const latest = replyReviews[0];
   const pending = pendingReplyReview(replyReviews);
-  if (pending?.DeliveryState === "failed") return NOT_SENT;
+  if (pending && sendFailed(pending)) return NOT_SENT;
   if (pending || reviews.some((r) => r.Status === "pending" && closeoutOf(r))) return READY;
   if (sentReplyReview(replyReviews)) return "sent";
   if (latest?.Status === "no_reply") return "not needed";

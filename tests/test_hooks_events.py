@@ -3,7 +3,7 @@
 Until 2026-09-20 we installed four Claude Code events and read a permission out of a notification by
 the word "permission". Claude has a hook for the very things the screen could never tell apart: a
 turn that died on a rate limit or a token ceiling (StopFailure, with the error type), the agent
-asking inside its own TUI (Notification agent_needs_input), the permission decision itself
+asking inside its own TUI (read off its screen; its Notification carries no question), the permission decision itself
 (PermissionRequest) and the session ending (SessionEnd). Codex has hooks too now, the same schema.
 These tests hold what each event becomes on the record, that the hooks are installed once at user
 scope for both CLIs (so setup can do it before any checkout exists), and that the setup flow does so.
@@ -61,7 +61,8 @@ class StopFailureTests(Base):
     def test_a_stall_outranks_an_older_question(self):
         """A question cannot be answered through a wall; what is actually blocking leads."""
         self.session()
-        self.fire('Notification', notification_type='agent_needs_input', message='Which branch?')
+        ws.record(self.s, self.tid, 'run1', 'input_needed', request_id=ws.question_id('abcdef0123', 1), text='Which branch?', source='hook')
+        self.assertEqual(self.state()['state'], 'input_needed')
         self.fire('StopFailure', error_type='max_output_tokens', error_message='Output too long.')
         self.assertEqual(self.state()['state'], 'stalled')
 
@@ -80,25 +81,37 @@ class StopFailureTests(Base):
 
 
 class QuestionAndPermissionTests(Base):
-    def test_claude_asking_inside_its_tui_is_a_question_event(self):
-        """A chooser drawn in the TUI emits no tool hook; the typed notification is the only witness."""
+    def test_claudes_waiting_for_your_input_is_never_an_ask(self):
+        """The owner's live app, 2026-12-01: he pressed Trust on a task held for a stranger's mail, the agent started, and under its
+        "working 4s" stood a card "Claude is waiting for your input" - nothing asked, nothing to press - and the box read "Answer the
+        agent's question". Claude's idle_prompt and agent_needs_input carry no question of their own, at a turn's start or after its end:
+        no request, no ask in the chat, no "waiting for your input" in the header."""
+        from taskuary import taskstate
         self.session()
-        self.fire('Notification', notification_type='agent_needs_input', message='Pick a database: staging or prod?')
-        st = self.state()
-        self.assertEqual(st['state'], 'input_needed'); self.assertIn('staging or prod', st['requests'][0]['text'])
-
-    def test_an_idle_prompt_is_a_question_with_a_default_sentence(self):
-        self.session()
-        self.fire('Notification', notification_type='idle_prompt')
-        self.assertEqual(self.state()['state'], 'input_needed'); self.assertTrue(self.state()['requests'][0]['text'])
-
-    def test_the_idle_notice_never_takes_the_place_of_an_ask_that_stands(self):
-        """The recorded coding walk, 2026-11-12: the agent asked to be signed in, and a minute later "Claude is waiting for your input" took
-        the sign-in's place - no page shown, nothing to press."""
-        self.session()
-        self.fire('Notification', notification_type='agent_needs_input', message='Sign in to payworth.example to continue')
+        self.fire('UserPromptSubmit', prompt='The mail Trust let through')
+        for kind, msg in (('idle_prompt', 'Claude is waiting for your input'), ('agent_needs_input', 'Claude is waiting for your input'),
+                          ('idle_prompt', ''), ('agent_needs_input', 'Claude needs your input')):
+            self.fire('Notification', notification_type=kind, message=msg)
+            self.assertEqual((self.state()['state'], self.state()['requests']), ('working', []), kind)
+            task = self.s.get_task(self.tid)
+            self.assertIsNone(taskstate.asking(self.s, task, term.SESSIONS['run1']), kind)
+            self.assertNotEqual(taskstate.status(self.s, task)['word'], 'waiting for your input', kind)
+        self.fire('Stop', last_assistant_message='Replied to the sender.')
         self.fire('Notification', notification_type='idle_prompt', message='Claude is waiting for your input')
-        self.assertEqual([r['text'] for r in self.state()['requests']], ['Sign in to payworth.example to continue'])
+        self.assertEqual(self.state()['requests'], [])
+
+    def test_a_real_question_is_still_the_questions_card_and_the_notice_never_replaces_it(self):
+        """The recorded coding walk, 2026-11-12: a minute after the agent asked, "Claude is waiting for your input" took the ask's place."""
+        from taskuary import taskstate
+        self.session()
+        self.fire('UserPromptSubmit', prompt='Set up the ledger export')
+        ws.record(self.s, self.tid, 'run1', 'input_needed', request_id=ws.question_id('abcdef0123', 1), text='Which ledger, 2024 or 2025?', choices=['2024', '2025'], source='hook')
+        self.fire('Notification', notification_type='idle_prompt', message='Claude is waiting for your input')
+        self.fire('Notification', notification_type='agent_needs_input', message='Claude is waiting for your input')
+        st = self.state()
+        self.assertEqual((st['state'], [(r['text'], r['choices']) for r in st['requests']]), ('input_needed', [('Which ledger, 2024 or 2025?', ['2024', '2025'])]))
+        ask = taskstate.asking(self.s, self.s.get_task(self.tid), term.SESSIONS['run1'])
+        self.assertEqual((ask['text'], ask['choices']), ('Which ledger, 2024 or 2025?', ['2024', '2025']))
 
     def test_a_turn_s_end_lets_go_of_the_start_in_flight(self):
         """The recorded walk, 2026-11-12: a coding task's first turn in its terminal began before its session existed, nothing took the start's
@@ -110,19 +123,12 @@ class QuestionAndPermissionTests(Base):
             self.assertNotIn(self.tid, general.OPENING)
         finally: general.OPENING.discard(self.tid); general._IN_FLIGHT.pop(self.tid, None)
 
-    def test_the_idle_notice_after_a_turn_that_ended_is_no_question(self):
-        """The same walk: every coding turn's answer was followed a minute later by "Agent asked you: Claude is waiting for your input"."""
-        self.session()
-        self.fire('Stop', last_assistant_message='The next payroll run is on March 14.')
-        self.fire('Notification', notification_type='idle_prompt', message='Claude is waiting for your input')
-        self.assertEqual(self.state()['requests'], [])
-
     def test_a_permission_request_names_the_tool_and_its_arguments(self):
         self.session()
         self.fire('PermissionRequest', tool_name='Bash', tool_input={'command': 'rm -rf build'}, tool_use_id='tu1')
         st = self.state()
         self.assertEqual(st['state'], 'approval_needed')
-        self.assertIn('Bash', st['requests'][0]['text']); self.assertIn('rm -rf build', st['requests'][0]['text'])
+        self.assertEqual(st['requests'][0]['text'], 'run rm -rf build')        # ...the act in plain words (gate.call_words), never the tool's name
         # ...and the tool then RUNNING is the permission having been granted in the pane
         self.fire('PostToolUse', tool_name='Bash', tool_input={'command': 'rm -rf build'}, tool_response={})
         self.assertEqual(self.state()['requests'], [])
@@ -143,19 +149,11 @@ class QuestionAndPermissionTests(Base):
         self.assertEqual(self.state()['state'], 'approval_needed')
 
     def test_asking_the_owner_is_a_question_not_a_permission(self):
-        """Claude asks leave to run AskUserQuestion, so the PermissionRequest CARRIES the question: the record
-        says asked, with the choices - never "needs your approval: AskUserQuestion {json}" (2026-09-20)."""
+        """Claude asks leave to run AskUserQuestion: never "needs your approval: AskUserQuestion {json}" (2026-09-20) - and never a second ask
+        beside the questions card its ask hook raised (the owner, 2026-12-01: "there should never be 2 cards of the same thing")."""
         self.session()
         q = {'questions': [{'question': 'alpha or beta?', 'header': 'Name', 'options': [{'label': 'alpha'}, {'label': 'beta'}]}]}
         self.fire('PermissionRequest', tool_name='AskUserQuestion', tool_input=q, tool_use_id='tu2')
-        st = self.state()
-        self.assertEqual(st['state'], 'input_needed')
-        self.assertEqual((st['requests'][0]['text'], st['requests'][0]['choices']), ('alpha or beta?', ['alpha', 'beta']))
-        self.assertEqual(ws.request_line('coding', st['requests'][0]), 'coding asked you: alpha or beta?')
-        # the generic notification that follows a few seconds later is the same stop, not a second one
-        self.fire('Notification', notification_type='permission_prompt', message='Claude needs your permission')
-        self.assertEqual(len(self.state()['requests']), 1)
-        # ...and the owner picking in the pane completes the tool: asked and answered, nothing left open
         self.fire('PostToolUse', tool_name='AskUserQuestion', tool_input=q, tool_response={'answers': {'alpha or beta?': 'alpha'}})
         self.assertEqual(self.state()['requests'], [])
 
@@ -195,10 +193,17 @@ class AQuestionInProseIsNoRequest(Base):
         self.fire('Stop', last_assistant_message='Two ways to refund this. Should it go to the card or the bank?')
         self.assertEqual((self.read, self.state()['requests']), ([], []))
 
-    def test_the_question_it_asked_with_its_marker_still_stands(self):
-        self.session()
-        self.fire('Stop', last_assistant_message='Need a pick. [[TASKUARY-ASK]] Which account? | Card | Bank')
+    def test_the_question_a_session_with_no_question_tool_asked_with_its_marker_still_stands(self):
+        t = self.session(argv=('codex',)); t.cli, t.mode = 'codex', 'look'
+        self.fire('Stop', cli='codex', last_assistant_message='Need a pick. [[TASKUARY-ASK]] Which account? | Card | Bank')
         self.assertEqual([(r['source'], r['text']) for r in self.state()['requests']], [('hook', 'Which account?')])
+
+    def test_a_session_with_ask_owner_asks_by_it_alone_never_by_a_marker_read_off_its_words(self):
+        """The owner's live app, 2026-12-01 ("same thing twice"): a Codex with ask_owner was told the marker too, asked by both, and its Stop
+        read the words as a second question beside the card. One road: its call (the owner: "remove all second way of doing things")."""
+        t = self.session(argv=('codex',)); t.cli, t.mode = 'codex', 'full'
+        self.fire('Stop', cli='codex', last_assistant_message='Need a pick. [[TASKUARY-ASK]] Which account? | Card | Bank')
+        self.assertEqual(self.state()['requests'], [])
 
     def test_a_row_an_older_build_wrote_is_no_question(self):
         self.session()
@@ -292,7 +297,9 @@ class CodexTests(Base):
         self.assertEqual(self.state()['state'], 'approval_needed')
         self.fire('PostToolUse', cli='codex', sid='thr-1', tool_name='shell', tool_input={'command': 'git push'}, tool_response={})
         self.fire('Interrupt', cli='codex', sid='thr-1')
-        self.assertEqual(ws.events(self.s, self.tid, 'run1')[-1]['Kind'], 'turn_end')
+        # ...a stop, recorded as every road records one (turnend.cut): the run goes on, its session the fact of that
+        self.assertEqual(ws.events(self.s, self.tid, 'run1')[-1]['Kind'], 'stopped')
+        self.assertTrue(self.state()['live']); self.assertIsNone(ws.ended(self.s, self.tid))
         self.fire('SessionEnd', cli='codex', sid='thr-1', reason='other')
         self.assertEqual(self.state()['state'], 'disconnected')
 

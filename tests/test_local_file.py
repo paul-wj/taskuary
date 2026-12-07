@@ -15,13 +15,14 @@ from taskuary import server
 from taskuary.reports import run_local_file
 
 c = TestClient(server.app)
+T0 = time.time() - 3600           # files are dated from here, a second apart: no sleep between writes
 
 
 def _dir(**files):
     d = Path(tempfile.mkdtemp(prefix='taskuary_lf_'))
-    for name, body in files.items():
+    for i, (name, body) in enumerate(files.items()):
         (d / name.replace('__', '.')).write_text(body, encoding='utf-8')
-        time.sleep(0.01)                     # distinct mtimes, so "newest" means something
+        os.utime(d / name.replace('__', '.'), (T0 + i, T0 + i))      # distinct mtimes, so "newest" means something
     return d
 
 
@@ -71,8 +72,7 @@ class WhichFileTests(unittest.TestCase):
     file exactly is a report that works for a day."""
     def _two(self):
         d = _dir()
-        (d / 'sales-2026-08-25.csv').write_text('name,qty\nnew,2\n', encoding='utf-8')
-        time.sleep(0.02)
+        (d / 'sales-2026-08-25.csv').write_text('name,qty\nnew,2\n', encoding='utf-8'); os.utime(d / 'sales-2026-08-25.csv', (T0, T0))
         (d / 'sales-2026-08-01.csv').write_text('name,qty\nold,1\n', encoding='utf-8')   # copied LATER
         return d
 
@@ -115,8 +115,12 @@ class WiredInTests(unittest.TestCase):
         self.assertEqual(ACTIONS['local_file'], 'read')
 
     def test_the_whole_pipeline_runs_it_through_preview(self):
+        # ...on a store of its own: a local_file connection an earlier test switched off on the shared one turned the preview away in CI
+        from unittest import mock
+        from taskuary import server
+        from taskuary.store import MemoryStore
         d = _dir(nums__csv='label,value\na,1\nb,2\n')
-        out = c.post('/api/reports/preview', json={'type': 'local_file', 'title': 'nums',
+        with mock.patch.object(server, 'store', MemoryStore()): out = c.post('/api/reports/preview', json={'type': 'local_file', 'title': 'nums',
                                                    'path': str(d / 'nums.csv')}).json()
         self.assertTrue(out['ok'], out)
         self.assertIn('2 rows', out['headline'])

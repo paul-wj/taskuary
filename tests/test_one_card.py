@@ -1,6 +1,7 @@
 """ONE CARD (the design review, change 6): whatever waits on the owner is one object with one state machine, four questions and one press
 road (card.py) - read the same by the desk, the phone and the Assistant. Each test names where two roads used to disagree. Invented people."""
-import json
+import json, os
+from pathlib import Path
 from unittest import mock
 
 from taskuary import card, workerstate as ws
@@ -36,7 +37,6 @@ def every_kind(s):
     ids['held'] = act(s, tid, {'action': 'shell_act', 'what': 'push to northwind/ledger', 'command': 'git push', 'turn': 1}, 'held before it ran')
     ids['act'] = act(s, tid, {'action': 'save_routine', 'title': 'Weekly ledger', 'runs': 'weekly'})
     ids['closeout'] = act(s, tid, {'action': 'merge_pr', 'repo': 'northwind/ledger', 'number': 7}, 'finishing it: merge pull request #7')
-    ids['skill'] = act(s, tid, {'action': 'save_skill', 'slug': 'quarter-close', 'text': 'x'})
     return tid, ids
 
 
@@ -76,7 +76,7 @@ def test_what_waits_is_every_kind_in_the_order_the_page_brings_them():
     assert {c['state'] for c in got} == {'pending'}
     # ...and its lines say each, the agent's question last
     # ...the reply's as its card draws it: no mailbox is connected here, so its Connect, never a Send (walk 21, card.presses)
-    assert lines[0]['line'] == 'a reply to erin@northwind.example is drafted - Connect email, Redraft - it cannot be sent from here'
+    assert lines[0]['line'] == 'a reply to erin@northwind.example is drafted - Connect email - it cannot be sent from here'
     assert lines[-1]['verb'] == 'answer_agent'
 
 
@@ -121,7 +121,8 @@ def test_a_card_his_press_handed_to_the_agent_is_in_front_but_the_phone_offers_n
     f = card.front(s, tid)
     assert (f['id'], f['state']) == (f'rv{li}', 'handed') and card.front_review(s, tid) == {}
     assert ra.card_picks(s, {'tid': tid, 'rid': None}) == []
-    assert 'Handed' in card.did(s, f) and 'not done yet' in card.did(s, f)
+    # ...and says it is being handed over, as its card does (card._handed), until its agent has it - never that it went
+    assert card.did(s, f).startswith('Handing it over to the agent') and "Nothing is posted until the site's own Post goes." in card.did(s, f)
 
 
 def test_a_stranger_started_task_has_its_trust_in_front_and_no_send_on_the_phone():
@@ -175,6 +176,18 @@ def test_a_check_back_its_agent_set_holds_send_and_close():
     assert 'stays open' in concierge.cannot(item, 'send_close', s)
     checkback.cancel(s, tid)
     assert card.may_close(s, tid) == ''
+
+
+def test_the_agents_questions_card_is_never_behind_the_card_that_waits():
+    """A question comes alone (the owner, 2026-11-30): a post waited and its agent raised its questions card, which the line held behind the
+    post - neither pressable: the post greyed under the question, the question drawn nowhere. The questions card stands lit where it was
+    raised (the ask itself sets the post aside for good - agenttools._stepped)."""
+    from taskuary import cardqueue, verdicts
+    s = MemoryStore(); tid = task(s)
+    post = act(s, tid, {'action': 'run_tool', 'type': 'linkedin_post', 'text': 'The ledger export rounds to cents.'}, 'the agent proposes to post on LinkedIn')
+    qs = act(s, tid, {'action': 'questions', 'questions': [{'question': 'Name the finance team?', 'choices': ['Yes', 'No']},
+                                                           {'question': 'Today or Monday?', 'choices': ['Today', 'Monday']}]})
+    assert [u['rids'] for u in cardqueue.state(s, tid)['units']] == [[post], [qs]], 'each its own card, where it was raised'
 
 
 # ── what the press did, by the one road ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -274,18 +287,198 @@ def test_a_draft_its_channel_cannot_send_is_copy_everywhere_it_is_named():
     mid = s.add_message({'TaskId': tid, 'ExternalId': 'tm1', 'ConversationId': 'teams:c1', 'Channel': 'teams', 'FromName': 'Paula Vance',
                          'FromEmail': 'paula@northwind.example', 'SentAt': '2026-11-23 09:00:00', 'BodyText': 'Which cost center?', 'Status': 'routed'})
     rid = s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'Status': 'pending', 'DraftText': 'Hi Paula, use IT-4410.'})
-    assert card.waiting(s, tid, asks=False)[0]['presses'] == ('connect:Connect Microsoft Teams', 'copy', 'redraft'), 'no Teams card: its Connect'
+    assert card.waiting(s, tid, asks=False)[0]['presses'] == ('connect:Connect Microsoft Teams', 'copy'), 'no Teams card: its Connect'
     with mock.patch('taskuary.outbound.review_connect', return_value=None):       # ...the walk's shape: a Teams card that reads, never posts
+        cardqueue._SEEN.clear()                                                    # ...a patch writes nothing: the line read a beat ago is stale
         (c,) = card.waiting(s, tid, asks=False)
-        assert c['presses'] == ('copy', 'redraft')
+        assert c['presses'] == ('copy',)
         (ln,) = card.lines(s, tid)
         assert ln['verb'] is None and 'Send' not in ln['line'] and 'Copy' in ln['line'] and 'cannot be sent from here' in ln['line']
         assert 'Copy' in taskstate.said(taskstate.standing(s, tid)) and 'cannot be sent from here' in taskstate.standing(s, tid)['what'][0]
-        assert '(its card: Copy, Redraft - it cannot be sent from here)' in cardqueue.screen(s, tid)
+        assert '(its card: Copy - it cannot be sent from here)' in cardqueue.screen(s, tid)
         assert ra.card_picks(s, {'tid': tid, 'rid': None}) == []
         assert concierge.cannot({'tid': tid, 'rid': rid, 'kind': 'agent', 'ref': f'TQ-{tid:04d}'}, 'approve', s)
     # ...and an email's card keeps its Send
     t2 = task(s); reply(s, t2)
     with mock.patch('taskuary.capabilities.can_send_draft', return_value=True):       # ...a mailbox that sends
-        assert card.waiting(s, t2, asks=False)[0]['presses'] == ('approve', 'redraft') and card.lines(s, t2)[0]['verb'] == 'approve'
+        assert card.waiting(s, t2, asks=False)[0]['presses'] == ('approve',) and card.lines(s, t2)[0]['verb'] == 'approve'
         assert [w for w, _ in ra.card_picks(s, {'tid': t2, 'rid': None})][:1] == ['Send'] and 'its card:' not in cardqueue.screen(s, t2)
+
+
+# ── ONE VIEW OF EVERY CARD, ON EVERY SURFACE (the centralize plan, group A): card.view is what the server sends with each review row, and what
+# the agent's events, its screen fact, the phone's press and the chat's row say of that card. One row per state × kind; the same rows, with
+# their views, are what website/test/cardViews.test.mjs draws through each component (website/test/cardViews.json) ─────────────────────
+FIXTURE = Path(__file__).resolve().parents[1] / 'website' / 'test' / 'cardViews.json'
+KINDS = {'reply': lambda s, t: reply(s, t), 'act': lambda s, t: act(s, t, {'action': 'save_routine', 'title': 'Weekly ledger', 'runs': 'weekly'}),
+         'post': lambda s, t: act(s, t, {'action': 'run_tool', 'type': 'linkedin_post', 'text': 'A good quarter.'}),
+         'held': lambda s, t: act(s, t, {'action': 'shell_act', 'what': 'push to northwind/ledger', 'command': 'git push', 'turn': 1}, 'held before it ran'),
+         'closeout': lambda s, t: act(s, t, {'action': 'merge_pr', 'repo': 'northwind/ledger', 'number': 7}, 'finishing it: merge pull request #7'),
+         'bulk': lambda s, t: s.add_review({'TaskId': t, 'Kind': 'slot', 'Status': 'pending', 'DraftText': 'Hi Ray', 'Batch': 'b1',
+                                            'Deliver': json.dumps({'to': ['ray@northwind.example']})}),
+         'tabs': lambda s, t: act(s, t, {'action': 'run_tool', 'type': 'x_post', 'text': 'A good quarter.'}, Batch='t1')}
+AT = '2026-11-23 10:00:00'
+STATES = {'pending': ({}, ''), 'pressed': ({'DeliveryState': 'sending'}, ''),
+          'done': ({'Status': 'approved', 'DecidedBy': 'owner', 'DecidedAt': AT}, 'approved'),
+          'no': ({'Status': 'rejected', 'DecidedBy': 'owner', 'DecidedAt': AT}, 'dismissed'),
+          'failed': ({'Status': 'superseded', 'ActError': 'the site refused it', 'DecidedBy': 'owner', 'DecidedAt': AT}, 'failed'),
+          'withdrawn': ({'Status': 'superseded', 'DecidedBy': 'agent', 'DecidedAt': AT}, 'withdrawn'),
+          'set_aside': ({'Status': 'superseded', 'DecideNote': 'set aside when you moved on', 'DecidedBy': 'taskuary', 'DecidedAt': AT}, 'aside'),
+          'page_left': ({'Status': 'superseded', 'DecideNote': 'the browser left the page it was held on', 'DecidedBy': 'taskuary', 'DecidedAt': AT}, 'aside')}
+ONLY = {'handed': ('post', {'Status': 'approved', 'DecidedBy': 'owner', 'DecidedAt': AT,
+                            'FinalText': json.dumps({'action': 'run_tool', 'type': 'linkedin_post', 'text': 'A good quarter.', 'result': {'browser': True, 'told': True}})}, 'handed')}
+
+
+def matrix():
+    "A world of one card per state × kind - (kind, state, mark, review row), each on its own task so no card queues behind another."
+    from taskuary import cardqueue
+    s, out = MemoryStore(), []
+    cells = [(k, st, kw, m) for k in KINDS for st, (kw, m) in STATES.items() if not (st == 'pressed' and k in ('act', 'held', 'closeout', 'tabs'))]
+    cells += [(k, st, kw, m) for st, (k, kw, m) in ONLY.items()]
+    for k, st, kw, m in cells:
+        tid = task(s, f'{k} {st}'); rid = KINDS[k](s, tid)
+        if kw: s._exec(f"UPDATE review SET {', '.join(f'{c}=?' for c in kw)} WHERE ReviewId=?", (*kw.values(), rid))
+        out.append((k, st, m, s.get_review(rid)))
+    return s, out
+
+
+def test_every_card_in_every_state_has_one_view_and_every_surface_says_it():
+    """Each surface read the raw row its own way: the chat greyed a card the events told the agent was dismissed, a press handed to its agent
+    read as done on the screen fact, and the phone said what became of a card in words of its own. One view; each surface says its words."""
+    from taskuary import cardqueue, events
+    s, cells = matrix()
+    for k, st, mark, r in cells:
+        v, tid = card.view(s, r), r['TaskId']
+        assert v['mark'] == mark, (k, st, v)
+        assert v['state'] in card.STATES and v['waits'] == (st == 'pending'), (k, st, v)
+        assert bool(v['aside']) == (mark == 'aside') or st == 'page_left', (k, st, v['aside'])
+        # ...the chat's row: greyed where it stood for a card set aside or taken back, failed for a failed press - never a pressed card's "rejected"
+        drawn = card.drawn(r)['status']
+        assert drawn == {'aside': 'passed', 'withdrawn': 'passed', 'failed': 'failed'}.get(mark, drawn), (k, st, drawn)
+        if mark != 'dismissed': assert drawn != 'rejected', (k, st)
+        if st in ('pending', 'pressed'): continue
+        # ...the agent's event of it: his no is told as his, and nobody else's no as his (locked rule 2)
+        events.card(s, r)
+        said = events.render(events.pending(s, tid), fresh=True)
+        assert ('he turned it down' in said) == (mark == 'dismissed'), (k, st, said)
+        # ...the phone's press on a card no longer his says what became of it in the same words, and presses nothing
+        got = card.press(s, r['ReviewId'], 'approve')
+        assert not got['ok'] and v['words'] in got['did'], (k, st, got)
+        # ...and the agent's screen fact says each settled card as the view does
+
+
+def test_the_rows_the_components_draw_are_the_servers_views():
+    """website/test/cardViews.json is what the server sends for each cell (card.views): the node test draws each through the components and
+    checks each says the view's mark. Written again with UPDATE_CARD_VIEWS=1 where the view changes on purpose."""
+    s, cells = matrix()
+    keep = ('ReviewId', 'TaskId', 'Kind', 'Status', 'DraftText', 'FinalText', 'Reason', 'Batch', 'DecidedBy', 'DecideNote', 'ActError', 'DeliveryState', 'view')
+    now = [{'kind': k, 'state': st, 'mark': m, 'row': {c: r.get(c) for c in keep}} for k, st, m, r in
+           ((k, st, m, card.views(s, [dict(r)])[0]) for k, st, m, r in cells)]
+    if os.environ.get('UPDATE_CARD_VIEWS') or not FIXTURE.exists():
+        FIXTURE.write_text(json.dumps(now, indent=1, ensure_ascii=False) + '\n', encoding='utf-8')
+    assert json.loads(FIXTURE.read_text(encoding='utf-8')) == now, 'the server views changed: run with UPDATE_CARD_VIEWS=1 and look at what the components draw'
+
+
+# ── EVERY CARD QUEUES (the owner's written OK, 2026-12-02: "there should never be 2 cards (you can have tabs in one card) but never 2 cards
+# waiting" - "Only one action card waits on screen. The second is kept (never lost) and appears at the bottom the moment the first is pressed
+# or dismissed" - "everything should queue"). Through the real tools and routes (the locked chat's World), invented people ─────────────────
+import pytest
+from tests.contract.test_cards_stay_contract import World, drawn, rows, separate
+
+
+@pytest.fixture
+def w(tmp_path):
+    world = World(tmp_path / 'taskuary.db')
+    with mock.patch.dict(term.SESSIONS, {}, clear=True): yield world
+    world.close()
+
+
+def test_a_card_his_line_moved_past_while_queued_is_never_drawn_and_its_agent_is_told_it_was_set_aside_unshown(w):
+    """It was never on his screen, and nothing comes above his newest line: his line is the last thing drawn, and the agent hears it was set
+    aside before he ever saw it."""
+    from taskuary import cardqueue
+    a, b = separate(w); w.says('Two posts are set up.'); w.read()
+    w.types('Hold both - what is on my calendar?', 'l-cal'); got = w.read()
+    assert b not in [r[1] for r in drawn(got)] and cardqueue.queued(w.s, w.tid) == set()
+    assert rows(got)[-1][:2] == ('line', 'l-cal') or rows(got).index(('line', 'l-cal')) > max(i for i, r in enumerate(rows(got)) if r[0] == 'card'), rows(got)
+    assert 'Set aside before it was ever on his screen' in cardqueue.screen(w.s, w.tid)
+    w.says('Nothing today.'); got = w.read()
+    assert b not in [r[1] for r in drawn(got)], drawn(got)
+    assert w.waiting() == [] and all(r[2] != 'pending' for r in drawn(w.read())), 'nothing comes up after the chat moved on'
+
+
+def test_the_agent_is_told_its_card_is_queued_never_shown(w):
+    from taskuary import cardqueue
+    w.post(text='The ledger portal is live.')
+    said = w.agent('propose', kind='post', network='linkedin', text='A second post about the portal.')
+    b = said['review']
+    assert b in cardqueue.queued(w.s, w.tid)
+    assert 'Not on his screen yet' in json.dumps(said) and f'rv{b}' in json.dumps(said), said
+    assert 'Queued, NOT on his screen yet' in cardqueue.screen(w.s, w.tid)
+
+
+def test_a_queued_card_its_agent_took_back_is_never_drawn(w):
+    a, b = separate(w); w.says('Two posts are set up.'); w.read()
+    w.s.decide_review(b, 'superseded', None, 'agent', note='the agent took it back')
+    assert w.press(a)['ok']
+    assert [r[1] for r in drawn(w.read())] == [a], 'one card of one thing: the one taken back never stood'
+
+
+def test_his_no_on_the_first_brings_the_second_and_one_wake_comes_only_after_the_last(w):
+    from taskuary import general
+    a, b = separate(w); w.says('Two posts are set up.'); w.read()
+    w.s.add_comment(w.tid, 'assistant', general.SUMMARY_TYPE, json.dumps({'did': 'Two posts are set up.', 'on_you': [], 'nothing_left': False}))
+    assert w.press(a, 'reject')['ok'] and w.woken == []
+    assert drawn(w.read())[-1] == ('card', b, 'pending'), 'his no on the first never drops the second'
+    assert w.press(b)['ok'] and len(w.woken) == 1, 'the last settled, the job unmet: one wake'
+    assert w.net.posted == ['A second post about the portal.'], 'its press ran what it showed'
+
+
+def test_a_question_asked_while_a_card_waits_waits_too_and_one_card_waits_on_every_surface(w):
+    """Locked rule 4: no card waits beside a question, and none is raised under one; the owner, 2026-12-06: "WHILE CARD AWAITS APPROVAL THE AGENT
+    SHOULD WAIT AND NOTHING SHOULD HAPPEN." A question asked while his card waits is answered that the card waits, and raises nothing."""
+    from tests.contract.test_cards_stay_contract import SRV, c
+    from taskuary import guard
+    a = w.post()
+    hdr = {'X-Taskuary-Token': SRV['agent_token'], guard.TASK_HDR: guard.task_proof(SRV, w.tid)}
+    said = c.post(f'/api/mcp?task={w.tid}', headers=hdr, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
+        'name': 'ask_owner', 'arguments': {'questions': [{'question': 'Should the next post name the finance team?'}]}}}).json()
+    assert 'waits for his press' in json.dumps(said) and w.waiting() == [a], said
+    assert [r['ReviewId'] for r in w.s.waiting_reviews() if r.get('TaskId') == w.tid] == [a], 'every list of what waits on him: one card'
+    assert w.s.waiting_on_owner(w.tid)['ReviewId'] == a
+    assert [x['rids'] for x in card.waiting(w.s, w.tid, asks=False, trust=False) if x['front']] == [[a]], 'the one in front is the one he sees'
+
+
+def test_a_restart_keeps_the_queue_in_order_and_shows_nothing_twice(w, tmp_path):
+    from taskuary import cardqueue, server
+    from taskuary.store import SQLiteStore
+    a, b = separate(w); w.says('Two posts are set up.'); w.read()
+    s2 = SQLiteStore(str(tmp_path / 'taskuary.db')); cardqueue._SEEN.clear()
+    with mock.patch.object(server, 'store', s2):
+        assert [u['rids'] for u in cardqueue.state(s2, w.tid)['units']] == [[a], [b]] and cardqueue.queued(s2, w.tid) == {b}
+        assert drawn(w.read()) == [('card', a, 'pending')]
+
+
+@pytest.mark.parametrize('met,woken', [(True, 0), (False, 1)])
+def test_a_codex_turn_that_ends_under_a_card_that_waits_keeps_its_facts_draws_nothing_and_its_press_wakes_by_them(w, met, woken):
+    """The owner's ruling, 2026-12-02: a card that waits is never pushed down. Codex's calls do not block, so its turn ends while its card still
+    waits: its end_turn is kept - whether its job is met still decides who his press wakes - and nothing of it is drawn under the card."""
+    from taskuary import agenttools, general, workerstate as ws
+    a = w.post(text='The ledger portal is live.')
+    said = agenttools.call(w.s, w.tid, 'end_turn', {'did': 'The portal post is set up.', 'on_you': [], 'nothing_left': met}, {})
+    assert 'Kept; card' in said and f'rv{a}' in said and 'nothing drawn' in said, said
+    reply, summ = general.read_summary(w.s, w.tid, general.with_marks(w.tid, ''))           # ...its turn's end, filed as every road files it
+    assert reply == '' and summ['held'] and summ['nothing_left'] is met, (reply, summ)
+    general.file_summary(w.s, w.tid, summ); ws.record(w.s, w.tid, 'run1', 'turn_end', text='', source='api')
+    assert 'The portal post is set up.' not in json.dumps(w.read()), 'nothing of its end is drawn'
+    assert w.press(a)['ok'] and len(w.woken) == woken, ('job met: nobody woken' if met else 'job unmet: woken once', w.woken)
+
+
+def test_the_browser_a_turn_left_under_a_card_closes_once_his_last_press_ends_the_row(w):
+    """Walk 5: the page a post went up on stood open after his last press - the turn had ended under the card, and no turn came after it."""
+    import threading
+    from taskuary import browserview
+    a = w.post(text='The ledger portal is live.'); shut = []
+    with mock.patch.dict(browserview.LEFT, {w.tid: 'run1'}), mock.patch.object(browserview, 'done_with', lambda st, t, sid: shut.append((t, sid))):
+        assert w.press(a, 'reject')['ok']
+        for t in [t for t in threading.enumerate() if t.name == f'tidy-row-{w.tid}']: t.join(5)
+    assert shut == [(w.tid, 'run1')] and w.woken == [], (shut, w.woken)

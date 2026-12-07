@@ -3,6 +3,7 @@ import argparse, os, socket, subprocess, threading, webbrowser
 import uvicorn
 from .timewords import plural
 from . import __version__, config, launchkey
+from .sandbox import inside
 try: import tomllib
 except ImportError: import tomli as tomllib  # py3.10
 try: import winreg as _winreg           # here, not in open_when_ready's thread, which must import nothing
@@ -157,6 +158,9 @@ def session() -> tuple:
     tok, tid = os.environ.get('TASKUARY_TOKEN') or '', os.environ.get('TASKUARY_TASK') or ''
     if m := launchkey.STRANGER_TOKEN.fullmatch(tok): return True, int(m[1])
     if not launchkey.in_session(): return False, None
+    # ...INSIDE THE WALL the home is shut to it (sandbox.inside), so no token there was readable: the one it holds is the one it was handed,
+    # every act goes over HTTP where the server's scope decides, and an in-process read of the home is the OS's to refuse
+    if inside(): return True, (None if tok else int(tid) if tid.isdigit() else 0)
     try: shared = (config._read().get('server') or {}).get('agent_token')
     except Exception: shared = None
     if token_matches(tok, shared) and (not tid or tid.isdigit() and not _stranger_task(int(tid))): return True, None
@@ -378,7 +382,7 @@ def main():
     ap.add_argument('--only', action='store_true', help="with --reply: to that mail's sender alone, nobody copied (something sensitive)")
     ap.add_argument('--cc', action='append', default=None, metavar='ADDRESS', help='who else is copied (repeat for more): with --reply, instead of the thread; with --draft, on that email')
     ap.add_argument('--guessed', action='append', default=None, metavar='ADDRESS', help='with --draft: an address on it you guessed (none on record) - the card says so')
-    ap.add_argument('--why-to', default='', metavar='LINE', help='with --reply: one line on why it goes to whom it goes, when it is not the plain reply all')
+    ap.add_argument('--why', '--why-to', dest='why', default='', metavar='LINE', help='with --reply: your note to the owner, shown on the card over its words')
     ap.add_argument('--subject', default='', help="the subject line; with --remember, what the fact is about in a few words (\"meeting hours\") - "
                                                   'the same subject as a line it corrects, which it then replaces')
     # ...and a BATCH's items (batch.py): one finding per item, as the agent finishes each
@@ -477,7 +481,7 @@ def main():
                                           'agent': who, 'files': files, 'cc': args.cc or [], 'mailbox': args.sender,
                                           'guessed': args.guessed or [], 'then': args.then}, stranger) if drafting
                else _post('/api/agent/reply', {'task_id': int(tid), 'text': text, 'agent': who, 'files': files, 'follow_up': args.follow_up,
-                                                'to': args.to, 'answers': args.answers, 'only': args.only, 'cc': args.cc, 'why_to': args.why_to,
+                                                'to': args.to, 'answers': args.answers, 'only': args.only, 'cc': args.cc, 'why': args.why,
                                                 'then': args.then}, stranger))
         if not got: return
         r, out = got
@@ -487,7 +491,7 @@ def main():
         # coding walk, 2026-11-12: told "waiting on the owner to approve and send it", it said so over the card, and again the turn after)
         from .selfclose import card_said
         if text or not out.get('ok'): print(out.get('says') or ("saved on the task as its result." if out.get('saved') == 'result'
-                                            else f"{'email' if drafting else 'reply'}{to} {'sent' if out.get('sent') else 'saved on the task'}. {card_said(out)}" if out.get('ok')
+                                            else f"{'email' if drafting else 'reply'}{to} {'sent' if out.get('sent') else 'saved on the task'}. {card_said(out, files)}" if out.get('ok')
                                             else f"not saved: {out.get('why') or out.get('detail') or r.text[:200]}"))
         if out.get('ok') and out.get('people'):
             print(f"this task has more than one person on it ({', '.join(out['people'])}) - if it is meant for someone else, save it again with --to <name or address>")
@@ -605,8 +609,7 @@ def main():
                                         'agent': os.environ.get('TASKUARY_AGENT') or 'agent'}, stranger)
         if not got: return
         r, out = got
-        print(f"{'ticked' if out.get('done') else 'unticked'}: {out.get('text')}" if out.get('ok')
-              else f"not ticked: {out.get('detail') or r.text[:200]}")
+        print(out.get('says') if out.get('ok') else f"not ticked: {out.get('detail') or r.text[:200]}")
         return
     if args.done is not None:
         import os, sys
@@ -631,7 +634,7 @@ def main():
     if args.search is not None or args.message is not None: return _history(args, stranger)
     if args.memory is not None: return _memory(args, stranger)
     if args.sign_form: return _sign_form(args, stranger)
-    if args.note and stranger is not None:
+    if args.note and (stranger is not None or inside()):
         # a stranger's note: through the board door, which pins it to the token's own task (B2 keeps it off the others' seeds)
         import os, sys
         try: sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -650,21 +653,29 @@ def main():
         from .store import SQLiteStore, task_ref
         try: sys.stdout.reconfigure(encoding='utf-8', errors='replace')
         except (AttributeError, OSError): pass
-        store = SQLiteStore(config.db_path())
+        # ...INSIDE THE WALL the store is shut to this process (sandbox.inside): the Hub and the wall through the server's own doors
+        store = None if inside() else SQLiteStore(config.db_path())
         cwd = os.environ.get('TASKUARY_CWD') or os.getcwd()
         who = os.environ.get('TASKUARY_AGENT') or 'agent'
         tid = os.environ.get('TASKUARY_TASK')
+        def hub(path, body):
+            got = _post(path, body, stranger)
+            if got and got[0].status_code != 200: print(f"not done: {got[1].get('detail') or got[0].text[:200]}")
+            return got[1] if got and got[0].status_code == 200 else None
         if args.upvote or args.downvote or args.comment:
+            from urllib.parse import quote
             from . import handbook
             lid = args.upvote or args.downvote or args.comment
+            def comment(): return store.lore_comment(lid, args.body.strip()[:handbook.BODY_MAX], who) if store else                 hub(f'/api/hub/{lid}/comment', {'body': args.body.strip()[:handbook.BODY_MAX], 'author': who})
             try:
                 if args.comment:
                     if not args.body.strip(): print('nothing to add - put the text in --body'); return
-                    if not store.lore_get(lid): print(f'no Hub entry #{lid}'); return
-                    store.lore_comment(lid, args.body.strip()[:handbook.BODY_MAX], who)
-                    print(f'added to #{lid}'); return
-                p = handbook.vote(store, lid, 1 if args.upvote else -1, who)
-                if args.downvote and args.body.strip(): store.lore_comment(lid, args.body.strip()[:handbook.BODY_MAX], who)
+                    if store and not store.lore_get(lid): print(f'no Hub entry #{lid}'); return
+                    if comment() is not None: print(f'added to #{lid}')
+                    return
+                p = handbook.vote(store, lid, 1 if args.upvote else -1, who) if store else                     hub(f"/api/hub/{lid}/vote?up={'true' if args.upvote else 'false'}&by={quote(who)}", {})
+                if p is None: return
+                if args.downvote and args.body.strip(): comment()
             except ValueError as e: print(str(e)); return
             print(f"#{lid} is now {p['Score']:+d}" + (' - removed from the Hub' if p['Status'] == 'downvoted' else ''))
             return
@@ -673,9 +684,11 @@ def main():
             if len(' '.join(args.why_earned.split())) < 20:
                 print('not filed: --why-earned must name the substantial investigation, tests, or reasoning behind this Hub post')
                 return
-            try: p = handbook.post(store, args.learned, args.body, args.topic, args.kind if args.kind in handbook.KINDS else 'howto',
-                                   who, int(tid) if str(tid).isdigit() else None, cwd, why_earned=args.why_earned)
+            kind = args.kind if args.kind in handbook.KINDS else 'howto'
+            try: p = handbook.post(store, args.learned, args.body, args.topic, kind, who, int(tid) if str(tid).isdigit() else None, cwd,
+                                   why_earned=args.why_earned) if store else                      hub('/api/hub', {'title': args.learned, 'body': args.body, 'topic': args.topic, 'kind': kind, 'author': who, 'why_earned': args.why_earned})
             except ValueError as e: print(f'not filed: {e}'); return
+            if p is None: return
             if p.get('merged'): print(f"The Hub already says this - #{p['LoreId']} upvoted, now {p['Score']:+d}: {p['Title']}")
             else: print(f"filed in the Hub under {p['Topic']} as #{p['LoreId']}: {p['Title']}")
             return
@@ -684,7 +697,7 @@ def main():
             except ValueError as e: print(f'not posted: {e}'); return
             print(f"posted to the wall as {n['Agent']} [{n['Kind']}]")
             return
-        if args.all:
+        if args.all and store:
             rows = store.notes(bb.norm(cwd), 40, rolled=True)
             if agent: rows = bb.without_strangers(store, rows)     # the history, as a session reads it: no stranger's task's words
         else:
@@ -701,7 +714,7 @@ def main():
             try:
                 response = requests.get(f'{base.rstrip("/")}/api/board/notes', timeout=5,
                                         headers={'X-Taskuary-Token': token} if token else {},
-                                        params={'cwd': cwd, 'limit': 20})
+                                        params={'cwd': cwd, 'limit': 20, **({'limit': 40, 'all': True} if args.all else {})})     # ...--all here only inside the wall
                 response.raise_for_status()
                 payload = response.json()
                 if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
@@ -758,7 +771,9 @@ def main():
         else: print(f'Taskuary is not running at {url} - start it with `taskuary`, then ask again.')
         return
     if _busy(host, port):
-        if _is_taskuary(url):
+        # ...never for --demo (the owner, 2026-12-05: "still can't see the demo"): his own app on the port was opened in its place - a demo
+        # serves its throwaway home on a port of its own
+        if _is_taskuary(url) and not args.demo:
             # don't crash into 'address already in use' - reuse the running instance, signed in with a key it hands us
             print(f'Taskuary is already running at {url} - opening it.')
             if not args.no_browser: _open_private(launchkey.remote_link(url, config.home()))

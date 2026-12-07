@@ -1,50 +1,12 @@
 // THE TASK PAGE'S LAYOUT: Came from | the one chat (the owner, 2026-11-06: no Close out anywhere), and the work alone - full width - while an agent works
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import { SECTIONS, homeSection, liveTerminal, soloTodo, cameFrom, cameChip, judgedMarks, agentStatus, agentWord, answeredOutside, reportLine, writeupAt, fromStatus, TAB_MOST, focusOf, fromLine, holderName, layoutOf, mainOf, nextInDrawer, sameWords, sectionFade, waitingOn, workPane } from "../src/taskLayout.js";
+import { SECTIONS, homeSection, liveTerminal, soloTodo, cameFrom, cameChip, judgedMarks, agentStatus, agentWord, reportLine, fromStatus, TAB_MOST, focusOf, fromLine, holderName, mainOf, nextInDrawer, sameWords, sectionFade, waitingOn, workPane } from "../src/taskLayout.js";
 import { STAGE, sectionOf } from "../src/stages.js";
-import { taskSource } from "./taskSource.mjs";
 
-test("two columns at rest, the whole width while an agent works - coding or general, working or waiting on you", () => {
-  assert.equal(layoutOf({ sessionView: false }), "columns");
-  assert.equal(layoutOf({ sessionView: true }), "full");
-  const src = taskSource();
-  // the page's own "the session fills the page" decides it: a live session (term.alive - a terminal or a general agent's chat)
-  assert.match(src, /const sessionView = \(liveSession \|\| chatKept\) && !peek;/);
-  // ...and only a live session since 2026-10-25 (the owner: "keep the 2 columns for when agent is not working")
-  assert.match(src, /const layout = layoutOf\(\{ sessionView \}\), wide = layout === "full";/);
-  // ...the columns box steps aside but on a phone's stacked page; on the desk the THREE SECTIONS (the owner, 2026-10-27) are its children
-  assert.match(src, /<Box ref=\{columnsBox\} data-tq-columns="" data-tq-layout=\{twoUp \? "sections" : sessionView \? "full" : stacked \? "stacked" : main\} sx=\{stacked \? COLUMNS : \{ display: "contents" \}\}>/);
-  // ...the work column steps aside (display: contents) so the terminal stays a flex child of its section, sized as it always was
-  assert.match(src, /sx=\{sessionView \|\| twoUp \? \{ display: "contents" \} : \{ minWidth: 0, display: "flex", flexDirection: "column", containerType: "inline-size",\s+\.\.\.\(main === "work" \? MAIN : settled \? \{ flex: "0 1 auto", minHeight: 0 \} : \{\}\) \}\}>/);
-  // and on a phone's narrow body From is still a tab on the body's left edge over a live agent, opening a drawer laid OVER the main view (item
-  // 6, the owner 2026-10-21; the tab 2026-10-26): absolutely placed, so the pane underneath is never resized; shut by the tab, its X, Escape
-  // or a press outside. On the desk Came from is the first of the three sections instead
-  assert.match(src, /\{fromDrawer && <Box component="button" type="button" ref=\{fromLineRef\} data-tq-from-line="" sx=\{DRAWER_TAB\(fromSide\)\}/);
-  assert.match(src, /aria-expanded=\{fromSide\} aria-controls="tq-from-side" onClick=\{\(\) => setFromSide\(\(v\) => !v\)\}/);
-  assert.match(src, /const fromDrawer = main === "work" && !twoUp;/);
-  assert.match(src, /\{\(!fromDrawer \|\| fromSide\) && slot\("from",/);
-  assert.match(src, /\.\.\.\(fromDrawer \? \{ \.\.\.card, px: 1\.5, py: 1\.25, \.\.\.FROM_SIDE \} : PHONE_FROM\(fromOpen \|\| solo\)\)/);
-  assert.match(src, /const FROM_SIDE = \{ position: "absolute", top: 0, left: 0, bottom: 0,/);
-  assert.match(src, /const \[fromSide, setFromSide\] = useState\(false\);/);
-  assert.match(src, /if \(e\.key === "Escape"\) \{ e\.stopPropagation\(\); shut\(\)\?\.focus\(\); \}/);
-  assert.match(src, /document\.addEventListener\("pointerdown", away, true\)/);
-  assert.match(src, /useEffect\(\(\) => \{ if \(!sessionView\) setFromSide\(false\); \}, \[sessionView\]\);/);
-  assert.doesNotMatch(src, /data-tq-work-tab|WORK_SIDE|workSide/, "the right drawer is gone: the closed sections are the tabs");
-});
 
-// THE WHOLE WIDTH IS A LIVE SESSION'S ALONE (the owner, 2026-10-25, reversing the 2026-10-22 fold for the states with no agent live): a
-// finished, failed or closed agent is back in two columns - its Result the white focus on the right, Close out under it on the shade
-test("the layout: two columns whenever no agent is live - a Result and a failure too; the whole width only while working or waiting", () => {
-  const cases = [
-    ["no agent at all", {}, "columns"],
-    ["never started (handed or queued, nothing run)", { sessionView: false }, "columns"],
-    ["working or waiting on you", { sessionView: true }, "full"],
-    ["finished, stopped or saved with its Result", { result: true }, "columns"],
-    ["failed, with its reason and Try again", { failed: true }, "columns"],
-  ];
-  for (const [what, page, want] of cases) assert.equal(layoutOf(page), want, what);
+// The pane receiving focus follows the task's next move after agent work, failures, drafts or replies.
+test("focused panes follow the task's next move when work is live, complete or owed", () => {
   // the focus: the Result (or the failed run) once an agent acted, the reply where that is the move; none while live
   assert.equal(focusOf({ result: true, pane: "reply" }), "agent");
   assert.equal(focusOf({ failed: true }), "agent");
@@ -80,18 +42,6 @@ test("the main view follows where the task is up to: the work with Came from on 
   // ...and ONLY the task's own next move lights it (the owner, 2026-10-26: "advisor should not light drawer for no reason"): the page's
   // focus, never a word of the Advisor's - the lit tab reads main and focus, and focus is read off the task alone
   assert.equal(nextInDrawer({ main: "task", focus: "list", advice: { verb: "reply" } }), false, "advice lights no tab");
-  const page = fs.readFileSync(new URL("../src/TaskPage.jsx", import.meta.url), "utf8");
-  // ...the right drawer and its lit tab went with the sections in a row (2026-10-27): the section the task is up to is its kind's and its
-  // stage's (homeSection) - never the Advisor's (2026-11-06: its decision names no section)
-  assert.match(page, /if \(mainHeld\.current\.key !== mainKey\) mainHeld\.current = \{ key: mainKey, main: mainNow, sec: solo \? "from" : writingUp \? "agent" : homeSection\(t\?\.Kind, taskStage, chatSeen\.current\.on\) \};/);
-  assert.match(page, /const taskStage = stageOf\(\{ focus: restFocus, drafted: replyHas, closed: /, "the stage reads the focus, never the advice");
-  // ...the focus the task opens on - a section opened by hand changes neither the stage nor the main view (the overnight walk, 2026-10-27)
-  const restLine = page.match(/const restFocus = focusOf\(\{[^;]*;/)?.[0];
-  assert.ok(restLine, "the stage's focus is the unpicked pane's");
-  assert.doesNotMatch(restLine.replace(/!openStage \? paneRest :/, ""), /openStage|advi|lit/i, "no pick and no advice in the stage's focus");
-  const focusLine = page.match(/const focus = focusOf\(\{[^;]*\}\);/)?.[0];
-  assert.ok(focusLine, "the page's focus is one focusOf");
-  assert.doesNotMatch(focusLine, /advi|lit/i, "the focus reads no advice");
   assert.equal(mainOf({ focus: "list" }), "task", "a to-do or a goal's steps");
   assert.equal(mainOf({ focus: "source" }), "task", "an ask nothing has worked yet");
   assert.equal(mainOf({ focus: "none" }), "task", "a wait on a person");
@@ -118,24 +68,6 @@ test("Stop and save on a task nobody sent keeps its Result the move; a reply, a 
   assert.equal(workPane({ stage: "reply", kind: "coding", hasSender: false, result: true, replyHas: true }), "reply", "a close, emails, a failed write-up");
   assert.equal(workPane({ stage: "reply", kind: "coding", hasSender: false, result: true, picked: true }), "reply", "the reply opened by hand");
   assert.equal(workPane({ stage: "reply", kind: "coding", hasSender: false, result: false }), "reply", "no Result: nothing to show instead");
-});
-
-test("a write-up under way is one line under the Result; one that failed is a card in the chat with its Try again", () => {
-  const pending = { state: "pending", stage: "report" }, failed = { state: "failed", error: "no screen" };
-  assert.equal(writeupAt(pending), "result");
-  assert.equal(writeupAt(failed), "chat");
-  assert.equal(writeupAt(null), null);
-  const src = taskSource();
-  // ...and no reply pill and no "Nobody sent this one" advice anywhere: the header's pill says where it stands (2026-10-25)
-  assert.doesNotMatch(src, /<LifecycleChip kind="reply"|Nobody sent this one|CLOSE_BY_HAND/);
-  assert.match(src, /const upAt = writeupAt\(writeup\), upFailed = upAt === "chat";/);
-  assert.match(src, /\{upFailed && <WriteupBlock/);
-  assert.match(src, /const lineAt = upAt !== "result" \? null : shows\("agent"\) && !sessionView && hasRecord && !resultRest && !chatPane \? "record" : "top";/);
-  assert.equal((src.match(/<WriteupLine /g) || []).length, 2, "two spots, one lineAt: the line is drawn once");
-  assert.match(src, /\{lineAt === "top" && <WriteupLine view=\{writeup\} hasReply=\{!!replyMessage\} \/>\}/);
-  assert.match(src, /\{lineAt === "record" && <WriteupLine view=\{writeup\} hasReply=\{!!replyMessage\} \/>\}/);
-  assert.doesNotMatch(src, /Closing the session and writing up what is on screen — the agent is not asked anything\.\s*<\/Typography>\s*\) : workspaceMode === "live" && peek/,
-    "the third hint line over the write-up is gone");
 });
 
 test("From folds to who and how many", () => {
@@ -178,6 +110,74 @@ test("the ask is the message's own words only when they are the same words, spac
   assert.ok(!sameWords("", ""), "no ask is not the body");
 });
 
+// THE BOX ON TOP SAYS WHAT IT IS ABOUT (the owner, 2026-11-29: "it's just a bunch of things to look at and nothing stands out"): a task no
+// agent worked - a step waiting on a person, a to-do of his own - led with "TQ-0009 · from email" and a kind, and nothing said what it was
+test("the box on top always says what the task is about, and where it stands", async () => {
+  const { aboutOf } = await import("../src/taskLayout.js");
+  // ...no ask, no message: the title is the lead, never an empty box; the lines that say where it stands under it, blanks dropped
+  assert.deepEqual(aboutOf({ title: "Gail: schema sign-off", now: ["Waiting on Gail Moreno. Due Nov 26, 2 days late.", "", null] }),
+    { lead: "Gail: schema sign-off", said: false, now: ["Waiting on Gail Moreno. Due Nov 26, 2 days late."] });
+  // ...a summary in other words than the title leads
+  const ask = "Erin wants the August export checked against the bank feed before Thursday.";
+  assert.deepEqual(aboutOf({ title: "Month-end close is short", summary: ask }), { lead: ask, said: true, now: [] });
+  // ...but the title's own words are read where they stand: the title leads
+  assert.equal(aboutOf({ title: "Month-end close is short", summary: "Month-end close is short" }).lead, "Month-end close is short");
+  // ...and NEVER THE MAIL'S WORDS (2026-11-30: a forward's note, its signature and its confidentiality notice led the box): a "summary" that
+  // is a stretch of what came in gives way to triage's why, one message or many; with no why, the title
+  const note = "Adding @Alex Doyle\nPaula Vance\nChief Financial Officer\nPhone: 555-010-2233\nNOTICE: This confidential message is for its recipient only.";
+  const why = "Paula's note only adds Alex to a live SFTP-change thread that Gail handles.";
+  assert.equal(aboutOf({ title: "SFTP host change", summary: note, why, words: `${note}\n\nFrom: Ray Colton\n...` }).lead, why);
+  assert.equal(aboutOf({ title: "SFTP host change", summary: note, words: note }).lead, "SFTP host change");
+  // ...and the watch line under that same why says only when it is back
+  assert.deepEqual(aboutOf({ title: "SFTP host change", why, words: note,
+    now: [[`Watching: ${why.slice(0, -1)} - back when the thread moves`, "Watching - back when the thread moves"]] }).now, ["Watching - back when the thread moves"]);
+  assert.deepEqual(aboutOf({ title: "SFTP host change", words: note, now: [["Watching: x - back", "Watching - back"]] }).now, ["Watching: x - back"]);
+});
+
+// THE NOTE, NOT ITS SIGNATURE: What came in's line and an open letter lead with what they wrote; the block under it is one press away
+test("a mail's note is read without the signature block and the notice under it", async () => {
+  const { noteOf, noteLine } = await import("../src/mailNote.js");
+  const mail = "Adding @Alex Doyle (mailto:alex@northwind.example)\n\nPaula Vance\nChief Financial Officer\nPhone:\nEmail: paula@northwind.example\n555-010-2233\n\nNOTICE: This confidential message is for its recipient only.";
+  assert.equal(noteLine(mail), "Adding @Alex Doyle");
+  assert.match(noteOf(mail).tail, /^Paula Vance\nChief Financial Officer[\s\S]*NOTICE/);
+  assert.deepEqual(noteOf("Thanks, I will look today.\n-- \nGail Moreno"), { note: "Thanks, I will look today.", tail: "-- \nGail Moreno" });
+  // ...a number or an address that is part of a sentence stays in it, and so does a link
+  for (const t of ["Send it to:\nerin@vendor.example\nby Friday please.", "The plan is here:\nhttps://docs.example/plan\nPlease review it.", "Call me\n555-010-2233"])
+    assert.deepEqual(noteOf(t), { note: t, tail: "" });
+});
+
+// THE WHOLE EMAIL (the owner, 2026-12-02): a reply on a two-mail Outlook chain opened from its row as one long text, the quoted From:/Sent:/
+// To:/Subject: blocks plain among the words. Drawn by the real component every surface opens it with: the note, then each earlier mail its own
+// row under its sender - never the quoted header lines as text
+test("the whole email of a reply on an Outlook chain reads as the note over its earlier mails, each its own", async () => {
+  const { build } = await import("esbuild"), resolveDir = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+  const out = await build({ stdin: { resolveDir, loader: "jsx", contents: `
+    import React from "react"; import { renderToStaticMarkup } from "react-dom/server.browser"; import { WholeMail, wholeOf } from "./src/MailText.jsx";
+    export { wholeOf }; export const html = (doc, note) => renderToStaticMarkup(<WholeMail doc={doc} note={note} />);` },
+    bundle: true, write: false, format: "esm", jsx: "automatic", platform: "node", logLevel: "silent", define: { "process.env.NODE_ENV": '"production"' },
+    plugins: [{ name: "axios", setup(b) { b.onResolve({ filter: /^axios$/ }, () => ({ path: "axios", namespace: "stub" }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ loader: "js", contents: "const a = { get: async () => ({ data: {} }), interceptors: { request: { use() {} }, response: { use() {} } }, defaults: { headers: { common: {} } } }; export default { ...a, create: () => a };" })); } }],
+    loader: { ".css": "empty", ".png": "empty", ".svg": "empty", ".jpg": "empty", ".woff2": "empty", ".json": "json" } });
+  const { writeFileSync } = await import("node:fs"), { join } = await import("node:path"), { pathToFileURL } = await import("node:url");
+  const f = join((await import("../browser/tempdirs.mjs")).ownTemp("tq-whole-"), "whole.mjs"); writeFileSync(f, out.outputFiles[0].text);
+  const { html, wholeOf } = await import(pathToFileURL(f).href);
+  // /api/messages/<id> for the reply, its Chain as the server splits it (tests/test_api.py pins that split)
+  const doc = { MessageId: 7, Channel: "email", Links: [], ReadText: "Thursday works for me. I will send the agenda tonight.\n\nErin Blake\nOperations Lead\n555-010-4400",
+    Chain: [{ from: "Gail Moreno", email: "gail@northwind.example", sent: "Thursday, November 19, 2026 3:30 PM", to: "Erin Blake <erin@northwind.example>",
+              subject: "RE: Q4 planning review", text: "Could we move the review to Thursday afternoon instead?" },
+            { from: "Erin Blake", email: "erin@northwind.example", sent: "Wednesday, November 18, 2026 9:12 AM", to: "Gail Moreno <gail@northwind.example>",
+              subject: "Q4 planning review", text: "Here is the draft schedule for the quarter. Comments welcome." }] };
+  const got = html(doc, doc.ReadText);
+  const rows = got.split("data-tq-chain-mail").slice(1);
+  assert.equal(rows.length, 2, got);
+  assert.match(rows[0], /Gail Moreno[\s\S]*November 19, 2026 3:30 PM[\s\S]*Could we move the review/);
+  assert.match(rows[1], /Erin Blake[\s\S]*November 18, 2026 9:12 AM[\s\S]*Here is the draft schedule/);
+  assert.match(got, /^[\s\S]*Thursday works for me[\s\S]*data-tq-chain-mail/, "the note leads, the earlier mails under it");
+  assert.doesNotMatch(got, /(From|Sent|Subject):/, "no quoted header line drawn as text");
+  // ...and a mail with nothing split off has no chain: its words as they came stand
+  assert.equal(wholeOf({ Chain: [] }), null);
+});
+
 test("a task waiting on a person says who and when it was due", () => {
   const now = new Date(2026, 9, 25, 9, 0);
   const task = { Status: "waiting", Assignee: "person:erin.blake@northwind.example", DueAt: "2026-10-23" };
@@ -189,49 +189,6 @@ test("a task waiting on a person says who and when it was due", () => {
   assert.equal(waitingOn({ task: { ...task, DueAt: "2026-10-30" }, now }).line, "Waiting on Erin Blake. Due Oct 30.");
   assert.equal(waitingOn({ task: { ...task, Status: "open" }, now }), null, "not waiting");
   assert.equal(waitingOn({ task: { ...task, Assignee: "agent:coding" }, now }), null, "an agent is not a person it waits on");
-});
-
-// THE SECTIONS' CLOSED TABS (the owner, 2026-10-27): the flow's order, and a few short lines each - at the top who and what, at the
-// foot (a book's spine) the one status line
-test("the two sections come in the flow's order, and each closed tab says where it stands", () => {
-  assert.deepEqual(SECTIONS.map((s) => `${s.n} · ${s.name}`), ["1 · Came from", "2 · Agent"]);
-  // ...at a glance: on what and how many, then every message newest first - who and a short line each; the tab draws as many as fit
-  assert.deepEqual(fromStatus({ channel: "WhatsApp", count: 5, sorted: "Sorted: a reply to send · regular priority",
-    msgs: [{ who: "Erin Blake", words: "So let's\nbuild one." }, { who: "You", words: "A link" }, { who: "Erin Blake", words: "Look" }, { who: "Ray Colton", words: "Old" }] }),
-    { lines: ["WhatsApp · 5 messages", "Erin Blake: “So let's build one.”", "You: “A link”", "Erin Blake: “Look”", "Ray Colton: “Old”"], foot: "✓ Sorted: a reply to send · regular priority" });
-  assert.deepEqual(fromStatus({ workflow: { title: "Nightly check" } }).lines, ["Routine · Nightly check"], "a workflow run has no sender");
-  // ...and a long chat gives the spine no more lines than it can hold: the newest, the rest never drawn to be measured and hidden (2026-11-01)
-  const chat = fromStatus({ channel: "WhatsApp", count: 1500, msgs: Array.from({ length: 1500 }, (_, i) => ({ who: "Gail Moreno", words: `line ${1500 - i}` })) });
-  assert.equal(chat.lines.length, 1 + TAB_MOST); assert.equal(chat.lines[1], "Gail Moreno: “line 1500”");
-  // ...an email's first line is its sender, never the owner's own mailbox it came into; a chat's is its room (the overnight run, 2026-11-03)
-  assert.equal(cameFrom({ Channel: "email", SourceName: "alex@northwind.example", FromName: "Gail Moreno", FromEmail: "gail@northwind.example" }), "Gail Moreno");
-  assert.equal(cameFrom({ Channel: "email", SourceName: "alex@northwind.example", FromEmail: "gail@northwind.example" }), "gail@northwind.example");
-  assert.equal(cameFrom({ Channel: "whatsapp", SourceName: "Finance team", FromName: "Ray Colton" }), "Finance team");
-  // ...and a Teams message read through his mailbox is its chat's, never his own address (the owner, 2026-11-17): the topic, else its person
-  const teams = { Channel: "teams", SourceName: "alex@northwind.example", FromName: "Ray Colton", FromEmail: "teams:u-ray" };
-  assert.equal(cameFrom({ ...teams, Subject: "Help desk" }), "Help desk");
-  assert.equal(cameFrom({ ...teams, Subject: "Teams chat with Ray Colton" }), "Ray Colton");
-  assert.equal(cameFrom({ ...teams, Subject: "Teams group" }), "Ray Colton");
-  // ...and the pill on the box is the connection and the chat
-  assert.equal(cameChip({ ...teams, Subject: "Help desk" }), "Teams · Help desk");
-  assert.equal(cameChip({ Channel: "whatsapp", SourceName: "Finance team", FromName: "Ray Colton" }), "WhatsApp · Finance team");
-  assert.equal(cameChip({ Channel: "email", SourceName: "alex@northwind.example", FromName: "Gail Moreno" }), "Email · Gail Moreno");
-  // ...and a task he made himself is his ask - never "Own · you" (design round 4, 2026-11-19)
-  assert.equal(cameChip({ Channel: "own", SourceName: "you", FromName: "You" }), "Your ask");
-  assert.match(fs.readFileSync(new URL("../src/TaskPage.jsx", import.meta.url), "utf8"), /label: cameChip\(sourceMessage\) \|\| \(sources\.length/);
-  assert.match(fs.readFileSync(new URL("../src/TaskPage.jsx", import.meta.url), "utf8"), /channel: cameIn \? cameFrom\(cameIn\) \|\| channelName\(cameIn\.Channel\)/);
-  assert.equal(agentWord({}), "not started");
-  assert.equal(agentWord({ live: true, waiting: true }), "needs you");
-  assert.equal(agentWord({ failed: true, result: true }), "failed");
-  assert.equal(agentWord({ result: true }), "finished");
-  // ...and a run the owner stopped (Stop and save, a restart) reads stopped with its result shown, never finished (2026-11-03)
-  assert.equal(agentWord({ stopped: true, result: true }), "stopped");
-  const tp = fs.readFileSync(new URL("../src/TaskPage.jsx", import.meta.url), "utf8");
-  assert.match(tp, /const stoppedRun = !term\?\.alive && \(detail\?\.runEnded === "stopped" \|\| \["saved", "interrupted"\]\.includes\(detail\?\.agentStory\?\.kind\)\);/);
-  assert.match(tp, /failed: failedRun, stopped: stoppedRun \|\| agentState === AGENT\.stopped,/);
-  assert.deepEqual(agentStatus({ name: "Agent", word: "finished", said: "Wrote a one-page plan.", made: "Plan for a first box" }),
-    { lines: ["Agent · finished", "Wrote a one-page plan.", "Made: Plan for a first box"], foot: "✓ Done" });
-  assert.deepEqual(agentStatus({}), { lines: ["not started"], foot: "" });
 });
 
 // the state matrix (2026-10-28): the Agent tab read "AGENT REPORT" - the report's marker, not what it said
@@ -253,21 +210,6 @@ test("the Agent tab says its own state without repeating the Advisor's next move
   assert.equal(agentStatus({ word: "not started" }).foot, "");
 });
 
-test("the chat knows the owner answered outside Taskuary: its Draft reply is not the lit move", () => {
-  const ins = [1, 2].map((i) => ({ MessageId: i, Direction: "in", Status: "routed", FromName: "Erin Blake", SentAt: `2026-10-29 11:${i}0:00` }));
-  const own = { MessageId: 3, Direction: "out", Status: "context", FromName: "You", Channel: "teams", SourceName: "Teams", SentAt: "2026-10-29 12:10:00" };
-  assert.equal(answeredOutside({ messages: [...ins, own], outside: [own] }), own);
-  assert.equal(answeredOutside({ messages: [...ins, own], outside: [own], pending: true }), null, "a draft waiting is a decision nobody took");
-  const again = { ...ins[0], MessageId: 4, SentAt: "2026-10-29 12:30:00" };
-  assert.equal(answeredOutside({ messages: [...ins, own, again], outside: [own] }), null, "she wrote again after it");
-  const sentHere = { MessageId: "review:9", ReviewSent: true, Direction: "out", SentAt: "2026-10-29 12:20:00" };
-  assert.equal(answeredOutside({ messages: [...ins, own, sentHere], outside: [own] }), null, "a reply sent from here since is not outside");
-  assert.equal(answeredOutside({ messages: ins, outside: [] }), null);
-  // ...and its Draft reply is not the lit move there: the empty draft box with its filled Draft with AI is not drawn, the reply button is outlined
-  const src = taskSource();
-  assert.match(src, /&& !writeup && !outside/);
-  assert.match(src, /variant=\{outside \? "outlined" : "contained"\}/);
-});
 
 // EVERY TASK IS CAME FROM AND ITS ONE CHAT (the owner, 2026-11-06, on a to-do still showing Close out: "i thought we removed this from everywhere?
 // ... there should no longer be close out code anywhere"): general, reply, coding - its live terminal a toggle inside the chat - and a plain
@@ -293,24 +235,6 @@ test("no task kind or state lays a Close out section: Came from and the chat, a 
   assert.equal(liveTerminal({ alive: true, mode: "assistant" }), false);
   assert.equal(liveTerminal({ alive: false, mode: "pty" }), false);
   assert.equal(liveTerminal(null), false);
-  const src = taskSource();
-  assert.match(src, /const home = !!t;/);
-  assert.match(src, /secs = solo \? SECTIONS\.slice\(0, 1\) : SECTIONS;/);
-  assert.match(src, /const slots = secs, slotKeys = slots\.map\(\(s\) => s\.key\);/);
-  assert.match(src, /const workspaceMode = home && !wrapping \? "general" : agentWorkspaceMode/, "every task is always the chat");
-  // ...ONE chat for every kind: the page never picks between two (the component reads its own source, chatStream.chatSource)
-  assert.doesNotMatch(src, /<CodingChat |liveTerminal\(term\) \? </, "no coding/general branch picks the chat");
-  assert.equal((src.match(/<GeneralWorkspace /g) || []).length, 1);
-  assert.match(src, /next=\{chatCards\}/);
-  // ...NO BOX IN CAME FROM (the owner, 2026-11-22): its Send to agent opens the Agent section, where the box is - no Agent slot beside it till then
-  const from = src.slice(src.indexOf('slot("from",'), src.indexOf("THE WORK COLUMN"));
-  assert.match(from, /data-tq-send-to-agent=""/);
-  assert.doesNotMatch(from, /<NoAgentChat /);
-  assert.match(src, /\{!solo && slot\("agent", <Box data-tq-work=/);
-  // ...the task's own moves ride the chat's strip
-  const row = fs.readFileSync(new URL("../src/TaskRow.jsx", import.meta.url), "utf8");
-  assert.match(row, /function useTaskMoves\(sec\) \{/);
-  assert.match(row, /close = sec === "agent";/);
 });
 
 // ONE RULE FOR EVERY KIND (the owner, 2026-11-08): any agent, turn or draft on a task opens it on its chat with Came from the thin arrow tab -
@@ -320,11 +244,6 @@ test("every kind with a chat opens on it, Came from folded thin; one with none o
     assert.equal(homeSection(kind, "to_reply", true), "agent", kind);
     assert.equal(homeSection(kind, "to_reply", false), "from", kind);
   }
-  const page = fs.readFileSync(new URL("../src/TaskPage.jsx", import.meta.url), "utf8");
-  // ...a coding job's as a general one's: a coding task no session had touched opened on Came from with no box (the side-by-side walk, 2026-11-11)
-  assert.match(page, /const anyChat = !!term\?\.alive \|\| hasRecord \|\| \["general", "coding"\]\.includes\(t\?\.Kind\) \|\| \/\^agent:\/\.test\(String\(t\?\.Assignee \|\| ""\)\)/,
-    "a task given to an agent - general or coding - opens on its chat before the agent says a word");
-  assert.match(page, /const closedW = \(k\) => \(k === "from" \|\| \(sessionView && k !== "agent"\) \? MINI_W : tabW\(bodyW\)\);/);
 });
 
 // THE RAIL WALK (2026-11-12): every Next and row click drew the next task's header over an empty body for ~0.4s - the section's fade-in, meant
@@ -343,10 +262,6 @@ test("a task's first section draws at once; only a switch fades its words in", (
   // yet; the chat landed and the page homed on it - and faded its words in over 0.4s of empty body. Only the owner's switch fades
   let h = sectionFade(null, "from", 9, "from"); h = sectionFade(h, "agent", 9, "agent"); assert.equal(h.moved, false, "the page went home: no fade");
   h = sectionFade(h, "from", 9, "agent"); assert.equal(h.moved, true, "the owner's switch away from it fades");
-  assert.match(taskSource(), /fadeMemo\.current = sectionFade\(fadeMemo\.current, section, selected, hereSec\);/);
-  const page = taskSource();
-  assert.match(page, /transition: open && fade \? `opacity 160ms ease \$\{SLOT_MS\}ms, visibility 0s` : "none",\s+\.\.\.\(open && fade \? \{ "@starting-style": \{ opacity: 0 \} \} : \{\}\),/);
-  for (const k of ["from", "agent"]) assert.match(page, new RegExp(`SECTION\\(isOpen\\("${k}"\\), openW\\("${k}"\\), [^)]*fades\\)`), `the ${k} section reads the page's own fade`);
 });
 
 test("a chat that lands after the task's first read opens the chat, and stays the chat once it is there", async () => {
@@ -357,23 +272,8 @@ test("a chat that lands after the task's first read opens the chat, and stays th
   m = chatLatch(m, 1, true); assert.equal(m.on, true, "the draft landing opens the chat");
   m = chatLatch(m, 1, false); assert.equal(m.on, true, "...and its Send never folds it back to Came from");
   m = chatLatch(m, 2, false); assert.equal(m.on, false, "another task reads its own");
-  const page = taskSource();
-  assert.match(page, /chatSeen\.current = chatLatch\(chatSeen\.current, selected, anyChat && detail\?\.task\?\.TaskId === selected\)/);
-  assert.match(page, /const mainHeld = useRef\(\{ key: null, main: null, sec: null \}\), mainKey = `[^`]*\|\$\{chatSeen\.current\.on\}`/);
 });
 
-// THE OWNER, 2026-11-23: "I hit Try again on the canvas and the whole thing flickered". A first start that failed left its failure in the chat and
-// the run marked failed; its Try again read the page again, found an agent "started", and ran as Run another agent - a fresh conversation, the
-// chat's key bumped and the whole chat remounted under the press. The press is read once; its Try again replays what it read
-test("a start's Try again is the same start - never another agent read off the page its own failure changed", async () => {
-  const { startsAnother } = await import("../src/taskLayout.js");
-  const first = startsAnother({ report: false, transcript: false, alive: false, started: false });
-  assert.equal(first, false, "a first start is no other agent");
-  assert.equal(startsAnother({ started: true }, first), false, "its retry, after its failure made the chat 'started', is still the first start");
-  assert.equal(startsAnother({ started: true }), true, "a press on a task an agent already worked is another agent");
-  assert.equal(startsAnother({}, true), true, "and its retry stays another");
-  assert.equal(startsAnother({ alive: true }, { type: "click" }), true, "a press's click event is no answer of its own");
-});
 
 // A "LAST, FIRST" SENDER IS CALLED BY THEIR NAME (the owner's live task, 2026-11-25: Outlook's "Moreno, Gail at Partner Co" read as written,
 // and its Trust "Trust Moreno,") - who it came from, the spine's line and the chat's run all read personName

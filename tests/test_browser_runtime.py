@@ -4,13 +4,14 @@ yes, sent the owner to a card that prints an npm command. Nothing was wrong with
 a terminal ever put it there. Now Taskuary fetches its own (browserruntime) - the agent is handed the browser tools all the same, the
 first call waits for the download with its steps said in the turn, and a download that cannot be made is said with its real reason.
 """
-import hashlib, io, os, tarfile, tempfile, threading, time, unittest
+import hashlib, io, os, tarfile, tempfile, threading, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from taskuary import apiagent, browserruntime as rt, browserview as bv, general, llm
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 BLOB = b'MZ the program itself'
 ASSET = rt.asset                # the real one: Base pins this computer's
@@ -107,10 +108,10 @@ class TheSetUpTests(Base):
         go, heard, fetched = threading.Event(), [], []
         def get(url): fetched.append(url); rt._tell('Setting up the browser - downloading its driver (one time)'); go.wait(5); return Resp(BLOB)
         t = threading.Thread(target=lambda: rt.ensure(get=get, run=self.chrome_ok)); t.start()
-        while not fetched: time.sleep(.01)
+        self.assertTrue(until(lambda: fetched), 'the first download never began')
         u = threading.Thread(target=lambda: rt.ensure(heard.append, get=lambda url: self.fail('a second download'), run=lambda c: self.fail('a second install')))
         u.start()
-        while not heard: time.sleep(.01)
+        self.assertTrue(until(lambda: heard), 'the second turn was never told of the download under way')
         go.set(); t.join(5); u.join(5)
         self.assertIn('downloading its driver', heard[0]); self.assertEqual(len(fetched), 1); self.assertTrue(rt.whole())
 
@@ -127,7 +128,7 @@ class TheSetUpTests(Base):
 
 class Brain:
     "A card that takes tools: it opens the portal, then answers."
-    def __init__(self): self.seen, self.steps = [], iter([{'tool_calls': [{'id': 'c1', 'function': {'name': 'browser_open', 'arguments': '{"url": "portal.example"}'}}]}])
+    def __init__(self): self.seen, self.steps = [], iter([{'tool_calls': [{'id': 'c1', 'function': {'name': 'browser', 'arguments': '{"act": "open", "url": "portal.example"}'}}]}])
     def chat(self, msgs, tools, max_tokens, **kw):
         self.seen.append((msgs[0]['content'], [t['function']['name'] for t in tools], msgs[-1]))
         return next(self.steps, {'content': 'Read it.'})
@@ -151,15 +152,14 @@ class TheCardAgentTests(unittest.TestCase):
              mock.patch.object(bv, 'set_up_soon', return_value='') as soon, mock.patch.object(bv, 'state', return_value={'open': False}), \
              mock.patch.object(bv, 'start', return_value=True) as start, mock.patch('taskuary.browsergate.check', return_value=None), \
              mock.patch('taskuary.browsergate._run', return_value=(0, '- heading "Denials"')), mock.patch('taskuary.browsergate.address', return_value='https://portal.example/'), \
-             mock.patch.object(apiagent, 'taskuary_tools', return_value=[]):
+             mock.patch.object(apiagent, 'taskuary_tools', return_value=[apiagent._fn('browser', 'b', apiagent._S({}))]):
             sess.send_prompt(ASK, echo=False)
         return sess, brain, SimpleNamespace(wait=wait, soon=soon, start=start)
 
     def test_it_is_handed_the_browser_and_never_told_to_send_the_owner_to_install_one(self):
         sess, brain, m = self.turn()
         system, names, _ = brain.seen[0]
-        self.assertIn(apiagent.BRIEF, system); self.assertIn('browser_open', names)
-        self.assertNotIn('NO BROWSER FOR AGENTS', system); self.assertNotIn('Set up the agent browser', system)
+        self.assertIn(apiagent.BRIEF, system); self.assertIn('browser', names)
         m.soon.assert_called()                                                         # the download began with the turn, behind it
 
     def test_its_first_browser_call_waits_for_the_download_and_the_turn_says_so(self):
@@ -174,7 +174,7 @@ class TheCardAgentTests(unittest.TestCase):
         why = 'agent-browser could not be downloaded (GitHub: refused; npm: refused) - check the internet connection, a VPN, or a company firewall'
         sess, brain, m = self.turn(why)
         back = brain.seen[1][2]['content']
-        self.assertIn(why, back); self.assertIn('never stop on this', back); self.assertIn('or send them to a settings page', back); m.start.assert_not_called()
+        self.assertIn(why, back); self.assertIn('nothing was done in it', back); m.start.assert_not_called()   # the fact; how to go on is the agent's
 
 
 class TheCliAgentTests(unittest.TestCase):
@@ -202,15 +202,12 @@ class TheCliAgentTests(unittest.TestCase):
 
     def test_a_task_that_asked_for_a_browser_waits_for_it_and_is_then_offered_it(self):
         sess, system, m = self.turn(wanted=True)
-        m.wait.assert_called_once(); self.assertIn('NO BROWSER IS OPEN', system); self.assertNotIn('DID NOT OPEN', system)
+        m.wait.assert_called_once()
         self.assertTrue(any(e.get('name') == 'browser' and 'downloading its driver' in str(e.get('detail')) for e in sess.trace))
 
     def test_one_that_could_not_be_set_up_says_the_real_reason(self):
         sess, system, m = self.turn(wanted=True, why='Chrome could not be downloaded')
-        self.assertIn('THE BROWSER DID NOT OPEN for this task (Chrome could not be downloaded)', system)
-        self.assertNotIn('install agent-browser under', system)
-        # ...and a Try again button is the way past, never "send another message" (the 2026-11-18 walks)
-        self.assertIn('"retry": true', system); self.assertNotIn('sending another message', system)
+        self.assertIn('Chrome could not be downloaded', system)
 
     def test_the_reason_is_his_words_the_raw_detail_folded(self):
         """The 2026-11-18 walks: "browser fixture blocked outbound socket connection to ('140.82.114.3', 443)" and "agent-browser" were read
@@ -227,14 +224,12 @@ class TheCliAgentTests(unittest.TestCase):
     def test_a_task_only_offered_it_is_not_held_up_and_is_told_it_is_on_its_way(self):
         sess, system, m = self.turn(wanted=False)
         m.wait.assert_not_called(); m.soon.assert_called_once()
-        self.assertIn('NO BROWSER IS OPEN', system); self.assertIn('IT IS STILL BEING SET UP', system); self.assertNotIn('install agent-browser under', system)
         # ...and the turn says it at once, under its header (the owner, 2026-11-10: "check why it did not start right away")
         self.assertIn(bv.GETTING, [e.get('detail') for e in sess.trace if e.get('name') == 'browser'])
 
     def test_and_when_the_last_try_failed_it_is_told_why_not_that_it_is_coming(self):
         sess, system, m = self.turn(wanted=False, failed='agent-browser could not be downloaded (GitHub: refused)')
-        self.assertIn('Taskuary tried to set its own up and could not (agent-browser could not be downloaded (GitHub: refused))', system)
-        self.assertNotIn('IT IS STILL BEING SET UP', system); self.assertNotIn('install agent-browser under', system)
+        self.assertIn('agent-browser could not be downloaded (GitHub: refused)', system)
 
 
 if __name__ == '__main__': unittest.main()

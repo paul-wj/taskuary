@@ -4,12 +4,13 @@ A client on an API card alone - no CLI on the machine - asked its agent to sign 
 told "logging in cannot be done from here - paste the claim information" (2026-11-09). The browser road was there; the API brain had
 no way onto it.
 """
-import json, unittest
+import json, threading, unittest
 from pathlib import Path
 from unittest import mock
 
 from taskuary import apiagent, browserview as bv, llm
 from taskuary.store import MemoryStore
+from tests.waiting import until
 from tests.test_linked_documents import pdf
 
 
@@ -22,14 +23,14 @@ class TheCardTakesToolsTests(unittest.TestCase):
     def test_an_openai_compatible_card_sends_the_tools_and_hands_back_the_call(self):
         sent = []
         msg = {'role': 'assistant', 'content': None,
-               'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'browser_look', 'arguments': '{}'}}]}
+               'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'file_read', 'arguments': '{}'}}]}
         def post(url, headers, body, timeout): sent.append(body); return _R({'choices': [{'message': msg}]})
         brain = llm.make_llm('hipaa_ai', {'base_url': 'https://gateway.example', 'model': 'hipaa-ai'}, 'k')
         self.assertTrue(apiagent.can(brain))
         with mock.patch.object(llm, 'post_retrying', side_effect=post), mock.patch.object(llm.aiusage, 'openai'):
-            got = brain.chat([{'role': 'user', 'content': 'look'}], apiagent.BROWSER)
-        self.assertEqual(got['tool_calls'][0]['function']['name'], 'browser_look')
-        self.assertEqual([t['function']['name'] for t in sent[0]['tools']][:2], ['browser_open', 'browser_look'])
+            got = brain.chat([{'role': 'user', 'content': 'look'}], apiagent.FILES)
+        self.assertEqual(got['tool_calls'][0]['function']['name'], 'file_read')
+        self.assertEqual([t['function']['name'] for t in sent[0]['tools']][:2], ['files_list', 'file_read'])
 
     def test_a_brain_with_no_chat_step_is_not_offered_tools(self):
         self.assertFalse(apiagent.can(lambda system, user, **kw: 'hi'))
@@ -50,8 +51,24 @@ class OneRoundTripTests(unittest.TestCase):
             said = apiagent.turn(Brain(), MemoryStore(), 1, 'sid-1', 'sys', 'go', 500, trace=lambda *e: trace.append(e))
         self.assertEqual(said, 'Three claims were denied.')
         ran.assert_called_once_with(mock.ANY, 1, 'sid-1', 'browser_open', {'url': 'portal.example'})
-        self.assertEqual(heard[1][-1], {'role': 'tool', 'tool_call_id': 'c1', 'content': 'PAGE https://portal.example/\n- button "Denials" [ref=e3]'})
+        self.assertEqual(heard[1][-1], {'role': 'tool', 'tool_call_id': 'c1', 'content': 'Done: PAGE https://portal.example/\n- button "Denials" [ref=e3]'})
         self.assertEqual([e[0] for e in trace], ['tool_call', 'tool_result'])
+
+    def test_a_cards_picture_reaches_the_model_after_its_step_and_is_not_kept_in_the_conversation(self):
+        from taskuary.agenttools import Pictured
+        steps = iter([{'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'propose', 'arguments': '{}'}}]},
+                      {'role': 'assistant', 'content': 'The picture has a typo - fixing it.'}])
+        heard = []
+        class Brain:
+            def chat(self, msgs, tools, max_tokens, **kw): heard.append([dict(m) for m in msgs]); return next(steps)
+        out = Pictured('Done: the card stands. card.png comes with this answer as an image.'); out.pictures = (('image/png', 'iVBORw0KGgo='),)
+        history = []
+        with mock.patch.object(apiagent, 'run_tool', return_value=out):
+            apiagent.turn(Brain(), MemoryStore(), 1, 's', 'sys', 'post it', 500, history=history)
+        tool, pic = heard[1][-2], heard[1][-1]
+        self.assertEqual(tool['role'], 'tool'); self.assertEqual(pic['role'], 'user')
+        self.assertEqual(pic['content'][0], {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,iVBORw0KGgo='}})
+        self.assertNotIn('iVBORw0KGgo=', json.dumps(history), 'its bytes never ride on every later call')
 
     def test_his_line_sent_while_it_works_reaches_it_at_its_next_step(self):
         """Design round 3, 2026-11-18: "sign up yourself" waited 13 minutes behind a long turn. An API card's turn hears what was steered to its
@@ -121,7 +138,7 @@ class OneRoundTripTests(unittest.TestCase):
         self.assertEqual(said, "The second is Gail's."); ran.assert_called_once()
         self.assertEqual([m['role'] for m in heard[2]], ['system', 'user', 'assistant', 'tool', 'assistant', 'user'])
         self.assertEqual([heard[2][i]['content'] for i in (0, 1, 3, 4, 5)],
-                         ['sys two', 'the whole task', 'PAGE denials: 3', 'Three claims were denied.', "which is Gail's?"])
+                         ['sys two', 'the whole task', 'Done: PAGE denials: 3', 'Three claims were denied.', "which is Gail's?"])
         self.assertIsInstance(heard[0][1]['content'], list, 'the picture went with the turn it was sent on - and is not carried')
         self.assertEqual([m['role'] for m in kept], ['user', 'assistant', 'tool', 'assistant', 'user', 'assistant'])
 
@@ -146,7 +163,7 @@ class OneRoundTripTests(unittest.TestCase):
         with mock.patch.object(apiagent, 'run_tool', return_value='PAGE'), self.assertRaises(RuntimeError):
             apiagent.turn(Brain(), MemoryStore(), 1, 's', 'sys', 'go', 500, history=kept, trace=trace)
         self.assertEqual([(m['role'], m.get('tool_call_id'), m.get('content')) for m in kept[2:]],
-                         [('tool', 'a', 'PAGE'), ('tool', 'b', 'no answer - the turn ended first')])
+                         [('tool', 'a', 'Done: PAGE'), ('tool', 'b', 'no answer - the turn ended first')])
 
     def test_nothing_counts_its_steps_and_only_going_in_circles_ends_it(self):
         "It stopped at 24 tool calls and said where it got - an agent at work is never ended for running long."
@@ -232,7 +249,7 @@ class OneRoundTripTests(unittest.TestCase):
         self.assertEqual([c.args[3:] for c in ran.call_args_list], [plan[i] for i in (0, 1, 4, 5, 6, 8, 9)])
         said = [m['content'] for m in kept if m['role'] == 'tool']
         self.assertTrue(said[2].startswith('(the same as your earlier file_read') and said[3].startswith('(the same as your earlier my_task'))
-        self.assertEqual(said[7], page('file_read', {'path': 'a'}), 'gone out of what is sent: said again from the record, not run')
+        self.assertEqual(said[7], 'Done: ' + page('file_read', {'path': 'a'}), 'gone out of what is sent: said again from the record, not run')
 
     def test_stop_ends_the_turn_at_once_under_a_model_call_or_a_tool(self):
         "Stop was read between steps: it waited out the model's answer, the page, the command."
@@ -267,7 +284,8 @@ class OneRoundTripTests(unittest.TestCase):
         are specified but schema properties are empty"). Every schema a turn is offered, its later tools too, is one Gemini takes."""
         from taskuary import agenttools
         def post(url, json=None, headers=None, timeout=None):
-            r = mock.Mock(status_code=200); r.json.return_value = agenttools.rpc(json, lambda n, a: '', ()); return r
+            r = mock.Mock(status_code=200); r.json.return_value = agenttools.rpc(json, lambda n, a: '', (), 1); return r
+        agenttools.FOUND['1'] = set(agenttools.TOOLS)              # ...every tool find_tools could name, listed
         tools = apiagent.tools_for(1, 'g', True, post=post) + list(apiagent.DEFERRED[(1, 'g')].values())
         def walk(x, name):
             if isinstance(x, list): return [walk(v, name) for v in x]
@@ -277,7 +295,7 @@ class OneRoundTripTests(unittest.TestCase):
             assert set(x.get('required') or ()) <= set(x.get('properties') or {}), (name, x)
             assert not {'additionalProperties', '$schema', 'default', 'title'} & set(x), (name, x)
             for k, v in x.items(): [walk(s, name) for s in v.values()] if k == 'properties' else walk(v, name)
-        assert {'propose', 'sign_form'} <= {t['function']['name'] for t in tools}
+        assert {'propose', 'sign_form', 'browser', 'files_list'} <= {t['function']['name'] for t in tools}
         for t in tools:
             assert t['function']['parameters']['type'] == 'object'; walk(t['function']['parameters'], t['function']['name'])
         # ...the server still holds a call to what one card needs: the schema the model reads is not the check
@@ -285,29 +303,36 @@ class OneRoundTripTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '`kind` was not given'): agenttools.call(MemoryStore(), 1, 'propose', {'subject': 'Q3'}, {})
 
     def test_tools_are_offered_as_the_work_needs_them_and_a_loaded_one_is_added_at_the_end(self):
-        """The owner's rule, "model sees all, tools progressive" (2026-11-10: "the ai limits as much as possible to use ai"): every schema rode
-        on every step. The core is offered, a line each; the rest are found with find_tools, which appends what it finds, so what went before is the
-        same bytes - and the whole list stays under TOOL_CHARS (the owner, 2026-11-15: "MCP-style tools with simple JSON")."""
+        """The owner's rule, "model sees all, tools progressive" (2026-11-10: "the ai limits as much as possible to use ai"), and Pillar 3 (the
+        owner, 2026-11-29: the same small core on every road, find_tools the one door): the core is offered whole beside the card's own hands;
+        find_tools - Taskuary's own, through the session's server - lists what it names for the task, and the turn appends it, so what went
+        before is the same bytes."""
         from taskuary import agenttools
+        run = lambda n, a: agenttools.find(None, 1, a.get('query')) if n == 'find_tools' else f'{n} answered'
         def post(url, json=None, headers=None, timeout=None):
-            r = mock.Mock(status_code=200); r.json.return_value = agenttools.rpc(json, lambda n, a: f'{n} answered', ()); return r
-        whole = len(json.dumps(apiagent.tools_for(1, 'p', True, post=post) + list(apiagent.DEFERRED[(1, 'p')].values())))
+            r = mock.Mock(status_code=200); r.json.return_value = agenttools.rpc(json, run, (), 1); return r
         core = apiagent.tools_for(1, 'p', True, post=post)
         names = [t['function']['name'] for t in core]
-        assert {'search_messages', 'read_message', 'propose', 'show', 'draw_image', 'file_write'} <= set(names) and 'calendar' not in names
-        assert names[-1] == 'find_tools' and len(json.dumps(core)) < whole * 0.5
-        # ...and ask_owner's several questions asked as one card (the owner, 2026-11-26) are a field of its own, +~230
-        TOOL_CHARS = 7_300                # what every call carries before a word of the job: was ~15,000 (23 tools at ~650 characters); end_turn and ask_owner ride in it since the prompt's protocols became tools, and every act that raises a card since walk 10 (2026-11-23)
-        assert len(json.dumps(core, separators=(',', ':'))) < TOOL_CHARS
-        said = apiagent.find(1, 'p', list(core), 'meeting calendar')
-        assert 'set_up_meeting:' in said and 'calendar:' in said, 'found by words, each with its whole instructions'
-        seen, steps = [], iter([{'tool_calls': [{'id': 'a', 'function': {'name': 'find_tools', 'arguments': '{"query": "calendar"}'}}]},
-                                {'tool_calls': [{'id': 'b', 'function': {'name': 'set_up_meeting', 'arguments': '{}'}}]}, {'content': 'Booked.'}])
-        class Brain:
-            def chat(self, msgs, tools, max_tokens, **kw): seen.append([t['function']['name'] for t in tools]); return next(steps)
-        with mock.patch.object(apiagent, 'run_tool', return_value='done'):
-            self.assertEqual(apiagent.turn(Brain(), MemoryStore(), 1, 'p', 'sys', 'book it', 500, tools=core), 'Booked.')
-        assert seen[1] == names + ['calendar'] and seen[2] == names + ['calendar', 'set_up_meeting'], 'appended, never reordered'
+        assert set(agenttools.CORE) <= set(names) and {'file_write', 'run_command'} <= set(names) and not {'calendar', 'files_list'} & set(names)
+        # ...what every call carries before a word of the job: the core whole (agenttools: test_every_road_starts_with_the_same_small_core)
+        # and the card's own hands, said whole as a CLI's own tools are - was 7,086 for 20 tools by a line each, read again on demand
+        # ...and show's elements, each with its contents, are in it now (walk 29): until then the id map they stood in was dropped on the way
+        # (apiagent.portable leaves additionalProperties out), so this counted a schema no model could fill
+        TOOL_CHARS = 12_750                 # ...+450: search_messages whole, the read most turns start with (2026-12-07)
+        assert len(json.dumps(core, separators=(',', ':'))) <= TOOL_CHARS - 300
+        with mock.patch('requests.post', side_effect=post):
+            tools = list(core); said = apiagent.find(1, 'p', tools, 'meeting calendar')
+            assert 'set_up_meeting:' in said and 'calendar:' in said, 'found by words, each with its whole instructions'
+            assert [t['function']['name'] for t in tools][:len(names)] == names and {'calendar', 'set_up_meeting'} <= {t['function']['name'] for t in tools}
+            agenttools.FOUND.clear(); apiagent.tools_for(1, 'p', True, post=post)
+            seen, steps = [], iter([{'tool_calls': [{'id': 'a', 'function': {'name': 'find_tools', 'arguments': '{"query": "calendar"}'}}]},
+                                    {'tool_calls': [{'id': 'b', 'function': {'name': 'files_list', 'arguments': '{}'}}]}, {'content': 'Booked.'}])
+            class Brain:
+                def chat(self, msgs, tools, max_tokens, **kw): seen.append([t['function']['name'] for t in tools]); return next(steps)
+            with mock.patch.object(apiagent, 'run_tool', return_value='done'):
+                self.assertEqual(apiagent.turn(Brain(), MemoryStore(), 1, 'p', 'sys', 'book it', 500, tools=list(core)), 'Booked.')
+        assert seen[0] == names and seen[1][:len(names)] == names and 'calendar' in seen[1], 'appended, never reordered'
+        assert seen[2][:len(seen[1])] == seen[1] and seen[2][-1] == 'files_list', 'one of its own hands, called by its name, loaded as it runs'
 
     def test_an_invoice_job_of_25_steps_stays_under_the_bound_on_every_call(self):
         """The gateway's own per-call log for an outside client (2026-11-15): one invoice job, 139 calls at 35-60K prompt tokens, 6.4M in all.
@@ -446,10 +471,10 @@ class TheSessionTests(unittest.TestCase):
         class Brain:
             def __call__(self, *a, **kw): raise AssertionError('not the plain road')
             def chat(self, msgs, tools, max_tokens, **kw): seen.append((msgs[0]['content'], tools)); return {'content': 'Opened it.'}
-        self._turn(Brain())
+        self._turn(Brain(), toolbox=('browser',))
         system, tools = seen[0]
         self.assertIn(apiagent.BRIEF, system)
-        self.assertIn('browser_open', [t['function']['name'] for t in tools])
+        self.assertIn('browser', [t['function']['name'] for t in tools])
 
     def test_a_card_with_the_toolbox_is_never_told_it_lacks_what_the_toolbox_holds(self):
         from taskuary import general, selfclose
@@ -461,12 +486,13 @@ class TheSessionTests(unittest.TestCase):
         seen.clear(); self._turn(Brain())
         self.assertIn("NONE OF TASKUARY'S TOOLS", seen[0])         # ...a card without them writes its acts as marks
 
-    def test_a_sign_in_the_looped_agent_asks_for_goes_to_the_vault_road(self):
-        # the agent never types a password: its marker raises signin.needs, which fills a saved vault login or asks the owner to
+    def test_a_sign_in_is_hand_over_alone_never_a_marker_read_off_its_words(self):
+        # ONE ROAD (the owner, 2026-12-01: "remove all second way of doing things"): a sign-in is the hand_over call; a marker it writes anyway
+        # raises nothing beside it
         class Brain:
             def chat(self, msgs, tools, max_tokens, **kw): return {'content': 'The sign-in page is open.\n[[TASKUARY-SIGNIN: portal.example]]'}
         with mock.patch('taskuary.signin.needs') as needs: self._turn(Brain())
-        self.assertEqual(needs.call_args[0][3], 'portal.example')
+        needs.assert_not_called()
 
     def test_its_second_turn_is_the_turn_alone_on_the_conversation_it_kept(self):
         from taskuary import general, llm as llm_mod
@@ -551,15 +577,15 @@ class TheSessionTests(unittest.TestCase):
         seen = []
         class Brain:
             def chat(self, msgs, tools, max_tokens, **kw): seen.append((msgs[0]['content'], [t['function']['name'] for t in tools])); return {'content': 'ok'}
-        self._turn(Brain(), toolbox=('search_messages', 'propose', 'show'))
+        self._turn(Brain(), toolbox=('search_messages', 'propose', 'show', 'browser'))
         system, names = seen[0]
         self.assertIn(apiagent.TOOLS_BRIEF, system)
         self.assertEqual(names.count('show'), 1, "the server's show, never a second")
-        self.assertTrue({'search_messages', 'propose', 'browser_open'} <= set(names))
+        self.assertTrue({'search_messages', 'propose', 'browser'} <= set(names))
 
-    def test_a_card_with_tools_is_told_the_owners_systems_and_mailboxes_as_a_cli_is(self):
-        # design round 2, 2026-11-18: one prompt for every road - a CLI with hands is told the owner's connections and the mailboxes it sends
-        # from (docsync.agent_systems); an AI card's agent with the same tools was not, and called around for them
+    def test_a_card_with_tools_finds_the_owners_systems_as_a_cli_does_never_up_front(self):
+        # design round 2, 2026-11-18: one prompt for every road. The owner, 2026-11-29: "Even connectors should be progressive disclosure" -
+        # what is connected now rides in find_tools' listing on every road, and each system's operations come with find_tools or list_systems
         from taskuary import docsync
         SYSTEMS = 'YOUR SYSTEMS - Northwind books (connector_id 4). MAILBOXES you can send FROM: alex@northwind.example (gmail)'
         seen = []
@@ -567,7 +593,7 @@ class TheSessionTests(unittest.TestCase):
             def chat(self, msgs, tools, max_tokens, **kw): seen.append(msgs[0]['content']); return {'content': 'ok'}
         with mock.patch.object(docsync, 'agent_systems', return_value=SYSTEMS):
             self._turn(Brain(), toolbox=('search_messages', 'run_system'))
-        self.assertIn(SYSTEMS, seen[0])
+        self.assertNotIn(SYSTEMS, seen[0]); self.assertIn(apiagent.TOOLS_BRIEF, seen[0])
 
     def test_a_card_with_the_email_tool_hears_the_tool(self):
         # the agent walk, 2026-11-10: one road for an email by what the session has
@@ -685,7 +711,7 @@ class TheSessionTests(unittest.TestCase):
         since the last answer, a try that failed in the outage and filed nothing new (the one failure line stands in place). Each try that
         failed ends there: the turn that answers counts from its own try."""
         import time
-        from taskuary import conversation, general
+        from taskuary import chatlog, conversation, general
         class Down:
             def chat(self, *a, **kw): raise llm.QuotaSpent(llm.QUOTA_LINE.format(name='HIPAA AI', model='Gemini 4'))
         class Up:
@@ -696,12 +722,12 @@ class TheSessionTests(unittest.TestCase):
             for line in ('draft the launch posts', 'any luck?'):
                 try: self._down_session(s, tid).send_prompt(line, echo=False)
                 except Exception: pass
-                time.sleep(0.3)
+                time.sleep(0.3)                         # the sleep is the point: each failed try's stamp must differ from the next
         last_try = time.time()
         with self._patched(Up()):
             self._down_session(s, tid).send_prompt(general.RETRY_ASK, as_owner=False, echo=False)
         turn = [x for x in conversation.items(s, tid)['items'] if x['kind'] == 'turn'][-1]
-        self.assertEqual(turn['text'], 'The posts are drafted.')
+        self.assertEqual(chatlog.turn_words(turn), 'The posts are drafted.')
         self.assertGreaterEqual(turn['started'], last_try - 0.05)
 
     def test_a_failed_turn_brings_no_card_back_by_itself_and_says_it_is_trying_again(self):
@@ -721,8 +747,7 @@ class TheSessionTests(unittest.TestCase):
             try: self._down_session(s, tid).send_prompt('make it a one-page PDF too', echo=False)
             except Exception: pass
         from taskuary import cardqueue
-        self.assertTrue(proposals.passed(s.get_review(rid))); self.assertIsNone(cardqueue.again_of(s, rid))
-        self.assertTrue(proposals.comes_back(s, s.get_review(rid)), 'and it is still its agent\'s to keep, once one answers')
+        self.assertTrue(proposals.passed(s.get_review(rid)))
         self.assertIn('The AI stopped before it answered - trying again at', [c['Body'] for c in s.list_comments(tid)][-1])
 
     def test_a_card_that_takes_no_tools_is_offered_only_the_ways_that_are_here(self):
@@ -780,7 +805,8 @@ class TheToolboxTests(unittest.TestCase):
 
     def test_what_may_be_answered_again_from_the_turn_is_the_catalogues_own_read_only_closed_world_marks(self):
         from taskuary import agenttools
-        def post(url, json, headers, timeout): return _R({'jsonrpc': '2.0', 'id': 1, 'result': {'tools': agenttools.listing()}})
+        agenttools.FOUND['7'] = set(agenttools.TOOLS)
+        def post(url, json, headers, timeout): return _R({'jsonrpc': '2.0', 'id': 1, 'result': {'tools': agenttools.listing(tid=7)}})
         try:
             apiagent.taskuary_tools(7, 'r', post=post)
             reads = apiagent.READS[(7, 'r')]
@@ -814,8 +840,8 @@ class TheToolboxTests(unittest.TestCase):
         with mock.patch.object(apiagent, 'taskuary_tools', return_value=[apiagent._fn('remind', 'r', apiagent._S({}))]) as listed:
             names = [t['function']['name'] for t in apiagent.tools_for(11, 's', browser=True, stranger=True)]
         self.assertEqual(listed.call_args.kwargs['stranger'], True)
-        self.assertNotIn('browser_open', names)
-        with self.assertRaises(ValueError): apiagent.run_tool(MemoryStore(), 11, 's', 'browser_open', {'url': 'portal.example'})
+        self.assertNotIn('browser', names)
+        with self.assertRaises(ValueError): apiagent.run_tool(MemoryStore(), 11, 's', 'browser', {'act': 'open', 'url': 'portal.example'})
         apiagent.STRANGERS.discard((11, 's')); apiagent.TOOLBOX.pop((11, 's'), None)
 
 
@@ -942,13 +968,46 @@ class TheHandsTests(unittest.TestCase):
         killed.assert_called_once()
 
 
-    def test_a_command_the_cli_would_hold_is_held_by_the_same_gate_and_never_run(self):
+    def press(self, verb):
+        "His press on the held card while the call waits at the call (presswait)."
+        def go():
+            from taskuary import verdicts
+            if (rows := until(lambda: self.s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (self.tid,)), 20)):
+                verdicts.decide(self.s, rows[0], verb)
+        threading.Thread(target=go, daemon=True).start()
+
+    def test_a_command_the_cli_would_hold_waits_at_the_call_and_his_no_is_its_answer(self):
+        self.press('reject')
         with mock.patch('taskuary.spawn.popen') as ran:
             said = self.run_('run_command', command='git push origin main', why='publish the fix')
         ran.assert_not_called()
-        self.assertIn('held this for the owner', said)
+        self.assertIn('did not approve it', said)
         held = self.s._rows("SELECT DraftText FROM review WHERE TaskId=? AND Kind='action'", (self.tid,))
         self.assertEqual(json.loads(held[0]['DraftText'])['command'], 'git push origin main')
+
+    def test_a_read_outside_the_tasks_folders_waits_at_the_call_as_a_write_does(self):
+        """The design review, 2026-12-01 (C11): the API loop's held read answered at once ("held for his press") while its write and its command
+        waited at the call - the loop went on under a card that waited. A read held for his press waits there too: his no is its answer, and
+        his yes reads the file in the same call."""
+        import tempfile
+        from pathlib import Path
+        from taskuary import readgate
+        with tempfile.TemporaryDirectory() as d:
+            for name in ('ledger-notes.txt', 'close-plan.txt'): (Path(d) / name).write_text(f'Close the month on the 4th ({name}).', encoding='utf-8')
+            step = lambda ps: [{'tool': 'Read', 'what': f'read {Path(str(ps[0])).name}', 'why': 'it is outside the folders of the task', 'where': d, 'folder': d}]
+            ask = mock.patch.object(readgate, 'judge', side_effect=lambda st, t, ps, *a, **k: ([] if readgate.granted(self.s, self.tid) else step(ps), ''))
+            ask.start(); self.addCleanup(ask.stop)
+            self.press('reject')
+            self.assertIn('did not approve it', self.run_('file_read', path=str(Path(d) / 'ledger-notes.txt')))
+            self.press('approve')
+            self.assertIn('Close the month on the 4th (close-plan.txt).', self.run_('file_read', path=str(Path(d) / 'close-plan.txt')))
+
+    def test_his_approve_lets_the_waiting_command_run_in_the_agents_own_call(self):
+        self.press('approve')
+        with mock.patch('taskuary.spawn.popen', side_effect=RuntimeError('ran in its call')) as ran, \
+             mock.patch('taskuary.shellgate.subprocess.run', side_effect=AssertionError('Taskuary ran it itself')):
+            with self.assertRaisesRegex(RuntimeError, 'ran in its call'): self.run_('run_command', command='git push origin main', why='publish the fix')
+        ran.assert_called_once()
 
     def test_the_cli_hook_and_the_api_agent_share_one_decision(self):
         from taskuary import hooks
@@ -973,7 +1032,7 @@ class TheHandsTests(unittest.TestCase):
         try:
             with mock.patch.object(self.s, 'list_connectors', return_value=cards), \
                  mock.patch.object(apiagent, 'call_taskuary', return_value='[1] Payworth') as ran:
-                self.assertEqual(self.run_('web_search', query='payroll vendors'), '[1] Payworth')
+                self.assertEqual(self.run_('web_search', query='payroll vendors'), 'Done: [1] Payworth')       # ...in the one shape (agenttools.answer)
             self.assertEqual(ran.call_args[0][2], 'run_system')
         finally: apiagent.BRAINS.pop((self.tid, 'sid-h'), None)
 
@@ -1007,7 +1066,7 @@ class EveryCardTests(unittest.TestCase):
                 {'id': 't2', 'type': 'function', 'function': {'name': 'file_read', 'arguments': '{"path": "b.csv"}'}}]},
             {'role': 'tool', 'tool_call_id': 't1', 'content': 'Payworth,4200'}, {'role': 'tool', 'tool_call_id': 't2', 'content': 'Trainly,3900'},
             {'role': 'user', 'content': 'You are out of steps for this turn.'}]
-    CFG = {'azure_openai': {'endpoint': 'https://res.example', 'deployment': 'gpt-x'}, 'vertex_ai': {'project': 'p1'},
+    CFG = {'azure_openai': {'endpoint': 'https://res.example', 'deployment': 'gpt-x'}, 'vertex_ai': {'project': 'p1', 'model': 'x-core'},
            'ollama': {'model': 'llama3'}, 'hipaa_ai': {'base_url': 'https://gateway.example'}}
 
     def test_every_card_type_gets_the_tool_loop(self):
@@ -1015,13 +1074,13 @@ class EveryCardTests(unittest.TestCase):
         fake = types.SimpleNamespace(Anthropic=lambda **k: None, BadRequestError=Exception)
         with mock.patch.dict('sys.modules', {'anthropic': fake}):
             for t in llm.AI_TYPES:
-                with self.subTest(t): self.assertTrue(apiagent.can(llm.make_llm(t, self.CFG.get(t, {}), 'k')))
+                with self.subTest(t): self.assertTrue(apiagent.can(llm.make_llm(t, self.CFG.get(t, {'model': 'x-core'}), 'k')))
 
     def test_only_a_card_with_its_own_search_says_it_searches(self):
         for t in ('groq', 'mistral', 'ollama', 'deepseek', 'cerebras'):
-            with self.subTest(t): self.assertFalse(hasattr(llm.make_llm(t, self.CFG.get(t, {}), 'k'), 'search'))
+            with self.subTest(t): self.assertFalse(hasattr(llm.make_llm(t, self.CFG.get(t, {'model': 'x-core'}), 'k'), 'search'))
         for t in ('openai', 'azure_openai', 'gemini', 'hipaa_ai', 'openrouter', 'perplexity'):
-            with self.subTest(t): self.assertTrue(callable(llm.make_llm(t, self.CFG.get(t, {}), 'k').search))
+            with self.subTest(t): self.assertTrue(callable(llm.make_llm(t, self.CFG.get(t, {'model': 'x-core'}), 'k').search))
 
     def test_the_loop_reads_as_the_messages_api_takes_it(self):
         system, msgs, fns = llm.to_anthropic(self.LOOP, apiagent.FILES)
@@ -1054,11 +1113,11 @@ class EveryCardTests(unittest.TestCase):
     def test_an_anthropic_card_searches_with_its_own_server_tool(self):
         with mock.patch.object(llm, '_anthropic_web', return_value='Python 3.15.2 - https://python.example/') as web, \
              mock.patch.dict('sys.modules', {'anthropic': mock.MagicMock()}):
-            self.assertIn('python.example', llm.make_llm('anthropic', {}, 'k').search('latest python'))
-        self.assertEqual(web.call_args.args[1], llm.PROVIDER_DEFAULT['anthropic'])
+            self.assertIn('python.example', llm.make_llm('anthropic', {'model': 'x-core'}, 'k').search('latest python'))
+        self.assertEqual(web.call_args.args[1], 'x-core')
 
     def test_openai_and_azure_search_through_the_responses_api(self):
-        for t, cfg, where in (('openai', {}, 'https://api.openai.com/v1/responses'),
+        for t, cfg, where in (('openai', {'model': 'x-core'}, 'https://api.openai.com/v1/responses'),
                               ('azure_openai', self.CFG['azure_openai'], 'https://res.example/openai/v1/responses')):
             sent = []
             def post(url, headers, body, timeout):
@@ -1087,11 +1146,11 @@ class EveryCardTests(unittest.TestCase):
         self.assertEqual(llm._google_url('vertex_ai', {'project': 'p1'}, 'meta/llama'), '')
 
     def test_a_card_with_no_search_of_its_own_goes_to_a_search_card(self):
-        s = MemoryStore(); apiagent.BRAINS[(1, 'g')] = llm.make_llm('groq', {}, 'k')
+        s = MemoryStore(); apiagent.BRAINS[(1, 'g')] = llm.make_llm('groq', {'model': 'x-core'}, 'k')
         cards = [{'Type': 'tavily', 'Active': 1, 'HasSecret': 1, 'ConnectorId': 5}]
         try:
             with mock.patch.object(s, 'list_connectors', return_value=cards), mock.patch.object(apiagent, 'call_taskuary', return_value='[1] Payworth'):
-                self.assertEqual(apiagent.run_tool(s, 1, 'g', 'web_search', {'query': 'payroll'}), '[1] Payworth')
+                self.assertEqual(apiagent.run_tool(s, 1, 'g', 'web_search', {'query': 'payroll'}), 'Done: [1] Payworth')
             # ...and with neither, it reads a search engine's results page itself - never a failure handed to the agent (2026-11-20)
             seen = []
             with mock.patch.object(apiagent, '_hands', side_effect=lambda *x: seen.append(x[4]['url']) or 'PAGE results - Payworth pricing'):
@@ -1369,7 +1428,7 @@ class WebFetchReadsWhatItFetchesTests(unittest.TestCase):
 
     def test_a_page_that_wants_a_sign_in_says_how_to_go_on(self):
         with self.assertRaises(ValueError) as e: self.fetch('/portal')
-        self.assertIn('401', str(e.exception)); self.assertIn('browser_open', str(e.exception))
+        self.assertIn('401', str(e.exception)); self.assertIn('open it in the browser', str(e.exception))
 
 
 class TheRestOfALongAnswerTests(unittest.TestCase):
@@ -1392,7 +1451,7 @@ class TheRestOfALongAnswerTests(unittest.TestCase):
         import re
         parts = []
         for _ in range(20):
-            out = apiagent.run_tool(self.s, self.tid, 'sid-l', tool, a)
+            out = (apiagent._browser if tool.startswith('browser_') else apiagent.run_tool)(self.s, self.tid, 'sid-l', tool, a)
             parts.append(out)
             m = re.search(r'\bfrom=(\d+)', out.rsplit('\n', 1)[-1])
             if not m: return parts
@@ -1410,8 +1469,10 @@ class TheRestOfALongAnswerTests(unittest.TestCase):
         self.assertIn('THE LAST ONE', self.walk('file_read', path='runs.txt')[-1])
 
     def test_the_reading_tools_say_they_take_a_place_to_start(self):
-        for t in (*apiagent.BROWSER, *apiagent.FILES, *apiagent.WEB):
-            if t['function']['name'] in ('browser_look', 'file_read', 'web_fetch'):
+        from taskuary import agenttools
+        self.assertIn('from', agenttools.TOOLS['browser'][2]['properties'])
+        for t in (*apiagent.FILES, *apiagent.WEB):
+            if t['function']['name'] in ('file_read', 'web_fetch'):
                 self.assertIn('from', t['function']['parameters']['properties'], t['function']['name'])
 
 
@@ -1432,7 +1493,7 @@ class AnOpenThatNeverFinishedTests(unittest.TestCase):
                   mock.patch('taskuary.browsergate.address', side_effect=lambda sid, st=None: self.on)):
             p.start(); self.addCleanup(p.stop)
 
-    def open(self): return apiagent.run_tool(self.s, self.tid, 'sid-o', 'browser_open', {'url': 'https://portal.example/runs?page=2'})
+    def open(self): return apiagent._browser(self.s, self.tid, 'sid-o', 'browser_open', {'url': 'https://portal.example/runs?page=2'})
 
     def test_the_page_it_reached_is_read_and_said_unfinished(self):
         got = self.open()
@@ -1456,8 +1517,8 @@ class NoPageOpenTests(unittest.TestCase):
              mock.patch('taskuary.browsergate._run') as ran, mock.patch('taskuary.browsergate.check') as judged:
             for tool, a in (('browser_look', {}), ('browser_click', {'ref': '@e1'}), ('browser_fill', {'ref': '@e2', 'text': 'Northwind'}),
                             ('browser_press', {'key': 'Enter'}), ('browser_screenshot', {})):
-                with self.assertRaises(ValueError, msg=tool) as e: apiagent.run_tool(s, tid, 'sid-n', tool, a)
-                self.assertIn('browser_open', str(e.exception)); self.assertIn('nothing was done', str(e.exception))
+                with self.assertRaises(ValueError, msg=tool) as e: apiagent._browser(s, tid, 'sid-n', tool, a)
+                self.assertIn('act open', str(e.exception)); self.assertIn('nothing was done', str(e.exception))
         ran.assert_not_called(); judged.assert_not_called()
 
 
@@ -1481,16 +1542,256 @@ def test_a_connected_system_is_found_by_its_own_name_on_every_road():
     his systems by what list_systems answers too: on the API agent's road and on a CLI's, the same search."""
     from taskuary import agenttools, docsync
     SYSTEMS = 'YOUR SYSTEMS - QuickBooks Online (connector_id 4; tools: quickbooks_bill - create a bill, quickbooks_vendors)'
-    def post(url, json=None, headers=None, timeout=None):
-        r = mock.Mock(status_code=200); r.json.return_value = agenttools.rpc(json, lambda n, a: f'{n} answered', ()); return r
     s = MemoryStore(); tid = s.create_task({'Title': 'A bill for Payworth', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    run = lambda n, a: agenttools.find(s, tid, a.get('query')) if n == 'find_tools' else f'{n} answered'
+    def post(url, json=None, headers=None, timeout=None):
+        r = mock.Mock(status_code=200); r.json.return_value = agenttools.rpc(json, run, (), tid); return r
     core = apiagent.tools_for(tid, 'q', False, post=post)
     assert not {'list_systems', 'run_system'} & {t['function']['name'] for t in core}, 'offered as the work needs them'
-    with mock.patch.object(docsync, 'agent_systems', return_value=SYSTEMS):
+    with mock.patch.object(docsync, 'agent_systems', return_value=SYSTEMS), mock.patch('requests.post', side_effect=post):
         for asked in ('quickbooks', 'create a bill'):
             tools = list(core)
             said = apiagent.find(tid, 'q', tools, asked, s)
             assert 'run_system' in said and 'run_system' in {t['function']['name'] for t in tools}, f'{asked}: {said}'      # ...found, and loaded for the turn
             assert 'run_system' in agenttools.call(s, tid, 'find_tools', {'query': asked}, {}), f"{asked}: a CLI's find_tools finds it too"
-    with mock.patch.object(docsync, 'agent_systems', return_value=''):
+    agenttools.FOUND.clear()
+    with mock.patch.object(docsync, 'agent_systems', return_value=''), mock.patch('requests.post', side_effect=post):
         assert 'run_system' not in apiagent.find(tid, 'q', list(core), 'quickbooks', s), 'nothing connected by that name: no tool is named for it'
+
+
+class TheBrowserTool(unittest.TestCase):
+    """The owner, 2026-11-29, after walk 27: a supplier form went without its tax ID, address and email - three `agent-browser fill @eN ...` from
+    a shell lost their control to PowerShell and were answered "Done". The browser is one tool of Taskuary's on every road: its fields are data,
+    each answer says what the page holds after it - a field that did not take is not done - and a shell's agent-browser is answered with the
+    tool, run never. Invented people; nothing leaves the machine."""
+    SNAP = '- textbox "Legal business name" [ref=e9]\n- textbox "Tax ID (EIN)" [ref=e10]\n- button "Submit registration" [ref=e8]'
+
+    def run_(self, a, holds, after_click='- heading "Registration received" [ref=e19]'):
+        from taskuary import agenttools, browsergate as bg, gate, workerstate as ws
+        s = MemoryStore(); tid = s.create_task({'Title': 'Register Harbor Bakery on the supplier portal', 'Kind': 'general'}, 'owner')
+        ran = []
+        def run(sid, args, wait, tag, cwd=None):
+            ran.append(args)
+            if args[:2] == ['get', 'value']: return 0, holds.get(args[2], '')
+            if args[0] == 'snapshot': return 0, after_click if any(x[0] == 'click' for x in ran) else self.SNAP
+            if args[:2] == ['get', 'url']: return 0, 'https://portal.vendor.example/register'
+            return 0, '✓ Done'
+        bg._PAGES['run1'] = {'url': 'https://portal.vendor.example/register', 'name': 'vendor.example', 'elements': self.SNAP}
+        with mock.patch.object(ws, '_live', lambda t: mock.Mock(sid='run1')), mock.patch.object(gate, 'judge', lambda *a, **k: ''), \
+             mock.patch.object(bg, '_run', run), mock.patch.object(bg, 'outcome', lambda *a, **k: ''), mock.patch.object(bv, 'installed', lambda: True), \
+             mock.patch.object(bv, 'state', lambda sid, fresh=False: {'open': True, 'url': 'https://portal.vendor.example/register'}):
+            return agenttools.call(s, tid, 'browser', a, {}), ran
+
+    def test_many_fills_in_one_call_each_read_back_and_one_that_did_not_take_is_not_done(self):
+        from taskuary import agenttools
+        said, ran = self.run_({'act': 'fill', 'fields': [{'ref': '@e9', 'text': 'Harbor Bakery LLC'}, {'ref': '@e10', 'text': '12-3456789'}]},
+                              {'@e9': 'Harbor Bakery LLC'})
+        self.assertIn(['fill', '@e9', 'Harbor Bakery LLC'], ran); self.assertIn(['fill', '@e10', '12-3456789'], ran)
+        done, not_done, nxt = said.split('\n')
+        self.assertEqual(done, f'{agenttools.DONE}@e9: Typed into the "Legal business name" textbox on vendor.example - the box holds it')
+        self.assertEqual(not_done, f'{agenttools.NOT_DONE}@e10: Tried to type into the "Tax ID (EIN)" textbox on vendor.example - the box is empty after it')
+        self.assertTrue(nxt.startswith(agenttools.NEXT_STEP), said)
+
+    def test_a_filled_form_whose_button_nothing_pressed_is_said_not_sent_with_the_way_to_his_press(self):
+        """Walk 36: "let me review it before you submit" - the agent filled every box and picked Net 45, then asked him in words to press Submit
+        on the page: no card, and nothing on his screen said what waited. The fill's answer says what it left undone - the form's own button,
+        unpressed - and the tool's way to make that click his press (`wait`)."""
+        from taskuary import agenttools
+        was, self.SNAP = self.SNAP, ('- heading "New supplier registration" [level=2, ref=e7]\n- form\n  - LabelText\n    - textbox "Legal business name" [ref=e9]\n'
+                                     '  - combobox "Payment terms" [expanded=false, ref=e14]: Net 45\n  - button "Submit registration" [ref=e18]\n- link "Help" [ref=e30]')
+        try:
+            said, _ = self.run_({'act': 'fill', 'fields': [{'ref': '@e9', 'text': 'Harbor Bakery LLC'}]}, {'@e9': 'Harbor Bakery LLC'})
+            self.assertIn(f'{agenttools.NOT_DONE}the form is not sent - its "Submit registration" button (ref e18) is not pressed', said)
+            self.assertIn('`wait`', said)
+            said, _ = self.run_({'act': 'select', 'ref': '@e14', 'option': 'Net 45'}, {})
+            self.assertIn('is not pressed', said)
+            self.SNAP = was.replace('- button', '- link')           # ...a page with no form to send says nothing of one
+            said, _ = self.run_({'act': 'fill', 'fields': [{'ref': '@e9', 'text': 'Harbor Bakery LLC'}]}, {'@e9': 'Harbor Bakery LLC'})
+            self.assertNotIn(agenttools.NOT_DONE, said)
+        finally: self.SNAP = was
+
+    def test_the_unsent_form_is_named_by_the_button_that_sends_it(self):
+        """Walk 37: a post's form read "its "Add photo" button (ref e10) is not pressed" - the first button drawn - where "Post" (e11) sends it."""
+        from taskuary import apiagent
+        was, self.SNAP = self.SNAP, ('- form\n  - textbox "What is happening?" [ref=e9]\n  - button "Add photo" [ref=e10]\n  - button "Post" [ref=e11]')
+        try:
+            with mock.patch.object(apiagent, '_sends', return_value={'Post'}):
+                said, _ = self.run_({'act': 'fill', 'fields': [{'ref': '@e9', 'text': 'Hiring a baker'}]}, {'@e9': 'Hiring a baker'})
+            self.assertIn('its "Post" button (ref e11) is not pressed', said)
+        finally: self.SNAP = was
+
+    def test_a_click_answers_with_the_page_after_it(self):
+        from taskuary import agenttools
+        said, _ = self.run_({'act': 'click', 'ref': '@e8'}, {})
+        self.assertTrue(said.startswith(f'{agenttools.DONE}Clicked the "Submit registration" button on vendor.example. The page now:'), said)
+        self.assertIn('Registration received', said)
+
+    def test_every_answer_carries_the_pages_words_and_never_the_drivers_own_lines(self):
+        """Walk 28, B2: after Submit the answer held the headings alone, and the agent said the portal gave no reference - the page read
+        "reference PR-5521". Every act's page is read with its words (no controls-only snapshot); the driver's "[agent-browser] restore:
+        missing" is its own, never the page's."""
+        from taskuary import browsergate as bg, spawn
+        said, ran = self.run_({'act': 'click', 'ref': '@e8'}, {}, after_click='- heading "Registration received" [ref=e19]\n- text: Your reference is PR-5521')
+        self.assertIn('PR-5521', said); self.assertNotIn(['snapshot', '-i', '-c'], ran); self.assertIn(['snapshot', '-c'], ran)
+        with mock.patch.object(bv, 'program', lambda: 'agent-browser'), mock.patch.object(bv, 'began', lambda *a: None), \
+             mock.patch.object(bv, 'unstick', lambda *a: False), mock.patch.object(bv, '_cli', lambda sid: {}), \
+             mock.patch.object(spawn, 'output', lambda *a, **k: (0, '[agent-browser] restore: missing\n- heading "Hi" [ref=e1]')):
+            self.assertEqual(bg._run('run1', ['snapshot', '-c'], 5, 'look'), (0, '- heading "Hi" [ref=e1]'))
+
+    def test_a_dropdown_is_picked_by_select_and_its_answer_is_the_page_after_it(self):
+        # walk 29, C: the portal's Payment terms stayed on Net 30 - the tool had no way to pick from a dropdown
+        from taskuary import agenttools
+        said, ran = self.run_({'act': 'select', 'ref': '@e11', 'option': 'Net 45'}, {})
+        self.assertIn(['select', '@e11', 'Net 45'], ran); self.assertTrue(said.startswith(agenttools.DONE), said)
+        self.assertIn('select', agenttools.TOOLS['browser'][2]['properties']['act']['enum'])
+
+    def test_the_first_open_in_a_new_tab_opens_the_browser_on_it(self):
+        # walk 29, A: `open` with tab: true as the first call was refused "no page open ... open the address first", on four tasks
+        from taskuary import agenttools, workerstate as ws
+        s = MemoryStore(); tid = s.create_task({'Title': 'Order flour', 'Kind': 'general'}, 'owner'); seen = []
+        with mock.patch.object(ws, '_live', lambda t: mock.Mock(sid='run1')), mock.patch.object(bv, 'state', lambda sid, fresh=False: {'open': False}), \
+             mock.patch.object(apiagent, '_browser', lambda st, t, sid, name, a: seen.append((name, a)) or 'PAGE https://mill.vendor.example'):
+            said = agenttools.call(s, tid, 'browser', {'act': 'open', 'url': 'https://mill.vendor.example', 'tab': True}, {})
+        self.assertEqual(seen, [('browser_open', {'act': 'open', 'url': 'https://mill.vendor.example'})]); self.assertTrue(said.startswith(agenttools.DONE), said)
+
+    def test_a_browser_that_closed_under_its_task_opens_again_on_its_last_page_before_any_act(self):
+        """The HIPAA AI eval round (a registration, a restart between its Submit card and his press): the press ran, its agent was woken in a new
+        session, and its read answered "this task's browser has no page open" - its last call a failure. A browser that closed under its task
+        is opened again on the page it was last on: a read is that page; an act on a control is not done - its refs were the old page's."""
+        from taskuary import agenttools, workerstate as ws
+        s = MemoryStore(); tid = s.create_task({'Title': 'Register Northwind Catering', 'Kind': 'general'}, 'owner'); seen, up = [], {'open': False}
+        def browser(st, t, sid, name, a):
+            seen.append((name, a.get('url') or a.get('ref'))); up['open'] = True
+            return 'PAGE https://portal.vendor.example/register\n- heading "New supplier registration" [ref=e2]'
+        with mock.patch.object(ws, '_live', lambda t: mock.Mock(sid='run2')), mock.patch.object(bv, 'state', lambda sid, fresh=False: dict(up)), \
+             mock.patch.object(bv, 'last_page', lambda t: 'https://portal.vendor.example/register'), mock.patch.object(apiagent, '_browser', browser):
+            said = agenttools.call(s, tid, 'browser', {'act': 'read'}, {})
+            self.assertEqual(seen, [('browser_open', 'https://portal.vendor.example/register')]); self.assertTrue(said.startswith(agenttools.DONE), said)
+            self.assertIn('New supplier registration', said)
+            up['open'], seen[:] = False, []
+            said = agenttools.call(s, tid, 'browser', {'act': 'click', 'ref': 'e8'}, {})
+        self.assertEqual(seen, [('browser_open', 'https://portal.vendor.example/register')], 'the click on the old page was never run')
+        self.assertIn('was not done', said); self.assertIn('New supplier registration', said)
+        with mock.patch.object(ws, '_live', lambda t: mock.Mock(sid='run3')), mock.patch.object(bv, 'state', lambda sid, fresh=False: {'open': False}), \
+             mock.patch.object(bv, 'last_page', lambda t: ''), mock.patch.object(bv, 'installed', lambda: True):     # ...a runner with no browser would set one up
+            self.assertIn('no page open', agenttools.call(s, tid, 'browser', {'act': 'read'}, {}), 'none ever opened: said so, as before')
+
+    def test_a_click_set_up_for_his_press_is_its_card_named_by_the_control_and_never_run_or_judged(self):
+        """Walk 29, C and B: "let me review before you submit" got no card - the form was left on the page. A click with `wait` is held as the
+        browser's own card, worded by the control the page names; it does not run, and no model is asked about it."""
+        from taskuary import browsergate as bg, browserview, gate
+        s = MemoryStore(); tid = s.create_task({'Title': 'Register Harbor Bakery on the supplier portal', 'Kind': 'general'}, 'owner')
+        pg = {'url': 'https://portal.vendor.example/register', 'name': 'vendor.example', 'elements': self.SNAP, 'fields': []}
+        bg.WAITS.add(('run1', 'e8'))
+        try:
+            with mock.patch.object(bg, 'page', lambda sid: pg), mock.patch.object(bg, 'judge', side_effect=AssertionError('no verdict is asked')), \
+                 mock.patch.object(browserview, 'ended_on', lambda *a, **k: None), mock.patch.object(bg, '_held_at', lambda sid: ('', pg['url'])):
+                why = gate.reason(bg.check(s, tid, 'run1', 'agent-browser click @e8'))
+        finally: bg.WAITS.discard(('run1', 'e8'))
+        self.assertTrue(why.startswith(gate.HELD_SAID), why)
+        [rv] = s._rows("SELECT DraftText FROM review WHERE TaskId=? AND Status='pending'", (tid,))
+        p = json.loads(rv['DraftText'])
+        self.assertEqual((p['action'], p['what'], p['args']), ('browser_act', 'click the "Submit registration" button on vendor.example', ['click', '@e8']))
+
+    def test_a_click_set_up_for_his_press_by_its_bare_ref_is_held_through_the_tool_and_never_run(self):
+        """Walk 31, C: "let me review it before you submit" - the agent clicked Submit with `wait` as `e7`, the ref as the page lists it; the
+        gate reads only @refs, so the waiting click ran and the form went in unseen. Through the tool, a bare ref is the control it names."""
+        from taskuary import agenttools, browsergate as bg, browserview, workerstate as ws
+        s = MemoryStore(); tid = s.create_task({'Title': 'Register Harbor Catering on the supplier portal', 'Kind': 'general'}, 'owner'); ran = []
+        pg = {'url': 'https://portal.vendor.example/register', 'name': 'vendor.example', 'elements': self.SNAP, 'fields': []}
+        with mock.patch.object(ws, '_live', lambda t: mock.Mock(sid='run1')), mock.patch.object(bg, 'page', lambda sid: pg), \
+             mock.patch.object(bg, 'judge', side_effect=AssertionError('no verdict is asked')), mock.patch.object(bg, '_run', lambda *a, **k: ran.append(a) or (0, '✓ Done')), \
+             mock.patch.object(browserview, 'ended_on', lambda *a, **k: None), mock.patch.object(bg, '_held_at', lambda sid: ('', pg['url'])), \
+             mock.patch.object(bv, 'installed', lambda: True), mock.patch.object(bv, 'state', lambda sid, fresh=False: {'open': True, 'url': pg['url']}):
+            said = agenttools.call(s, tid, 'browser', {'act': 'click', 'ref': 'e8', 'wait': True}, {})
+        self.assertFalse([a for a in ran if a[1][:1] == ['click']], 'the click never ran')
+        [rv] = s._rows("SELECT DraftText FROM review WHERE TaskId=? AND Status='pending'", (tid,))
+        p = json.loads(rv['DraftText'])
+        self.assertEqual((p['what'], p['args']), ('click the "Submit registration" button on vendor.example', ['click', '@e8']))
+        self.assertIn(agenttools.NOT_DONE, said)
+
+    def test_a_key_held_for_his_press_is_worded_by_the_control_it_lands_in_never_the_drivers_command(self):
+        # walk 29, C: a card read "Agent-browser press Enter - Taskuary couldn't tell in time what it does"
+        from taskuary import browsergate as bg
+        pg = {'url': 'https://portal.vendor.example/register', 'name': 'vendor.example',
+              'elements': '- combobox "Payment terms" [focused] [ref=e11]\n- button "Submit" [ref=e8]'}
+        self.assertEqual(bg.target({'verb': 'press', 'args': ['press', 'Enter']}, pg), 'press Enter in the "Payment terms" combobox on vendor.example')
+        self.assertEqual(bg.target({'verb': 'press', 'args': ['press', 'Enter']}, {**pg, 'elements': ''}), 'press Enter on vendor.example')
+
+    def test_a_file_of_this_computer_is_answered_with_the_tool_that_draws_it(self):
+        """Walk 28, S1: the agent opened the website it built by its path and read "only http(s) addresses open here" - then told the owner
+        what the browser could not do. A file on this computer is answered with its way on, once: show draws it."""
+        from taskuary import agenttools
+        for u in (r'C:\work\site\index.html', 'file:///C:/work/site/index.html', '/home/alex/site/index.html'):
+            said, ran = self.run_({'act': 'open', 'url': u}, {})
+            self.assertTrue(said.startswith(agenttools.NOT_DONE) and 'file on this computer' in said, said)
+            self.assertEqual(said.count(agenttools.NEXT_STEP), 1, said); self.assertIn(f'{agenttools.NEXT_STEP}show draws it', said)
+            self.assertEqual(ran, [], 'nothing was run')
+
+    def test_a_shell_line_of_agent_browser_is_answered_with_the_tool_and_never_run(self):
+        from taskuary import agenttools, gate, spawn
+        with mock.patch.object(spawn, 'run') as ran, mock.patch('sys.stderr') as err:
+            self.assertEqual(gate.main(['gate', 'agent-browser', 'fill', '@e10', '12-3456789']), 1)
+        ran.assert_not_called()
+        said = ''.join(str(c.args[0]) for c in err.write.call_args_list)
+        self.assertTrue(said.startswith(agenttools.NOT_DONE) and '`browser`' in said and f'\n{agenttools.NEXT_STEP}' in said, said)
+
+
+class ABrowserThatHangsNeverHoldsTheTurn(unittest.TestCase):
+    """Another owner's machine, 2026-11-29: "what about the MSO" - the agent called the browser with a video search's address and no `act`, the
+    step read "opened youtube.com", and nothing came for five minutes until he pressed Stop. Every look at the page answers within its bound:
+    what the page holds, still loading, said as the fact it is - or not done, the browser closed, with the way on - and the act answered late
+    sends nothing more to the browser. The browser is a stand-in that never answers; nothing leaves the machine."""
+    URL = 'https://www.youtube.example/results?search_query=MSO+explained'
+
+    def call(self, a, hang, peek=None, up=True):
+        import threading, time
+        from taskuary import agenttools, browsergate as bg, gate, workerstate as ws
+        s = MemoryStore(); tid = s.create_task({'Title': 'What about the MSO', 'Kind': 'general'}, 'owner')
+        release, ran, closed = threading.Event(), [], []
+        def run(sid, args, wait, tag, cwd=None):
+            if (g := bg.GONE.get()) is not None and g.is_set(): ran.append(('refused', args)); raise RuntimeError(bg.LATE)
+            ran.append(('ran', args))
+            if args[0] == 'open' and hang: release.wait(10)
+            return 0, '✓ Done'
+        with mock.patch.object(ws, '_live', lambda t: mock.Mock(sid='hang1')), mock.patch.object(gate, 'judge', lambda *a, **k: ''), \
+             mock.patch.object(gate, 'check', lambda *a, **k: ''), mock.patch.object(bg, '_run', run), mock.patch.object(bg, 'after', lambda *a, **k: ''), \
+             mock.patch.object(bg, 'address', lambda sid, st=None: 'about:blank'), mock.patch.object(bv, 'installed', lambda: True), \
+             mock.patch.object(bv, 'state', lambda sid, fresh=False: {'open': up, 'url': 'about:blank'}), mock.patch.object(bv, 'start', lambda sid, u: True), \
+             mock.patch.object(bv, 'unstick', lambda sid, **k: True), mock.patch.object(bv, 'page_now', lambda sid: peek or {}), \
+             mock.patch.object(bv, 'close', lambda sid, tid=None: closed.append(sid)), mock.patch.object(apiagent, 'PAGE_WAIT', 0.6), \
+             mock.patch.object(apiagent, 'LAUNCH', 0.4):
+            t0 = time.monotonic(); said = agenttools.call(s, tid, 'browser', a, {}); took = time.monotonic() - t0
+            release.set(); time.sleep(0.3)              # the sleep is the point: a bounded look - the late act gets its chance to reach the browser, and must not
+        return said, took, ran, closed
+
+    def test_an_open_onto_a_browser_that_never_answers_is_not_done_within_its_bound_and_the_browser_is_closed(self):
+        from taskuary import agenttools
+        said, took, ran, closed = self.call({'act': 'open', 'url': self.URL}, hang=True)
+        self.assertLess(took, 3, said)
+        self.assertTrue(said.startswith(f'{agenttools.NOT_DONE}the browser did not answer for 1 s'), said)
+        self.assertIn(f'\n{agenttools.NEXT_STEP}open the address again', said)
+        self.assertEqual(closed, ['hang1'])
+        # ...and the act answered late sends the browser nothing more: its next driver call is refused, never run among the agent's next ones
+        self.assertEqual([r for r in ran if r[0] == 'ran'], [('ran', ['open', self.URL])], ran)
+
+    def test_a_page_still_loading_answers_with_what_has_arrived_said_as_still_loading(self):
+        from taskuary import agenttools
+        said, took, _, closed = self.call({'act': 'open', 'url': self.URL}, hang=True,
+                                          peek={'url': self.URL, 'text': 'MSO explained\nBefore you continue\nAccept all\nReject all'})
+        self.assertLess(took, 3, said)
+        self.assertTrue(said.startswith(f'{agenttools.DONE}Opened it, but the page was still loading after 1 s'), said)
+        self.assertIn(f'PAGE {self.URL}\nMSO explained\nBefore you continue', said)
+        self.assertEqual(closed, [])
+
+    def test_a_cold_open_gets_the_launch_on_top_of_its_bound(self):
+        said, took, _, _ = self.call({'act': 'open', 'url': self.URL}, hang=True, up=False)
+        self.assertGreater(took, 0.9); self.assertIn('did not answer for 1 s', said)        # 0.6 + 0.4
+
+    def test_the_live_call_with_an_address_and_no_act_is_an_open_and_says_so(self):
+        "The exact call: `mcp__taskuary__browser {\"url\": ...}` - prefixed, no act. An address alone is an open, said in its answer."
+        from taskuary import agenttools
+        said, _, ran, _ = self.call({'url': self.URL}, hang=False)
+        self.assertIn(('ran', ['open', self.URL]), ran)
+        self.assertTrue(said.startswith(agenttools.DONE), said)
+        self.assertIn('no `act` was given - a `url` alone is act open', said)

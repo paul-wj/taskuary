@@ -6,7 +6,7 @@ The shape: a mail came in, the agent answered with a draft, and nobody touched t
 (clipool.IDLE_SECONDS). The session closes with no report, no learning, no draft touched, no line in the chat and the task as it was.
 Then the owner types a correction, or the sender writes again, and the same run picks the saved conversation back up.
 """
-import json, threading, time, unittest
+import json, unittest
 from unittest import mock
 
 from taskuary import clipool, continuity, general, ingest, llm as llm_mod, senders, terminal, workerstate as ws
@@ -16,8 +16,8 @@ from taskuary.store import MemoryStore
 class Brain:
     "The model on Claude Code: keeps what each turn was handed, and the conversation id its CLI gave it."
     session_id = 'cli-conv-1'
-    def __init__(self, delay=0.0): self.calls, self.delay = [], delay
-    def __call__(self, system, user, **k): time.sleep(self.delay); self.calls.append(user); return 'Here is the plan for the pilot.'
+    def __init__(self): self.calls = []
+    def __call__(self, system, user, **k): self.calls.append(user); return 'Here is the plan for the pilot.'
 
 
 def store():
@@ -231,6 +231,26 @@ class IdleOut(unittest.TestCase):
         ses = general.start_session(s, tid, actor='owner'); ws.record(s, tid, ses.sid, 'working', source='api')
         with mock.patch.dict(terminal.SESSIONS, dict(terminal.SESSIONS)): terminal.shutdown_sessions()
         self.assertIn(terminal.INTERRUPTED, str(s.get_task(tid).get('Tags') or '')); self.assertEqual(state(), 'stopped')
+
+    def test_after_a_restart_a_card_that_waits_on_him_reads_on_the_rail_as_it_did_live(self):
+        """Walks 33/34: a chat agent at rest with its card held for his press; Taskuary was restarted, and the task's rail row read "the
+        assistant started here" - the reason on its own timeline row - with "who should take it?", over a card that still waited on him.
+        The row reads as it did before the restart: the agent waiting on you."""
+        from types import SimpleNamespace
+        from taskuary import funnel, processing_startup
+        from taskuary.testing import Factory
+        s, tid = self.s, self.tid
+        Factory(s).review(tid, kind='action', reason='Submit the vendor form', draft=json.dumps({'action': 'browser_act', 'what': 'press Submit', 'command': 'click @e3'}))
+        processing_startup.initialize(s, live_state=[]); s.membership_worker = SimpleNamespace(kick=s.reconcile_processing_membership)
+        def row():
+            funnel.invalidate()
+            [i] = [i for i in funnel.pile(s, force=True, quiet=True).get('items') or [] if i.get('tid') == tid]
+            return i['kind'], i['lane'], i['why'], i['shows']
+        live = row()
+        self.assertEqual(live[:3], ('agent', 'blocked', 'waiting for your input'))
+        with mock.patch.dict(terminal.SESSIONS, dict(terminal.SESSIONS)): terminal.shutdown_sessions()
+        general.drop_session(tid); terminal.recover_after_restart(s)
+        self.assertEqual(row(), live)
 
 
 if __name__ == '__main__': unittest.main()

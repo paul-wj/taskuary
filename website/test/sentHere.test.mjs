@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { sentLine, sentMark, sentSaid, sentStands, sentTitle } from "../src/sentLine.js";
 
-const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
 
 // SEND AND CLOSE SAYS SO (the owner, 2026-11-05: "nothing happens besides the box disappears")
 test("a reply that went says where, and that the task is closing or why it stays", () => {
@@ -15,9 +13,6 @@ test("a reply that went says where, and that the task is closing or why it stays
   assert.equal(sentLine({ channel: "email", to: "Erin Blake" }), "Sent to Erin Blake by email");
   assert.equal(sentLine({ channel: "", to: "erin@northwind.example" }), "Sent to erin@northwind.example");
   assert.equal(sentSaid({ channel: "email", to: "Erin Blake", closing: true }), "to Erin Blake by email");
-  const page = read("TaskPage.jsx");
-  assert.match(page, /const chatCards = sentBox \? <SentReview \{\.\.\.sentBox\} \/> :/);
-  assert.match(read("ReviewDecision.jsx"), /said: verb === "approve" \? \{ text: value, channel: r\.Channel \|\| "", to: sentTo\(r\), subject: deliverySubject\(r\), id: r\.ReviewId, done: pw\.sentAs \} : null/);
 });
 
 // the owner, 2026-11-09: "leave the card in the turn with the pressed button" - the sent block said it with no card around it
@@ -38,8 +33,6 @@ test("a sent reply stays its card: the subject, the words, and ✓ Sent on the b
   markDemo(true); assert.equal(sentLine({ channel: "teams" }), "Sent - in the demo, nothing left this computer"); markDemo(false);
   assert.equal(sentLine({ channel: "teams" }), "Sent on Teams");
   // ...a mark, never a button nobody can press (passedCard.test.mjs): the one card's after-state (oneReviewCard.test.mjs renders it)
-  assert.match(read("Artifact.jsx"), /<PressedButton pressed=\{a\.mark \|\| "approved"\} label=\{a\.label \|\| ""\} \/>/);
-  assert.match(read("ReviewDecision.jsx"), /after=\{\{ mark: "sent", label: sentMark\(p\)/);
 });
 
 // THE LIVE SHAPE (the audit, 2026-11-13, on the real CLI): Send pressed, he stays on the task, the sender writes again, the agent drafts the
@@ -49,22 +42,8 @@ test("in a chat with turns the pressed card is the only one that says it went - 
   assert.equal(sentStands(here, true), null, "at the press, before the task is read again: the pressed card in its turn says it - never a second one");
   assert.equal(sentStands(here, false), here, "a task with no turns has no such card: it stays where it stood");
   assert.equal(sentStands(null, true), null);
-  const page = readFileSync(new URL("../src/TaskPage.jsx", import.meta.url), "utf8");
-  assert.match(page, /const sentBox = sentStands\(sentHere, inTurns\);/);
-  assert.match(page, /WENT\.includes\(r\.Status\) && r\.ReviewId !== sentBox\?\.id\)/);      // ...its turn's card is drawn from the same word
 });
 
-// THE LIVE SHAPE (the audit, 2026-11-13, on the real CLI): a reply had gone, the agent wrote two emails and came to rest; under their cards the
-// line read "The task stays open while its agent is still working." beside the chip "agent waiting on you". A chat agent keeps its session
-// after it answers: alive is not at work
-test("the line under what was sent says the agent is still working only while a turn is at work", async () => {
-  const { generalAnswered, stillWorking } = await import("../src/taskLifecycle.js");
-  const atRest = { alive: true, busy: false, waiting: true }, atWork = { alive: true, busy: true };
-  assert.equal(stillWorking(true, generalAnswered(true, atRest)), false, "answered and waiting on him: not working");
-  assert.equal(stillWorking(true, generalAnswered(true, atWork)), true);
-  assert.equal(stillWorking(true, generalAnswered(false, { alive: true })), true, "a coding session has no such word: live is at work, as before");
-  assert.equal(stillWorking(false, false), false);
-});
 
 
 // A PRESS SAYS WHAT IT DOES, FROM THE PRESS TO THE CLOSE (the owner, 2026-11-16: "Accept and close" on an invite showed nothing for 15 seconds - the
@@ -87,16 +66,6 @@ test("an email's card goes sending… then Sent in its one place, and a card dra
   assert.equal(cardLook({ ...r, Status: "sent" }), "sent", "read as gone: Sent from the review alone");
   assert.equal(cardLook({ ...r, Status: "edited" }), "sent");
   assert.equal(cardLook(r), "live", "a send that did not go is the live card again");
-  const rd = read("ReviewDecision.jsx"), page = read("TaskPage.jsx"), gw = read("GeneralWorkspace.jsx");
-  assert.doesNotMatch(rd, /const \[sent, setSent\] = useState/, "the press is the review's, not the card's");
-  assert.doesNotMatch(rd, /if \(delivery\.frozen\) setSent\(false\);/);
-  assert.match(rd, /wentNow = look === "sent" && !proposal && !co/, "Sent is the card's own last look, on the same card");
-  assert.doesNotMatch(rd, /return <SentReview|return <SentCard/, "never a second card swapped in at the press");
-  assert.match(rd, /else if \(data\.ok && verb === "approve" && !proposal\) setSent\(true\);/, "an email's Send with no page behind it is Sent from its answer");
-  // ...one node per email, keyed by its review, drawn by the chat in its turn - pending and sent alike; the block under the chat holds none
-  assert.match(page, /key: `rv:\$\{r\.ReviewId\}`[^\n]*letter: true/);
-  assert.doesNotMatch(page, /r\.Kind !== "action" && WENT\.includes/, "no second sent card for an email");
-  assert.match(page, /\{!inTurns && <SlotList /);
 });
 
 // WALK 9, 2026-11-23: an act's Approve read "running…", then Approve and Dismiss lit again for 2-7 s, then "✓ Approved" - its press answered

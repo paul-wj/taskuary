@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, date, timezone
 from zoneinfo import ZoneInfo
 from loguru import logger
 from . import buttons, calendar as cal, net as requests
+from .card import doubt as card_doubt, sent as card_sent
 
 GRAPH = cal.GRAPH
 MS_WRITE = 'Calendars.ReadWrite'
@@ -188,7 +189,7 @@ def remember(store, c: dict | None) -> dict | None:
         p = invite_of(r)
         if not p or p is c or key not in (p.get('ical_uid'), p.get('event_id')) or (p.get('start'), p.get('end'), p.get('update')) == (c.get('start'), c.get('end'), c.get('update')): continue
         if c.get('update') and (p.get('start'), p.get('end')) != (c.get('start'), c.get('end')): c['moved'] = True
-        sent = [env_of(x).get('act') for x in store.reviews_for_message(r['MessageId']) if x.get('DeliveryState') == 'sent' and env_of(x).get('kind') == 'calendar']
+        sent = [env_of(x).get('act') for x in store.reviews_for_message(r['MessageId']) if card_sent(x) and env_of(x).get('kind') == 'calendar']
         c['had'] = c.get('had') or {'accept': 'accepted', 'propose': 'tentative'}.get(next(iter(sent), ''), '') or p.get('had') or ''
         break
     return c
@@ -419,7 +420,7 @@ def open_on(store, m: dict) -> tuple:
     keeps both open - another press replaces it; an answer the calendar took (its review sent) closes its own."""
     inv, meet = needs_answer(invite_of(m)), bool(meet_of(m))
     if not (inv or meet): return False, False         # ...and no read of its reviews: a long chat's every line asked (2026-11-01)
-    sent = {env_of(r).get('act') for r in store.reviews_for_message(m['MessageId']) if r.get('DeliveryState') == 'sent' and env_of(r).get('kind') == 'calendar'}
+    sent = {env_of(r).get('act') for r in store.reviews_for_message(m['MessageId']) if card_sent(r) and env_of(r).get('kind') == 'calendar'}
     return inv and not sent & {'accept', 'decline', 'propose'}, meet and 'schedule' not in sent
 
 
@@ -506,7 +507,9 @@ def draft(store, mid: int, act: str, start: str = None, end: str = None, actor: 
     # only changed - a no that nobody said
     if old: store.decide_review(old['ReviewId'], 'superseded', old.get('DraftText'), actor, 'replaced by another calendar answer')
     text = NOTE[act].format(when=when(start, end) if start else '') if note is None else str(note).strip()[:4000]
+    # ...his own press's card is his (Origin 'owner'): never set in a turn of the agent's as if it had raised it (chatlog._own_turn)
     rid = store.add_review({'TaskId': msg.get('TaskId'), 'MessageId': int(mid), 'Kind': 'outbound', 'Status': 'pending', 'DraftText': text, 'Deliver': json.dumps(env),
+                            **({'Origin': 'owner'} if actor == 'owner' else {}),
                             'Reason': f"{head}{' · ' + clash if clash else ''} - press {send_word()} and the calendar is told"})
     store.audit('review', rid, 'calendar_drafted', actor, detail={'act': act, 'provider': acct['provider']})
     return {'reviewId': rid, 'taskId': msg.get('TaskId'), 'say': head + (f' ({clash})' if clash else '') + f'. It waits for your {send_word()}.'}
@@ -527,14 +530,14 @@ def rsvp(store, mid: int, act: str, actor: str = 'owner') -> dict:
     from . import verdicts
     with _PRESS:
         mine = [r for r in store.reviews_for_message(int(mid)) if env_of(r).get('kind') == 'calendar' and env_of(r).get('act') != 'schedule']
-        if (r := next((r for r in mine if r.get('DeliveryState') == 'sent'), None)):
+        if (r := next((r for r in mine if card_sent(r)), None)):
             env = env_of(r)
             return {'reviewId': r['ReviewId'], 'taskId': r.get('TaskId'), 'sent': True, 'say': went_line(env), 'fix': None}
-        r = next((r for r in mine if r.get('Status') == 'pending' and r.get('DeliveryState') in ('sending', 'unknown')), None)
+        r = next((r for r in mine if r.get('Status') == 'pending' and card_doubt(r)), None)
         rid = r['ReviewId'] if r else draft(store, mid, act, actor=actor, note='')['reviewId']
         out = verdicts.decide(store, store.get_review(rid), 'approve', None, None, actor)
         r = store.get_review(rid) or {}
-        sent = bool(out.get('ok') and not out.get('send_error') and r.get('DeliveryState') == 'sent')
+        sent = bool(out.get('ok') and not out.get('send_error') and card_sent(r))
         return {'reviewId': rid, 'taskId': r.get('TaskId'), 'sent': sent, 'fix': out.get('send_fix'),
                 'say': went_line(env_of(r)) if sent else str(out.get('send_error') or 'The calendar was not told.')}
 
@@ -600,6 +603,92 @@ def within_days(within: str = '', first=None, last=None, today: date = None) -> 
     if a or b:
         a = max(a or today, today); return a, max(b or a, a)
     return today, today + timedelta(days=6)
+
+
+# ── WHO CAN MAKE WHICH TIMES, BOOKED (the design audit, 2026-11-27): the agent's set_up_meeting takes the availability view's own people and
+# ranges, and the slot is the one the view bands - worked out here by the page's arithmetic (website/src/availability.js `overlap`), never by
+# the model again: the most people free for `minutes` together, then the longer shared stretch, then the earlier
+def _hm(s) -> int:
+    m = re.fullmatch(r'\s*([01]?\d|2[0-3]):([0-5]\d)\s*', str(s or ''))
+    if not m: raise ValueError(f"{s!r} is not a time - give each range's from and to as HH:MM on a 24-hour clock")
+    return int(m[1]) * 60 + int(m[2])
+
+
+def best_slot(people: list, minutes: int = 30) -> dict | None:
+    "{day, from, to, who} - the best slot for `minutes` of `people` ([{name, ranges?: [{day, from, to}]}]), in minutes of its day - or None."
+    rows = []
+    for p in people:
+        days = {}
+        for r in p.get('ranges') or []: days.setdefault(str(r['day']), []).append([_hm(r['from']), _hm(r['to'])])
+        for d, rs in days.items():
+            rs.sort(); days[d] = [x for x in rs if x[0] < x[1]]
+            merged = []
+            for x in days[d]:
+                if merged and x[0] <= merged[-1][1]: merged[-1][1] = max(merged[-1][1], x[1])
+                else: merged.append(x)
+            days[d] = merged
+        rows.append((p['name'], days))
+    best = None
+    for day in sorted({d for _, ds in rows for d in ds}):
+        for a in sorted({m for _, ds in rows for r in ds.get(day, []) for m in r}):
+            fit = [(n, r) for n, ds in rows if (r := next((x for x in ds.get(day, []) if x[0] <= a and x[1] >= a + minutes), None))]
+            c = {'day': day, 'from': a, 'to': min(r[1] for _, r in fit), 'who': [n for n, _ in fit]} if fit else None
+            if c and (not best or len(c['who']) > len(best['who']) or (len(c['who']) == len(best['who']) and c['to'] - c['from'] > best['to'] - best['from'])): best = c
+    return best
+
+
+YOU = 'You'
+def with_owner(store, people: list, tid=None) -> list:
+    """WHO CAN MAKE IT COUNTS HIM (walk 38: "3 of 3 can make it" on a four-person invite, his own calendar left out): `people` with his own row
+    first - his free time on each of their days, off his calendars, inside the hours they gave - unless he is one of them already or no
+    calendar of his could be read."""
+    from .senders import own_addresses
+    days = sorted({str(r['day']) for p in people for r in p.get('ranges') or []})
+    if not days or any(str(p.get('name') or '').strip().lower() in own_addresses(store) | {YOU.lower()} for p in people): return people
+    try: evs = busy(store, days=(date.fromisoformat(days[-1]) - date.today()).days + 1, sure=True, tid=tid) if can_book(store, tid) else None
+    except Exception as e: logger.debug(f'calwrite: his own times were not read for the grid - {e}'); evs = None
+    if evs is None: return people
+    hm = lambda m: f'{m // 60:02d}:{m % 60:02d}'
+    def mins(s, day, edge):
+        t = _dt(s); return t.hour * 60 + t.minute if t.date().isoformat() == day else edge
+    def free(day):
+        rs = [(_hm(r['from']), _hm(r['to'])) for p in people for r in p.get('ranges') or [] if str(r['day']) == day]
+        lo, hi, out = min(a for a, _ in rs), max(b for _, b in rs), []
+        on = [e for e in evs if not e.get('all_day') and e['start'][:10] <= day <= (e.get('end') or e['start'])[:10]]
+        for a, b in sorted((mins(e['start'], day, 0), mins(e.get('end') or e['start'], day, 1440)) for e in on):
+            if a > lo: out.append((lo, min(a, hi)))
+            lo = max(lo, b)
+        return [(a, b) for a, b in [*out, (lo, hi)] if a < b]
+    return [{'name': YOU, 'ranges': [{'day': d, 'from': hm(a), 'to': hm(b)} for d in days for a, b in free(d)]}, *people]
+
+
+def from_people(a: dict, store=None, tid=None) -> dict:
+    """set_up_meeting's call as the meeting door takes it: `people` [{name, ranges?, guessed?}] -> `with`, `guessed`, the best slot as its
+    start and end (unless the call pins them), and `grid` - the view the invite card draws, him counted in it where `store` reads his
+    calendar (with_owner). An old call's `with` goes as it came."""
+    ps = a.get('people')
+    if not isinstance(ps, list):
+        if not a.get('with'):
+            from .agenttools import wrong
+            raise ValueError(wrong('set_up_meeting', '`people` was not given', a, 'people'))
+        return a
+    ps = [p if isinstance(p, dict) else {'name': str(p)} for p in ps if p]
+    if not all(str(p.get('name') or '').strip() for p in ps): raise ValueError("each of `people` needs its `name` - a name or an address")
+    out = {k: v for k, v in a.items() if k != 'people'}
+    out['with'] = [str(p['name']).strip() for p in ps]
+    out['guessed'] = [*(a.get('guessed') or []), *(str(p['name']).strip() for p in ps if p.get('guessed') is True)]
+    if not any(p.get('ranges') for p in ps): return out
+    if bad := next((r['day'] for p in ps for r in p.get('ranges') or [] if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(r.get('day') or ''))), None):
+        raise ValueError(f"the day {bad!r} is not a date a calendar can hold - give each range's day as YYYY-MM-DD (2026-12-01)")
+    mins = int(a.get('minutes') or 30)
+    if store is not None: ps = with_owner(store, ps, tid)
+    out['grid'] = {'minutes': mins, 'people': ps}
+    if not (a.get('start') and a.get('end')):
+        b = best_slot(ps, mins)
+        if not b: raise ValueError(f"no stretch of {mins} minutes is free for any of them in the ranges given - give their ranges again, or `start` and `end`")
+        hm = lambda m: f'{m // 60:02d}:{m % 60:02d}'
+        out['start'], out['end'] = f"{b['day']} {hm(b['from'])}", f"{b['day']} {hm(b['from'] + mins)}"
+    return out
 
 
 def _addrs(people) -> list:
@@ -682,12 +771,11 @@ def name_of(store, addr: str) -> str:
     "Erin Blake", the address out of sight. Where another address carries the same name, it is that address's only when this one alone is
     vouched for (peoplesearch.known: one he wrote to, the org chart's, the directory's); else the address is said."""
     from . import peoplesearch
-    try: ps = peoplesearch.known(store, 'email')
-    except Exception: ps = []
-    hit, a = next((r for r in ps if r['to'] == str(addr or '').lower() and r.get('name')), None), str(addr or '').lower()
-    if not hit: return addr
-    n = ' '.join(hit['name'].split()).lower()
-    rivals = [r for r in ps if r['to'] != a and ' '.join(str(r.get('name') or '').split()).lower() == n]
+    try: by, names = peoplesearch.index(store)
+    except Exception: by, names = {}, {}
+    a = str(addr or '').lower()
+    if not (hit := by.get(a)) or not hit.get('name'): return addr
+    rivals = [r for r in names.get(peoplesearch._name(hit['name']), ()) if r['to'] != a]
     return hit['name'] if not rivals or (hit.get('vouched') and not any(r.get('vouched') for r in rivals)) else addr
 
 
@@ -711,13 +799,13 @@ LINK = {'outlook': 'Teams', 'google': 'Google Meet'}
 
 
 def _invite(store, tid: int, to: list, subject: str, start: str, end: str, note: str, actor: str, acct: dict, online: bool = False,
-            walled: bool = False) -> dict:
+            walled: bool = False, grid: dict = None) -> dict:
     """The invite as a review on task `tid` - the 'schedule' act every new meeting drafts, waiting on the owner's Send. {reviewId, head, clash}.
     `walled`: set up by the task's agent - a clash on a calendar its task may not use is said without its name (clash_line)."""
     line, clash = when(start, end), clash_line(store, start, end, tid=tid if walled else None)
     env = {'kind': 'calendar', 'channel': 'calendar', 'act': 'schedule', 'provider': acct['provider'], 'connector_id': acct['connector'],
            'mailbox': acct['mailbox'], 'subject': subject, 'to': to, 'clash': clash, 'start': start, 'end': end, 'when': line,
-           **({'link': LINK.get(acct['provider'], 'Teams')} if online else {})}
+           **({'link': LINK.get(acct['provider'], 'Teams')} if online else {}), **({'grid': grid} if grid else {})}
     head = f'Invite {", ".join(to)} to {subject} - {line}'
     rid = store.add_review({'TaskId': tid, 'Kind': 'outbound', 'Status': 'pending', 'DraftText': str(note or '').strip()[:4000],
                             'Deliver': json.dumps(env), 'Reason': f"{head}{' · ' + clash if clash else ''} - press {send_word()} and the calendar is told"})
@@ -757,7 +845,7 @@ def answer(store, tid: int, act: str, start: str = None, end: str = None, note: 
 
 
 def meeting(store, tid: int, who, subject: str, minutes: int = 30, within: str = '', start: str = None, end: str = None, note: str = '',
-            online: bool = True, actor: str = 'agent', guessed=()) -> dict:
+            online: bool = True, actor: str = 'agent', guessed=(), grid: dict = None) -> dict:
     """The agent's "set up a meeting" on task `tid`: who by name or address (people_of - a name nobody can place is said back), the first
     free time on the owner's calendar and theirs (suggest) unless one is named. {ok, review, to, when, link, says}. `guessed`: addresses
     the agent guessed for a name with none on record - the invite card says so (slots.with_guess), the owner's Send is the check (the owner,
@@ -771,7 +859,7 @@ def meeting(store, tid: int, who, subject: str, minutes: int = 30, within: str =
         if not free: raise ValueError('no free time in those days - name other days (within) or a start and end')
         start, end = free[0]['start'], free[0]['end']
     to, subject, acct = _checked(store, to, subject, start, end, tid)
-    got = _invite(store, int(tid), to, subject, start, end, note, actor, acct, online, walled=True)
+    got = _invite(store, int(tid), to, subject, start, end, note, actor, acct, online, walled=True, grid=grid)
     if (g := [a for a in (str(x).strip().lower() for x in guessed or ()) if a in {t.lower() for t in to}]):
         from .slots import with_guess
         store.update_review_reason(got['reviewId'], with_guess((store.get_review(got['reviewId']) or {}).get('Reason'), g))

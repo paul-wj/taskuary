@@ -3,96 +3,88 @@
 // Tasks tab; it is its own component now so the assistant canvas can show the very same view for the item on its table.
 // The list around it (TasksView) owns selection, filters and what comes next; this owns everything about one task.
 // Tasks: dense two-pane - list rows on the left, the selected task's full story right.
-import { says, subState } from "./laneSays.js";
+import { subState } from "./laneSays.js";
 import { outputRefs } from "./taskOutputs.js";
-import ContinueBox from "./ContinueBox.jsx";
 import { usePromptImages } from "./promptImages.jsx";
-import { ASK_WHAT, RunForm } from "./RunForm.jsx";
 import CheckBackChip from "./CheckBackChip.jsx";
 import SwitchAi from "./SwitchAi.jsx";
 import { switchChoices } from "./brainOptions.js";
 import QueuedStart from "./QueuedStart.jsx";
 import { dangerAimOf, dangerLine, dangerOf, strangerLine, trustInBox } from "./strangerLine.js";
+import { TRUST_PRESS, trustTask } from "./trustTask.js";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getLocale, t as tr, translateDescriptor } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
 import { flushSync } from "react-dom";
 import { canSend, cannotStart, draftCanSend, useCapabilities } from "./capabilities.js";
 import {
-  Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress,
-  Drawer, IconButton, InputAdornment, Link, Menu, MenuItem, Popover, TextField, Tooltip, Typography, useMediaQuery,
+  Alert, Box, Button, Checkbox, Chip, CircularProgress,
+  Drawer, IconButton, InputBase, Link, Menu, MenuItem, Popover, TextField, Tooltip, Typography, useMediaQuery,
 } from "@mui/material";
-import AddIcon from "@mui/icons-material/Add";
 import CloseIcon from "@mui/icons-material/Close";
 import { RemindPicker } from "./RemindMe.jsx";
 import { steady } from "./steadyAnchor.js";
-import { SlotPicker } from "./CalendarPick.jsx";
 import { onPressing, useVerbs } from "./actionRow.js";
-import { BUTTONS_AT, FOCUS_EDGE, MOVES_AT, OPENS_FORM, PaneMoves, SEC_NAME, SpineMoves, TaskButtons } from "./TaskRow.jsx";
+import { BUTTONS_AT, FOCUS_EDGE, MOVES_AT, PaneMoves, SEC_NAME, SpineMoves, TaskButtons } from "./TaskRow.jsx";
 import { closedBy, closedResult, pressBeat, pressOver, pressedOn } from "./pressResult.js";
 import { calMoves, taskMoves } from "./taskMoves.js";
+import { keptAgain, keptKey } from "./keptPress.js";
 import { senderName } from "./personName.js";
 import { MADE_RUN } from "./madeTask.js";
-import { VERBS, choice, hint as btnHint, hintOfRow, label as btn, labelOfRow, liveVerb } from "./buttons.js";   // theme.jsx owns `label`
+import { VERBS, choice, hint as btnHint, hintOfRow, label as btn, labelOfRow, liveVerb } from "./buttons.js";
+import { useChatRows, withChatRows } from "./chatRows.js";
 import { PRIORITIES, level } from "./priority.js";
 import AltRouteIcon from "@mui/icons-material/AltRoute";
 import DifferenceIcon from "@mui/icons-material/Difference";
 import RefreshIcon from "@mui/icons-material/Refresh";
-import SearchIcon from "@mui/icons-material/Search";
 import api from "./api";
 import { useViewExtras } from "./pageView.js";
-import { openReply as draftReply } from "./replyDraft.js";   // the component's own openReply below would shadow it, and call itself
 import { opError, runOperation } from "./taskOps.js";
+import { sendToAgent } from "./itemHand.js";
 import { demoNo } from "./apiError.js";
-import { ClosingCard, WriteupBlock, WriteupLine, closeAfterSend, completeTask, writeUpThenClose } from "./closeAgent.jsx";
-import { writeupView } from "./writeupState.js";
+import { completeTask } from "./closeAgent.jsx";
 import { agentName } from "./agentWork.js";
 import { loadGeneral } from "./lazyGeneral.js";
 import { lazyView } from "./lazyView.jsx";
-import { outcomeOf } from "./dispatchOutcome.js";
 import { FailWays, failOf } from "./failure.jsx";
-import { noteKey, noteOf, progressLine, saveNote, settleTick, withTicks } from "./checklist.js";
+import { noteKey, noteOf, progressLine, saveNote, settleTick, withAdded, withTicks } from "./checklist.js";
 import { clock, fmtDate } from "./dates.js";
 import { deliveryCc, deliveryFiles, deliveryMeta, replyContext, sentCardOf } from "./replyDelivery.js";
 import { sizeText } from "./replyFiles.js";
-import { completionTransition, cutAway, filterForSelectedState, remindWaiting, remindDay } from "./taskFilter.js";
+import { remindWaiting, remindDay } from "./taskFilter.js";
 import ReviewDecision, { SentReview } from "./ReviewDecision.jsx";
 import BulkReview from "./BulkCard.jsx";
 import HeldSteps from "./HeldSteps.jsx";
-import SlotList, { Letter, letterItems } from "./SlotList.jsx";
+import SlotList, { Letter } from "./SlotList.jsx";
 import BatchItems from "./BatchItems.jsx";
 import { progress as batchProgress } from "./batchItems.js";
 import CloseNote from "./CloseNote.jsx";
 import { onLive, touches } from "./live.js";
 import { pollCalming } from "./visible.js";
-import { PANEL, PANEL2, BORDER, DIM, FAINT, INK, card, frame, frameInner, label, step, PALETTE, hoverable, mono, ACCENT, ACCENT2, PILL_COLORS, ALERT, ALERT_BD, ALERT_INK, ALERT_TINT, BRAND } from "./theme.jsx";
+import { PANEL, PANEL2, BORDER, DIM, FAINT, INK, card, frame, frameInner, label, step, mono, ACCENT, ACCENT2, ALERT_INK } from "./theme.jsx";
 import RunSteps from "./RunSteps.jsx";
-import { askLine, byLine, cameFromLabel, cameFromWhere, channelName, filesByMessage, fromExpands, fromRows, groupConversations, groupMeta, headerFacts, isIdeaLine, isChat, madeByHim, madeLine, madeOf, rowText, sortedLine, todoSources, toLine, triageLine, triageSays, workflowOrigin } from "./taskSources.js";
+import { askLine, byLine, cameFromLabel, cameFromWhere, channelName, excerptOf, filesByMessage, fromExpands, fromRows, groupConversations, groupMeta, headerFacts, isIdeaLine, isChat, madeByHim, madeLine, rowText, sortedLine, todoSources, toLine, triageLine, triageSays, workflowOrigin } from "./taskSources.js";
 import { latestTriageVerdict, legacyTriageVerdict, parseTriageVerdict, routeIntent } from "./triageVerdict.js";
 import { Handoff } from "./Handoff.jsx";
 import { Reshape } from "./Reshape.jsx";
-import { RepoPicker, RepoSelect } from "./RepoPicker.jsx";
+import { RepoPicker } from "./RepoPicker.jsx";
 import { WorkstreamSelect } from "./Workstream.jsx";
 import { Attachments, mentionsPicture } from "./Attachments.jsx";
 import { remotePicture, wordsOnly } from "./mailLinks.js";
 import ChatThread from "./ChatThread.jsx";
-import { ChannelIcon, StateChip, stateOf, TASK_STATES, asUtc, tsMs, AgentPicker, useAgents, codingAgent, RunTrace, DiffBlock, DiffFiles, timeAgo, fmtDateTime, cleanText, LinkedText, Empty, FilterPills, Confirm, isWaiting, TaskuaryMark, DraftField, assignedAgent } from "./ui.jsx";
+import { MailChain, NoteText } from "./MailText.jsx";
+import { ChannelIcon, asUtc, tsMs, useAgents, codingAgent, RunTrace, DiffFiles, timeAgo, fmtDateTime, cleanText, LinkedText, Empty, TaskuaryMark, assignedAgent } from "./ui.jsx";
 import { Md, looksMd } from "./md.jsx";
-import TerminalIcon from "@mui/icons-material/Terminal";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import HistoryIcon from "@mui/icons-material/History";
 import ForwardToInboxIcon from "@mui/icons-material/ForwardToInbox";
 import CallSplitIcon from "@mui/icons-material/CallSplit";
 import AccountTreeIcon from "@mui/icons-material/AccountTree";
 import AttachFileIcon from "@mui/icons-material/AttachFile";
 import ChatBubbleOutlineIcon from "@mui/icons-material/ChatBubbleOutline";
 import SendIcon from "@mui/icons-material/Send";
-import { Divider, ListItemText } from "@mui/material";
-import { NoAgentChat } from "./AgentSummary.jsx";
+import { ListItemText } from "@mui/material";
 import { chatReplyShown } from "./agentSummary.js";
 import { replyCardShown } from "./sendState.js";
-import ThreadReading from "./ThreadReading.jsx";
-import { LastView } from "./BrowserPane.jsx";
 import OpenInFullIcon from "@mui/icons-material/OpenInFull";
 import CloseFullscreenIcon from "@mui/icons-material/CloseFullscreen";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
@@ -101,30 +93,29 @@ import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 // chunks by content, so that tab asks the new server for a filename the build no longer has.
 // Recover once automatically; a real module error still reaches the view boundary on retry.
 import { autostartPlan, isGeneralKind, opensOnRegular } from "./autostart.js";
-import { agentWorkspaceMode, barContinues } from "./taskWorkspace.js";
-import { SECTIONS, cameFrom, cameChip, judgedMarks, chatLatch, homeSection, liveTerminal, soloTodo, startsAnother, replyHolds, agentStatus, agentWord, answeredOutside, reportLine, askInBody, askIsTitle, writeupAt, focusOf, fromLine as fromLineOf, fromStatus, layoutOf, sameWords, sectionFade, waitingOn, workPane } from "./taskLayout.js";
+import { barContinues } from "./taskWorkspace.js";
+import { SECTIONS, cameFrom, cameChip, judgedMarks, chatLatch, homeSection, liveTerminal, soloTodo, replyHolds, agentStatus, agentWord, reportLine, aboutOf, focusOf, fromLine as fromLineOf, fromStatus, sameWords, sectionFade, waitingOn, workPane } from "./taskLayout.js";
 import { mainView, stageOf } from "./stages.js";
 import { chatOf, taskStatus } from "./railStatus.js";
 import { StatusPill } from "./StatusMark.jsx";
 import { ASK_TAG, BROWSER_TAG } from "./newTask.js";
 import { repoLabel } from "./repoNames.js";
 import { completionFact, completionLine, waitingEmails, wentOut,
-  AGENT, agentPhase, focusStage, generalAnswered, stillWorking, hasCorrespondent, ownerControlsCompletion, pageState, pendingProposals, pendingReplyReview, reopenedDetail, replyPhase, replySource, sentElsewhere, sentReplyReview, sessionWord, taskPhase, isUnsentReply, unsentReplyReview,
+  AGENT, agentPhase, focusStage, hasCorrespondent, ownerControlsCompletion, pageState, pendingProposals, pendingReplyReview, reopenedDetail, replyPhase, replySource, sentElsewhere, sentReplyReview, sessionWord, taskPhase, isUnsentReply, unsentReplyReview,
 } from "./taskLifecycle.js";
-import { askNote, closeoutOf, decidedAsk, heldGroups, splitHeld } from "./reviewProposal.js";
-import PassedCard, { isPassed, isReplaced } from "./PassedCard.jsx";
-import { sentStands, WENT } from "./sentLine.js";
+import { closeoutOf } from "./reviewProposal.js";
+import { cardNodes } from "./cardNodes.js";
+import { noteRead } from "./cardView.js";
+import { sentStands } from "./sentLine.js";
 import { FullText } from "./assistantCards.jsx";
 import { JiraDetail } from "./JiraDetail.jsx";
 import { hashFor } from "./canvasLinks.js";
 import { isCardReview } from "./actionCard.js";
-import { AgentRecord, ResultSummary } from "./AgentRecord.jsx";
-import LandingCard, { LANDING_DIFF } from "./LandingCard.jsx";
-import { readingOf } from "./threadReading.js";
+import LandingCard from "./LandingCard.jsx";
 import AiUsed from "./AiUsed.jsx";
 import CodeChanges from "./CodeChanges.jsx";
 import { ChatDetail } from "./DetailSlider.jsx";
-import { chatSource, replyDoorOpen } from "./chatStream.js";
+import { chatSource } from "./chatStream.js";
 import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
 import DifferenceOutlinedIcon from "@mui/icons-material/DifferenceOutlined";
 import AgentChannels from "./AgentChannels.jsx";
@@ -132,21 +123,19 @@ import TokenOutlinedIcon from "@mui/icons-material/TokenOutlined";
 import ForumOutlinedIcon from "@mui/icons-material/ForumOutlined";
 import { draftAnswers } from "./pendingDrafts.js";
 import { replyRounds, roundReviews } from "./replyRounds.js";
-import { diffStat } from "./agentRecord.js";
-import AgentStory, { TrustButtons } from "./AgentStory.jsx";
-import { startLabel, storyPlace, storyShown } from "./agentStory.js";
+import { storyPlace, storyShown } from "./agentStory.js";
 import { isPublished } from "./PublishedPages.jsx";
 import EmailSomeone from "./EmailSomeone.jsx";
 import { useShareParts } from "./Share.jsx";
 import { ago, filesLine, plural } from "./timeWords.js";
-import { AGENT_KINDS, KIND_OPTIONS, KINDS, kindLabel, shortKind, shownAgent } from "./kinds.js";
+import { AGENT_KINDS, KIND_OPTIONS, KINDS, kindLabel, shownAgent } from "./kinds.js";
 import { PICK_REPO, openAppLink, takeRepoPick } from "./appLinks.js";
-import { FOCUS_RING, pressable } from "./pressable.js";
 import { place } from "./words.js";
 import { announceRemoved, fromAnswer } from "./removed.js";
-import { aheadChat, aheadTask, heldSteps, heldTask, lastTask, heldTerm, keepTask, keepTerms, pageRead } from "./taskDetail.js";
+import { aheadChat, aheadTask, heldSteps, heldTask, lastTask, heldTerm, keepTask, keepTerms, pageRead, watchReads } from "./taskDetail.js";
 const CHAT_WAIT = 1200;
 import { coalesce } from "./coalesce.js";
+import { safeHref } from "./shownPages.js";
 
 // ...through lazyView, fetched at the first idle moment and drawn synchronously once in (recorded 2026-11-12 on the built app: React.lazy
 // suspends on its first draw even with the chunk long loaded, so the first task ever opened stood its head over a spinner where the chat goes)
@@ -200,6 +189,8 @@ const CONV_KEEP = 5;
 // subject that is the conversation's (`subject`) is not said again
 // ...and `newest`: the row Came from's conversation ends on, marked - it is what came in (the one flow, 2026-10-28)
 // ...and a letter's words leave its pictures' stand-ins out (mailLinks.STANDIN): a picture-only mail is said by Attachments `bare`, never blank
+// ...and What came in's one line when its row came without one (taskSources.excerptOf)
+const cameExcerpt = (m) => (m.excerpt != null ? m : { ...m, excerpt: excerptOf(cleanText(m.ReadText ?? m.BodyText)) });
 const letterText = (m) => wordsOnly(cleanText(m.Channel === "report" ? m.BodyText : (m.ReadText ?? m.BodyText)));
 function ConversationRows({ rows, open, onOpen, onExpand, files = new Map(), fetchFor = null, narrow = false, subject = "", newest = null }) {
   useLocale();
@@ -256,7 +247,9 @@ function ConversationRows({ rows, open, onOpen, onExpand, files = new Map(), fet
           <Box data-tq-letter-body="" sx={{ mt: 0.5, minWidth: 0, overflowWrap: "anywhere" }}>
             {r.m.Channel === "report" && looksMd(r.m.BodyText) ? <Md text={cleanText(r.m.BodyText)} />
               : letterText(r.m) && <Typography variant="body2" sx={{ color: DIM, lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
-                  <LinkedText text={letterText(r.m)} links={r.m.Links} /></Typography>}
+                  <NoteText text={letterText(r.m)} links={r.m.Links} /></Typography>}
+            {/* ...and the mails it was written on top of, each its own (MailText.MailChain) */}
+            {r.m.Channel === "email" && <MailChain mid={r.m.MessageId} links={r.m.Links} />}
           </Box>
           <Attachments messageId={r.m.MessageId} canFetch={r.m.Channel === "email" && mentionsPicture(r.m.BodyText)} dense original={r.m.SourceLink}
             bare={r.m.Channel !== "report" && !letterText(r.m) ? { remote: remotePicture(r.m.BodyText) } : null} />
@@ -338,7 +331,7 @@ export const tabW = (w) => (w > 0 ? Math.round(Math.min(TAB_W, Math.max(TAB_MIN,
 // ...a press on the reply's, the close's or the agent's own move opens the chat it is in (a draft's own are "<review>:<verb>"); Came from's act
 // where they stand
 const CHAT_VERBS = new Set(["reply", "done", "close-note", "hand", "accept_invite", "decline_invite", "propose_time", "find_time",
-  "continue", "run-another", "send-general", "start-agent", "diff", "fix", "strong-again"]);
+  "diff", "fix"]);
 const MINI_TAB = (here) => ({ appearance: "none", font: "inherit", cursor: "pointer", position: "absolute", top: 0, left: 0, bottom: 0, width: MINI_W,
   border: 0, bgcolor: "var(--tq-panel, #fff)", color: INK, display: "flex", flexDirection: "column", alignItems: "center", gap: 1.25, py: 1.5, px: 0, boxSizing: "border-box",
   "& [data-tq-tab-arrow]": { width: 26, height: 26, borderRadius: 99, display: "grid", placeItems: "center", flexShrink: 0, fontSize: 15, lineHeight: 1,
@@ -395,21 +388,6 @@ const HELD_TRUST_HINT = "No agent works this until you trust the sender - the pr
 const TRUST_PILL = { minHeight: 22, py: 0, px: 1.1, ml: 0.5, my: 0.25, fontSize: 12, lineHeight: 1.6, borderRadius: 999, textTransform: "none", color: INK, borderColor: BORDER, verticalAlign: "baseline" };
 // ...and the one filled move beside them. Every card's bar reads [ primaryBtn ] | [ barBtn ] [ barBtn ].
 const primaryBtn = { minHeight: 34, py: 0, px: 1.75, fontSize: 12.5 };
-// A LIVE SESSION'S CONTROLS LOOK LIKE CONTROLS. These were bare text buttons sitting next to
-// the outlined role/brain/repo pills, so the two things you could press had less edge than the
-// three facts you can only read - "buttons are still not clear what they are. and they are
-// floating" (the owner, 2026-09-16). Same pill geometry as the facts beside them, in the slate
-// the app uses for every control: the colour says pressable, the border says where it ends.
-// Not filled - filled is Mark done's, one strip up, and a live session has no primary.
-// ...and SMALL, because every row this bar spends is a row the terminal does not get.
-const liveCtl = { fontSize: 10.5, fontWeight: 600, height: 23, minHeight: 23, py: 0, px: 0.9,
-  borderRadius: 11.5, color: "var(--tq-link, #55697a)", bgcolor: "var(--tq-panel, #f1f4f7)", borderColor: "var(--tq-border, #c7d2dc)", whiteSpace: "nowrap",
-  "& .MuiButton-startIcon": { mr: 0.5, ml: 0 },
-  "&:hover": { borderColor: ACCENT, bgcolor: "var(--tq-inset, #e7eef4)" } };
-// the same pill as chipBtn, for a fact you read rather than a control you press
-const chipBtnStatic = { display: "inline-flex", alignItems: "center", height: 26, px: 1.25,
-  borderRadius: 13, bgcolor: "var(--tq-panel, #f4f1ec)", border: `1px solid ${BORDER}`, color: INK,
-  fontSize: 11.5, fontWeight: 600 };
 
 // ── the list rail's row ──────────────────────────────────────────────────────────────────
 // One word for the kind (kinds.shortKind): the agent's own name follows it on the same line, so "agent · coding ·
@@ -683,6 +661,7 @@ function GoalSteps({ task, onOpenTask, onChanged }) {
 // `made`: an item Taskuary made - a report's run, a dashboard, an Advisor idea - read into a task's record (madeTask.js): this same page draws it,
 // its Came from the item's source, its chat the prompt that asked and the run that answered, its box the item's start, its row the item's moves
 // (taskMoves). Nothing is read for it here: the record is the item's, and opening it starts nothing
+let reposHeld = null;            // { at, list }: the GitHub repositories a task's page offers, read once a minute at most
 export default function TaskPage({ taskId: asked, made = null, listRow = null, onListChanged, onSelect, onClose, onFinish, walkLeave = null, onReminded, onLeave, onStay, onOpenTask,
   onChanged, autostart, onAutostarted, active = true, openAct, onActOpened, canvas = false,
   onNext = null, nextBusy = false, expanded = false, onExpand = null, backArrow = false, title = "", rail = null, note = null, saidDay = null, saidHand = null, litMove = "" }) {
@@ -692,10 +671,18 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   const manual = caps.ai === false;                          // no AI: the owner replies and hands off from the bar's ▾ themselves
   // ...drawn from the task's read held ahead of it (taskDetail.js) - a view on the table opens whole, not as an empty shell (G8)
   const selected = made ? made.key : asked, madeRef = useRef(made); madeRef.current = made;
+  // ...AND ITS HEADER DRAWS AGAIN WITH THE RAIL ROW WHERE THE TASK'S ONE STATUS CHANGED, whichever read brought it (the screen rules' first run,
+  // 2026-12-06: after Send the chat's read told the rail "answered", and the header beside it said the old state until its own read, up to 0.5 s)
+  const [, statusRead] = useState(0);
+  useEffect(() => watchReads((id) => { if (id === Number(asked)) statusRead((n) => n + 1); }), [asked]);
   const [heldDetail, setDetail] = useState(() => (made || aheadChat(selected) ? null : heldTask(selected) || lastTask(selected)));
-  const detail = made ? made.detail : heldDetail;
+  // ...its settled cards' reviews from its chat, where each card carries its own (chatRows) - the task's read sends only the open ones
+  const chatSettled = useChatRows(selected);
+  const ownDetail = React.useMemo(() => (heldDetail ? { ...heldDetail, reviews: withChatRows(heldDetail.reviews, chatSettled) } : heldDetail), [heldDetail, chatSettled]);
+  const detail = made ? made.detail : ownDetail;
   // ...A KEPT COPY IS SEEN, NEVER PRESSED (the owner, 2026-11-20): drawn from the last read on a revisit, its buttons stand as they look and take
-  // no press until the fresh read has replaced it - a press never acts on a card or a state the server has moved past
+  // no press until the fresh read has replaced it - a press never acts on a card or a state the server has moved past - and the press is held
+  // till then, never lost (keptPress.js: thirty presses of Trust on a 7-18 s read sent nothing, 2026-12-03)
   const [keptCopy, setKeptCopy] = useState(() => (made || aheadChat(selected) || heldTask(selected) ? null : lastTask(selected)));
   const fromKept = !!detail && detail === keptCopy;     // ...with its chat (loadDetail)
   // Which task is on screen RIGHT NOW, readable from inside any await. Every fetch here is
@@ -709,23 +696,22 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // right often enough to be trusted, and wrong silently when it was not.
   const [repos, setRepos] = useState([]);
   const sessionAlive = !!detail?.session?.alive;
-  // ...and AT WORK unless it has answered (generalAnswered: only a chat's session says `busy`; a pty never does, and is read by its quiet).
-  // A chat's CLI stays open half an hour after its answer, and this page read the whole task every 12 s of it (stress round, 2026-11-18):
-  // its next turn - his line, a mail it wakes for - pokes task-changed, which reads at once
-  const sessionAtWork = sessionAlive && !generalAnswered(true, detail?.session);
+  // ...and AT WORK only while something runs for it (State.working - taskstate.working, the one answer): a chat's CLI stays open half an hour
+  // after its answer, and this page read the whole task every 12 s of it (stress round, 2026-11-18): its next turn - his line, a mail it wakes
+  // for - pokes task-changed, which reads at once
+  const sessionAtWork = sessionAlive && !!detail?.State?.working;
   const hasRunningRun = (detail?.runs || []).some((r) => r.Status === "running");
   const hasAgentReport = (detail?.comments || []).some((c) => /^(?:AGENT|CODER) REPORT(?:\r?\n|$)/.test(String(c.Body || "").trimStart()));
   const hasTranscript = !!detail?.transcript;
   const detailTaskStatus = detail?.task?.Status;
   useEffect(() => {
-    api.get("/api/sources").then(({ data }) => setRepos(
-      (data.data || []).filter((x) => x.Channel === "github" && x.Active).map((x) => x.Address)
-    )).catch(() => {});
+    // ...the repositories as last read, a minute at most - never read again beside every task's chat as it opens
+    if (reposHeld && Date.now() - reposHeld.at < 60000) { setRepos(reposHeld.list); return; }
+    api.get("/api/sources").then(({ data }) => { const list = (data.data || []).filter((x) => x.Channel === "github" && x.Active).map((x) => x.Address);
+      reposHeld = { at: Date.now(), list }; setRepos(list); }).catch(() => {});
   }, []);
   const stale = (id) => selRef.current !== id;
-  const { agents, models, kinds, brains, brainList, brainModels, generalBrains, codingOptions, agentsRead, codingReady } = useAgents();
-  // an agent start with nothing to run on is greyed, the reason its hover - one check for both roads (capabilities.cannotStart)
-  const runWhy = (coding) => cannotStart(caps, { coding, read: agentsRead, codingReady }), noAiWhy = runWhy(false);
+  const { agents, kinds, brainModels, generalBrains, codingOptions, agentsRead } = useAgents();
   const pickerTask = useRef(null);         // initialize each task from its durable worker once
   const [err, setErr] = useState("");
   const [startFail, setStartFail] = useState(null);   // a failed agent start's ways past it (failures.py), drawn on the error line
@@ -734,16 +720,12 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   const askTaken = (id) => { heldAsks.delete(id); setRun((current) => ({ ...current, instruction: "" })); };
   // the next run's pictures - pasted, dropped or attached - ride in its instruction as paths, like Continue's (ContinueBox)
   const runPics = usePromptImages();
-  // the repository the Start panel will open the coding session in (RepoSelect); null = not loaded / not offered
-  const [startRepo, setStartRepo] = useState(null);   // "" = the roster's default (served first)
   // Which KIND of worker this row is configuring. "Use non-coding agent" used to dispatch on the
   // spot, so there was no moment at which a profile or a brain could be chosen for it - the block
   // is called "Configure the next run" and could not configure that one (the owner, 2026-09-18).
   const [handOff, setHandOff] = useState(false);
   // A finished run should lead with what it accomplished. Harness/model/prompt choices stay
   // behind an explicit restart action instead of looking like the main thing to do next.
-  const [restartOpen, setRestartOpen] = useState(false);
-  const [boxAt, setBoxAt] = useState(0);              // each opening of the agent box, so a second press brings it into view again
   // ONE START PER TASK AT A TIME, HELD IN A REF (the agents walk, 2026-10-26): `startingAgent` was state, so a double press on Send to
   // agent passed its guard twice before React drew "Starting…" and posted two dispatches; and a start answered after the owner had
   // moved to another task was never cleared (`stale`), leaving every start there greyed "Starting…". Keyed by task, cleared always.
@@ -757,27 +739,13 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   const endStart = (id) => { const { [id]: _, ...rest } = startFlights.current; startFlights.current = rest; setStarting(rest); };
   // a door that continued the conversation answered: it reads itself again in place - a remount drew it empty, then the same turns
   const [chatRead, setChatRead] = useState(0);
-  // ...but another agent's run is a new conversation: that one is mounted fresh (Run another agent)
-  const [generalRevision, setGeneralRevision] = useState(0);
   // the waiting room: notes for the agent, typed in when it stops (waitroom.py)
   const [waitText, setWaitText] = useState("");
-  const [wrapping, setWrapping] = useState(false);   // declared up here: the poll effect below reads it
-  const [wrapped, setWrapped] = useState(null);      // the closing report, shown where the session was
-  // Stop and save's write-up, running on the server: {id, n, job} - the task, how many notes it had at the press, and the job the
-  // press started. The chat draws it (writeupView: the job's own stage, from the detail's `writeup`) until the draft replaces it.
-  const [writingUpAt, setWritingUpAt] = useState(null);
-  const pressedHere = writingUpAt?.id === selected ? writingUpAt : null;
-  const writeup = writeupView({ pressed: pressedHere, server: detail?.task?.TaskId === selected ? detail?.writeup : null,
-    comments: detail?.comments, review: pendingReplyReview(detail?.reviews || []) });
-  const writingUp = writeup?.state === "pending" ? selected : null;
   const cardsRef = useRef(null);
   // Once a live session disappears, its report and reply draft are still being filed. Keep
   // checking briefly so the page cannot freeze forever on the pre-close status it last saw.
   const sessionSettleUntil = useRef(0);
   const [diffOpen, setDiffOpen] = useState(false);   // the pre-push review, in its own drawer
-  const [diffShown, setDiffShown] = useState(false);   // a Result's own diff, unfolded under What it made
-  const [resultOpen, setResultOpen] = useState(false);   // the Result unfolded past its summary, by a press on its heading
-  useEffect(() => { setDiffShown(false); }, [selected]);
   // THE TASK BEHIND THE SESSION. A live session takes the whole task page, and with it went the
   // one thing the X was expected to reach: the task itself - what it is, where it came from, its
   // thread (the owner, 2026-09-18: "even if the coding cli is open i want to be able to go back to
@@ -815,13 +783,12 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
       // again and its calming poll counts the read as unchanged. Only while the page draws exactly what the server last said (an edit made
       // here in place is not that, and the next read puts the server's word back)
       const held = servedDetail.current, rev = held && held.data === detailNow.current && held.id === id ? held.data.rev : "";
-      // ...and the page's first read of a task says it was OPENED: its chat's next turn starts being prepared (server: general.warm)
-      const opened = held?.id !== id;
-      const { data } = await api.get(`/api/tasks/${id}`, { signal, params: { ...(rev ? { rev } : opened ? { opened: 1 } : {}), ...(wholeRead.current ? { whole: 1 } : {}) } });
+      const { data } = await api.get(`/api/tasks/${id}`, { signal, params: { ...(rev ? { rev } : {}), ...(wholeRead.current ? { whole: 1 } : {}) } });
       if (stale(id)) return;
       // ...and "nothing new" is the fresh word too: what stands is the server's, pressable
       if (data?.same) { setKeptCopy(null); if (loadFailed.current) { loadFailed.current = false; setErr(""); } return false; }
       servedDetail.current = { id, data };
+      noteRead(data, asked);                // ...its cards' word, over what a read asked before it said (cardView.noteRead)
       const seen = detailSeen(data);
       if (seen !== detailLast.current) { detailLast.current = seen; detailMoves.current += 1; }
       setDetail(data); keepTask(id, data, undefined, asked);
@@ -908,7 +875,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // Only a move from one task straight to another clears it: "That task is gone" empties the selection, and the list then
   // opens its first row - that message must survive the hop.
   const prevSel = useRef(selected);
-  useEffect(() => { setRestartOpen(false); if (selected && prevSel.current) setErr(""); prevSel.current = selected; }, [selected]);
+  useEffect(() => { if (selected && prevSel.current) setErr(""); prevSel.current = selected; }, [selected]);
   useEffect(() => {
     // a LIVE SESSION counts as much as a headless run here: the header chip is derived from
     // how long the pty has been quiet, so without re-asking it froze on whatever it said
@@ -917,7 +884,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     if (sessionAtWork) sessionSettleUntil.current = Date.now() + 120000;
     const settling = detailTaskStatus === "in_progress" && hasTranscript
       && (hasAgentReport || Date.now() < sessionSettleUntil.current);
-    if (!((running || wrapping || settling || writingUp === selected) && selected)) return undefined;
+    if (!((running || settling) && selected)) return undefined;
 
     // Terminal bytes already travel over their own websocket. Turning each output frame into a
     // task + waitroom fetch made switching and typing wait behind the terminal's own repaints.
@@ -925,7 +892,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     // ...and it CALMS while nothing moves (2026-11-09): a running agent's page read the same task every 3 s, at up to 4 s a read on a
     // busy home. Unchanged reads stretch the gap to 12 s; a changed one - or a task-changed poke, which reads at once - brings it back.
     return pollCalming(active, async () => { const was = detailMoves.current; await loadDetail(selected); return detailMoves.current !== was; }, 3000, 12000);
-  }, [active, detailTaskStatus, hasAgentReport, hasRunningRun, hasTranscript, loadDetail, selected, sessionAtWork, wrapping, writingUp]);
+  }, [active, detailTaskStatus, hasAgentReport, hasRunningRun, hasTranscript, loadDetail, selected, sessionAtWork]);
 
   // THE MENUS' CHANGES ARE THE TASK TOOLS (Stream B, the owner 2026-10-18: "every act leaves a receipt"): who does it, priority and
   // who holds it run down the operations road, so each is recorded and said in the chat when the task is on the Assistant's table
@@ -935,17 +902,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     setJudgeAt(null);
     try { await api.post(`/api/tasks/${selected}/judged`, patch); } catch (e) { setErr(opError(e, uiMessage("That correction didn't go through - pick it again."))); }
     loadDetail(selected);
-  };
-  // RUN AGAIN ON THE STRONG MODEL (owner-approved, 2026-10-25): a failed or unsure agent, run once more on a strong
-  // model - a press in the ▾, never by itself: an agent that can act may have done half its work
-  const [strongGoing, setStrongGoing] = useState(false);
-  const strongAgain = async () => {
-    const id = selected;
-    if (!id || strongGoing) return;
-    setStrongGoing(true); setErr("");
-    try { await api.post(`/api/tasks/${id}/strong-again`); loadDetail(id); }
-    catch (e) { setErr(opError(e, uiMessage("It could not run again on the strong model."))); }
-    finally { setStrongGoing(false); }
   };
   const change = async (kind, params) => {
     // ...and who does it, changed to an agent, starts that agent: where it could not start, the answer says why (server._start_chosen)
@@ -986,41 +942,9 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     } catch (e) { setErr(e?.response?.data?.detail || uiMessage("Could not send the note - press send again.")); }
   };
 
-  // Finish the AGENT RUN, not the task. It files the durable result, closes this session and drafts
-  // the reply to whoever asked (wrapup.wrap -> finish(keep_open=True)); completing the task stays a
-  // separate control, because what the work was worth is the owner's verdict and not the run's.
-  // THE WRITE-UP RUNS BEHIND THE PRESS (writeup.py, 2026-10-20): the server harvests the session and answers at once; the
-  // report lands on the task when the job has written it (the poll below reads it), and a failure is said on the task.
-  // ...and the agent is put down AT THE PRESS, the write-up's pending line in its pane (the owner, 2026-10-21: "it
-  // looks frozen"): the harvest the press waits for is the block's first step, not a pause with the pane still up.
-  // ...once per press: a double press posted /wrap twice before the first had put the pane down (the agents walk, 2026-10-26)
-  const wrapFlight = useRef(null);
-  const wrapUp = async () => {
-    if (!canWrap && !pressedHere) return;          // ...a write-up that failed here is tried again on the session it left open
-    const id = selected, n = (detail?.comments || []).length, sid = term?.sid || pressedHere?.sid || null;
-    if (wrapFlight.current === id) return;
-    wrapFlight.current = id;
-    setErr(""); setWritingUpAt({ id, n, sid }); setTerm(null);
-    try {
-      const { data } = await api.post(`/api/tasks/${id}/wrap`, { close: false, background: true });
-      loadTasks(); onChanged?.();
-      if (stale(id)) return;                    // moved on meanwhile: the report is on the task's history
-      setWritingUpAt({ id, n, sid, job: data?.job || "?" }); loadDetail(id);   // "?": no job named - the task's notes say when it is done
-    } catch (e) {
-      if (stale(id)) return;
-      setWritingUpAt(null); findTerm(id);      // nothing was written up: the session comes back as it was
-      setErr(e?.response?.data?.detail || uiMessage("Could not save the agent's work - press Stop and save again."));
-    } finally { if (wrapFlight.current === id) wrapFlight.current = null; }
-  };
-  // Pausing is not finishing: no report, no reply draft, the task stays open. What it worked
-  // out becomes a handover note that gets typed into the NEXT session, because a pty has no
-  // resumable id - killing the session used to throw all of that away.
   useEffect(() => {
-    setWrapping(false); setWrapped(null);
-    // a press on another task is that task's: back on it, a job still writing is read from the server's own word (detail.writeup)
-    setWritingUpAt((w) => (w?.id === selected ? w : null));
     setOpeningReply(false);
-    setOpenStage(null); setResultOpen(false);
+    setOpenStage(null);
   }, [selected]);
 
   const [handoff, setHandoff] = useState(false);
@@ -1077,6 +1001,10 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     // pixels off this width, and set a beat later they drew one frame at the old one - the chat 479px wide, then 655, as the task list folded
     bodyRO.current = new ResizeObserver(([e]) => flushSync(() => setBodyW(Math.round(e.contentRect.width))));
     bodyRO.current.observe(el);
+    // ...AND FROM ITS FIRST LAYOUT (the screen rules on the demo world, 2026-12-06: every task opened with its chat sized for the whole window -
+    // 371 px past its edge - until the observer's first word): measured here, as the page is put, so no layout stands at the window's width
+    const cs = getComputedStyle(el), w = Math.round(el.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0));
+    if (w > 0) setBodyW(w);
   }, []);
   useEffect(() => { setFromOpen(false); }, [selected]);
   const phoneFromTap = (e) => {
@@ -1161,7 +1089,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // has answered can be closed out after its provider session is gone (wrapup.py, 2026-09-07).
   const hasGeneralHistory = (detail?.comments || []).some((c) =>
     c.ActorType === "assistant_user" || c.ActorType === "assistant_agent");
-  const canWrap = !!term || !!detail?.transcript || hasGeneralHistory;
   const findTerm = useCallback(async (tid) => {
     if (!tid) { setTerm(null); return; }
     try {
@@ -1194,8 +1121,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   useEffect(() => {
     const live = detail?.session;
     if (!live?.alive || live.taskId !== selected) return;
-    // ...never the session Stop and save is writing up: its pty lives until the report is safe, and adopting it put the agent back
-    if (pressedHere?.sid && live.sid === pressedHere.sid) return;
     if (live.sid === goneSid.current) return;
     if (live.sid !== term?.sid) setTerm(live);
     else if (liveWord !== sessionWord(term)) setTerm((was) => (was?.sid === live.sid ? { ...was, ...live } : was));
@@ -1205,12 +1130,12 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // walk, 2026-10-29). Only an idle one - a turn in flight is never put out by a read that may predate it.
   useEffect(() => {
     if (detail?.session?.alive || detail?.task?.TaskId !== selected) return;
-    if (term?.alive && term.mode === "assistant" && term.taskId === selected && term.busy === false && !pressedHere) setTerm(null);
+    if (term?.alive && term.mode === "assistant" && term.taskId === selected && term.busy === false) setTerm(null);
     // ...AND ANY OTHER SESSION HELD HERE AS LIVE IS ASKED FOR AGAIN (the recorded restart, 2026-11-11: Taskuary restarted under a coding
     // agent's turn - the chat said "Cut short when Taskuary restarted", the rail and the box were at rest, and the header read "agent
     // working" for as long as the page stayed open: the session it held was the one from before the restart, and nothing ever said it
     // had gone). The server's own word for the session, never this read's - which may predate a session just started
-    else if (term?.alive && term.mode !== "assistant" && term.taskId === selected && !pressedHere) findTerm(selected);
+    else if (term?.alive && term.mode !== "assistant" && term.taskId === selected) findTerm(selected);
   }, [detail, selected]);   // eslint-disable-line react-hooks/exhaustive-deps
   const openTerm = useCallback(async (body) => {
     try {
@@ -1257,7 +1182,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
 
   // Closing it is this view's; what comes NEXT is the page around it (TasksView moves to the next live row, the canvas
   // walks on) - `onFinish(status, close)` runs the close itself so the list can pre-record the state it is about to see.
-  // `beaten`: the press's result was shown already (stopAndFinish's own beat)
+  // `beaten`: the press's result was shown already
   const finish = async (status, note, beaten = false) => {
     setFinishing(true);
     // PUT DOWN AT THE PRESS (the owner, 2026-10-01: "you hit mark done it closes ... why does it take an extra second or 2?"): the
@@ -1275,45 +1200,17 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   };
   // HANDED TO A PERSON: the forward went out and the task now waits on them (server.handoff - forward only, 2026-10-18), so
   // it is off you: the list moves on, the walk brings the next, and the task stays open for its own Mark done
-  const handedOff = async () => { setHandoff(false); await closedHere("waiting"); };
   const closedHere = async (status = "done") => {
     // ...on the walk's table the act has run: the walk goes on from it - a hand-off's task stays open, so that is Next (rule 5)
     try { await (walkLeave ? walkLeave(status === "waiting" ? "next" : "left") : onFinish ? onFinish(status, async () => {}) : loadDetail(selected)); }
     catch { /* already moved on the server */ }
     loadTasks(); onChanged?.();
   };
-  // SENT (Send / Approve): the send already went through. THE REPLY THAT WENT CLOSES THE TASK (the owner, 2026-10-29: "wait until the
-  // send actually succeeds, then close the task"): `closes` is ReviewDecision's word, said only after the server's receipt - the close
-  // goes through the server's one gate (concierge.close_after_send): kept open, said on the task, while anything on it still waits on
-  // your own press - a held agent step, a proposal, an email it owes (a held `git push` was closed under, 2026-10-29).
-  // Anything else (an Approve, one of its emails) reads the task again and stays on it; closed by something else meanwhile means walk on
-  // ...and only the draft's Send and close says `closes` (the owner, 2026-11-03: "send and close and send without closing"): its plain Send
-  // reads the task again and stays on it, as Send does everywhere else
-  // ...and SEND AND CLOSE IS HIS CLOSE, WHATEVER THE AGENT IS DOING (the owner, 2026-11-11: "Why is agent still going .... there is nothing
-  // left to do"): put down at the press as Mark done is, the agent stopped by the server; a close the server kept open - something
-  // still waits on his own press - picks the row back up
-  const sent = async ({ closes = false, said = null } = {}) => {
-    if (said) setSentHere({ ...said, closing: closes });
-    // ...a beat for that line to be read before the view moves on: the close itself went with the send (pressResult's one beat, Next greyed)
-    const beat = said && closes ? pressBeat("send_close") : null;
-    // ...on the walk's table that gate is the walk's close (railwalk.leave "sent"): kept open, the same row comes back
-    if (closes && walkLeave) {
-      if (beat) await beat;
-      // ...THE PAGE MOVES ONLY ONCE THE CLOSE HAS LANDED (design round 5, I2: "Send and close" walked on to the next task with nothing sent,
-      // and a second press sent it): put down at the answer, never the press - kept open, the sent line says why, and the task stays in front
-      // of him (the agent walk, 2026-11-10: it went on saying "closing the task" over a task that stayed); failed, it says so where he pressed
-      try { const d = await walkLeave("sent"); if (d?.kept) { pressOver(); if (said) setSentHere((h) => h && { ...h, closing: false, kept: d.kept.join("; ") }); onStay?.(); } else onLeave?.(); }
-      catch (e) { pressOver(); onStay?.(e?.response?.data?.detail || e?.message || "Could not close it"); }
-      loadDetail(selected); loadTasks(); onChanged?.(); return;
-    }
-    if (closes) {
-      let out = null;
-      try { out = await closeAfterSend(api, selected); } catch { /* read it below */ }
-      if (beat) await beat;
-      if (out?.closed) { onLeave?.(); return closedHere(); }
-      // ...kept open by the server's gate: the line says why instead of "closing"
-      if (said) setSentHere((h) => h && { ...h, closing: false, kept: (out?.kept_open || []).join("; ") });
-    }
+  // SENT (Send / Approve): the send already went through, and SENDING IS NOT CLOSING (the owner, 2026-10-18): the task is read again and
+  // stays in front of him - its own Mark done is the close (the owner, 2026-11-27: Mark done is the task's, never the card's); closed by
+  // something else meanwhile means walk on
+  const sent = async ({ said = null } = {}) => {
+    if (said) setSentHere(said);
     let done = false;
     try { done = String((await api.get(`/api/tasks/${selected}`)).data?.task?.Status || "") === "done"; } catch { /* read it below */ }
     if (done) { onLeave?.(); return closedHere(); }
@@ -1340,7 +1237,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     const body = String(c.Body || "").trimStart();
     return /^(?:AGENT|CODER) REPORT(?:\r?\n|$)/.test(body) && body.replace(/^(?:AGENT|CODER) REPORT/, "").trim();
   });
-  const diffRun = (detail?.runs || []).find((r) => r.DiffText);
   const liveRun = (detail?.runs || []).find((r) => r.Status === "running");
   // TWO QUESTIONS, TWO FLAGS. `liveCodingSession` answered both "is a session live on this page"
   // (so the whole page goes compact and the terminal gets the room) and "is this a coding CLI
@@ -1354,40 +1250,21 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   const agentOpening = isGeneral && !!detail?.starting && detail?.task?.TaskId === selected;
   const liveSession = !!term?.alive || agentOpening;
   // ...and a start held back for a free agent slot says "Waiting its turn" in its place (QueuedStart)
-  const queuedRow = (listRow?.State === "queued" ? listRow?.Queued : null) || (detail?.task?.TaskId === selected ? detail?.queued : null) || null;
+  const queuedRow = (listRow?.State?.column === "queued" ? listRow?.Queued : null) || (detail?.task?.TaskId === selected ? detail?.queued : null) || null;
   // No "are you sure" box on a live session (the owner, 2026-10-19: "this should be a hover over the buttons"): the press
   // is the decision, and what it does to the agent is said on the button's hover (markDoneHint).
-  const askFinish = () => (liveSession ? stopAndFinish() : finish("done"));
-  // MARK DONE ON A LIVE SESSION ends it the way Stop and save does (the owner, 2026-09-29: "make it the same like
-  // when you hit stop session"): the terminal goes at once for the write-up's progress line, the result is filed, and
-  // only then is the task closed. The close used to kill the pty with no write-up while the terminal stayed on screen
-  // for the whole request. No reply is drafted - the close dismisses drafts - and a write-up that fails still closes.
-  const stopAndFinish = async () => {
-    const id = selected;
-    // ...and it is put down at the press like any close: the write-up below takes as long as the AI does (18 s on
-    // 2026-10-01), and the task sat open on the page and the rail all that time - under For later, already seen
-    await pressBeat("done");
-    closedBy(id, "done");
-    onLeave?.();
-    // ...and the write-up runs on the server, which closes the task after it (writeup.py, 2026-10-20): the press is answered once
-    // the session is harvested, and the page walks on. A write-up that cannot start closes the task here, as before.
-    if (canWrap && await writeUpThenClose(api, id)) {
-      if (stale(id)) return;
-      setTerm(null);
-      return closedHere("done");
-    }
-    await finish("done", undefined, true);
-  };
+  // MARK DONE STOPS THE AGENT AND CLOSES THE TASK (the owner, 2026-11-27): no write-up of the app's own runs behind it - the chat is the record
+  const askFinish = () => finish("done");
   // what Mark done does HERE - it said "ends the live agent session" with no session in sight (T11), and a waiting
   // draft is kept on the task, never thrown away: it can be brought back and sent later
-  const markDoneHint = [tr("Closes the task"), liveSession ? tr("and stops the agent - what it did so far is written up and saved with the task first") : "",
-    pendingReplyReview(detail?.reviews || []) ? tr("- your draft stays on it, to send later if you want") : ""].filter(Boolean).join(" ") + ".";
+  const markDoneHint = [tr("Closes the task"), liveSession ? tr("and stops the agent - its chat stays on the task") : "",
+    pendingReplyReview(detail?.reviews || []) ? tr("- your draft stays on it, to send later if you want") : ""].filter(Boolean).join(" ") + "."
   // what fills the page: the session, unless the owner stepped back to the task behind it (peek)
   // ...AND A CHAT TASK'S CONVERSATION KEEPS ITS PAGE when its agent idles out or the app restarts (the owner, 2026-11-05: the layout never
   // changes with the session): the chat, its box and its strip stay as they are while live - only the header line and the status move
   // ...AND A CLOSED ONE TOO (the owner, 2026-11-05): done or dropped, the same chat, its box - typing reopens it (server._refuse_closed_chat) -
   // and its strip, where Reopen stands in Mark done's place (actionRow.splitRow)
-  const chatKept = isGeneral && hasGeneralHistory && !liveTerminal(term) && !!t && !wrapping;
+  const chatKept = isGeneral && hasGeneralHistory && !liveTerminal(term) && !!t;
   const sessionView = (liveSession || chatKept) && !peek;
   // ...and a stage you opened by hand does not outlive the session you opened it on. The agent
   // finishes, its wrap-up writes the reply (wrapup.wrap), and the page went on showing the closed
@@ -1405,8 +1282,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // for a beat, then the row emptied and refilled (the owner, 2026-10-26: "when you load task the buttons load then go gray then reload")
   // ...the rows of a BULK CARD are its own (BulkCard, taskuary/bulkcard.py): one card for many of one act, never a card each
   const allReviews = (t ? detail?.reviews || [] : []).filter((r) => !r.Batch);
-  const batches = Object.values((t ? detail?.reviews || [] : []).filter((r) => r.Batch).reduce((m, r) => ({ ...m, [r.Batch]: [...(m[r.Batch] || []), r] }), {}))
-    .map((rs) => [...rs].sort((a, b) => a.ReviewId - b.ReviewId));
   // A TASK'S REPLIES IN ROUNDS (replyRounds.js; the owner, 2026-11-01): what was sent, closed without sending and closed with is the CURRENT
   // round's - the reply that answered an earlier message, and its "Sent ... stays open", stood over the message that reopened the task
   const sentOutsideAll = sentElsewhere(detail?.messages || [], detail?.reviews || []);
@@ -1471,23 +1346,20 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     ? `Skill · ${t.Skill.title}${t.Skill.uses?.length ? ` · uses ${t.Skill.uses.join(", ")}` : ""}`
     : t?.Source === "report" && sourceMessage?.SourceName
       ? tr("Report · {name}", { name: sourceMessage.SourceName }) : "";
-  const openReply = async (generate = false) => {
+  // Replies are handled by the task's agent; if no model is connected, let the owner write manually.
+  const openReply = async () => {
     if (!replyMessage?.MessageId || openingReply) return;
     const id = selected;
-    setOpeningReply(generate ? "generate" : "write"); setErr("");
-    // THE BOX OPENS AT THE PRESS (the owner, 2026-10-30: "the top line says drafting then the box opens up. Box should open up right away and
-    // then you can spin in the box of drafting"): the draft's card comes up now, on its empty box with the spinner in it, and the draft fills it
-    setOpenStage("reply");
+    setOpeningReply(true); setErr("");
+    if (manual) setOpenStage("reply");
     try {
-      // the box at once and the AI's draft behind it, "Drafting…" in the decision meanwhile (replyDraft.js, 2026-10-01)
-      // ...agent work or not: Draft reply drafts and spins until the draft lands (2026-11-03); a press in the empty box is writing it yourself
-      const got = await (generate ? draftReply(api, replyMessage.MessageId, null, null, generate === "ai") : api.post(`/api/messages/${replyMessage.MessageId}/reply`, { draft: false }).then((r) => r.data));
+      await api.post(`/api/messages/${replyMessage.MessageId}/reply`, manual ? { write: true } : { verb: "reply" });
       if (stale(id)) return;
       await loadDetail(id);
       onChanged?.();
       // an empty box is for writing: the cursor goes in it, under the To line the reply already carries
-      if (!got?.drafting && !got?.draft) setTimeout(() => document.querySelector("[data-tq-draft-box] textarea")?.focus(), 0);
-    } catch (e) { if (!stale(id)) setErr(e?.response?.data?.detail || uiMessage("Could not open the reply")); }
+      if (manual) setTimeout(() => document.querySelector("[data-tq-draft-box] textarea")?.focus(), 0);
+    } catch (e) { if (!stale(id)) setErr(e?.response?.data?.detail || uiMessage("Could not ask the agent")); }
     if (!stale(id)) setOpeningReply(false);
   };
   // The task itself leads when no coding terminal is open. Triage already distilled an inbound
@@ -1551,10 +1423,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // read as the sender's voice ("Assistant for Backend Monitoring flags…") with the point cut off
   // ...never Taskuary's own brief to the agent (ownwork.BRIEFED: a skill built with AI) - its title is the ask (taskAsk)
   const askText = (t?.SourceRef === "assistant:skill" ? "" : cleanText(verdict?.summary || t?.Summary || opener?.ReadText || opener?.BodyText || "")) || taskAsk;
-  const askQuoted = !verdict?.summary && !t?.Summary && !!(opener?.ReadText || opener?.BodyText);   // the sender's words, not triage's
-  // ...said once where it is the title's own words (taskLayout.askIsTitle): the band under the head is for a different sentence, or who it waits on
-  // ...nor under What came in when it IS that one message's words (the product audit, 2026-11-08: the to-do's paragraph stood twice) - askInBody
-  const askBand = askText && !askIsTitle(askText, t?.Title) && !(sourceCount === 1 && askInBody(askText, opener?.ReadText || opener?.BodyText)) ? askText : "";
   // a task that came from ONE message reads it whole from the start, as an email does; a row closed by hand stays closed
   // ...unless the ask under the title IS that message's words (the task-view cleanup, owner-approved 2026-10-25): then From keeps its
   // one row, and the words are read once
@@ -1568,20 +1436,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // is the brain's - it is not a property of the task, so the card does not offer one. A live
   // session names the CLI it was ASKED to run; otherwise the roster says which brain the role uses.
   const runRole = t?.Kind === "coding" ? assignedAgent(t?.Assignee) || codingAgent(agents, kinds) : "";
-  // NAME THE BRAIN, NOT THE PRODUCT. `term.cli` is hardcoded to the string "taskuary" on every
-  // general session (general.info), so the one card that could not say which brain was running
-  // read "brain taskuary" - the product's own name, on the row whose whole job is to answer that
-  // (the owner, 2026-09-16). A general session reports what it actually reached for instead:
-  // `provider` is the connector's or the CLI's own label, `model` the gear it runs on.
-  // ...and once that session is GONE, what it actually ran on (detail.ranOn: the saved pick a general
-  // session resumes from, or the transcript's brain) - never the roster, which names what the role
-  // WOULD run on today. A researcher session on the owner's Azure connector read "brain claude" an
-  // hour after it closed, because that is the default for a role with no override (2026-09-22).
-  const runBrain = term?.provider || term?.cli || detail?.ranOn?.brain || (runRole && brains[runRole]) || "";
-  // ...and on a general session that brain is ALREADY on screen, as the live picker in the
-  // workspace toolbar a few pixels below - the same two facts twice, one of them editable and one
-  // of them stale ("why is it there, the model is below it?"). The pill goes where the picker is.
-  const brainPill = runBrain && !(isGeneral && term?.alive) ? runBrain : "";
   // the envelope on the reply, read from the same Deliver blob Review reads
   const replyOf = pendingReview || sentReview;
   const replyCc = deliveryCc(replyOf), replyFiles = deliveryFiles(replyOf);
@@ -1600,7 +1454,18 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // what the To do list shows: the emails a task owes are the chat's cards, not boxes to tick here
   // ...AND ONLY THE WORK (the owner, 2026-11-09: one task reached 11 lines for 4 pieces of work): triage's asks and the agent's own to-dos. The
   // steps left on the owner - an agent's "press Send on the draft", a "connect a calendar" - are ONE quiet line under it, never boxes (`on_you`)
-  const todo = checklist.filter((i) => !i.out && !i.on_you);
+  // ...and his own, added on its last line (checklist.withAdded): on the list at once, by the road an agent's to-dos take (task.checklist add)
+  const [adding, setAdding] = useState([]), [newTodo, setNewTodo] = useState("");
+  useEffect(() => { setAdding([]); setNewTodo(""); }, [selected]);
+  const todo = withAdded(checklist.filter((i) => !i.out && !i.on_you), adding);
+  const addTodo = async () => {
+    const text = newTodo.trim(), tid = t.TaskId;
+    if (!text) return;
+    setNewTodo(""); setAdding((a) => [...a, text]);
+    try { await runOperation(api, "task.checklist", tid, { add: [text] }); await loadDetail(tid); }
+    catch (e) { setNewTodo(text); setErr(`That to-do wasn't added - ${opError(e, "Taskuary didn't answer")}. Press Enter again.`); }
+    setAdding((a) => a.filter((x) => x !== text));
+  };
   // ...and what is on him is its button or nothing (the owner, 2026-11-22; walk 5 found the "On you:" line still drawn here): no line
   const todoFrom = todoSources(todo, sources);
   // a to-do's "from" opens its message in Came from, the whole conversation drawn so the row is there to open
@@ -1618,6 +1483,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     catch (e) { setErr(uiMessage("That note didn't save - {error}. Write it again.", { error: opError(e, uiMessage("Taskuary didn't answer")) })); }
   };
   const tickItem = (i) => {
+    if (i.adding) return;
     const tid = t.TaskId, done = !i.done, item = String(checklist.indexOf(i) + 1);
     setTicks((m) => ({ ...m, [i.id]: done }));
     const settle = () => setTicks((m) => settleTick(m, i.id, done));
@@ -1650,22 +1516,26 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // conversation (/assistant) - a second door to one room (the owner, 2026-09-29: "why do we need continue session if
   // it's still open?"). A coding agent keeps it: that button reopens its own CLI session, which nothing else here does.
   const barContinue = barContinues({ canContinue, isGeneral, ended: detail?.runEnded });   // ...and a general run that ended under it
-  // STOP AND SAVE ONLY WHILE THERE IS SOMETHING TO STOP (owner-approved, 2026-10-20): it stood on the row of an agent that was
-  // already stopped (G7), and then of one that had failed, finished or been cut off by a restart. A session that has ENDED offers
-  // what applies - Continue, Run another, Mark done, the write-up's own actions - and the live row keeps its Stop and save.
-  const agentBar = !term?.alive && !restartOpen && (isGeneral ? generalStarted : !!(report || detail?.transcript));
   // the list's row for this task carries the server's state (taskstate.py): the page reads the same verdict - and on the table,
   // where there is no row, the detail's own (pageState)
   const rowState = pageState(listRow, detail);
-  const answered = generalAnswered(isGeneral, term);
+  // ...AT WORK IS THE SERVER'S ONE ANSWER (State.working - taskstate.working): never the session's own word read here, which said "agent
+  // working 11m" over a turn held on a card already pressed, nothing running (the owner's task 1536, 2026-12-02), or over a held push
+  const working = detail?.task?.TaskId === selected && !!detail?.State?.working;
   const agentState = agentPhase({
-    session: term?.alive ? { ...term, waiting: answered || isWaiting(term) } : null,
+    session: term?.alive ? { ...term, waiting: !working } : null,
     run: liveRun, transcript: detail?.transcript, report,
     conversation: generalStarted, finished: rowState === "agentdone", state: rowState,
     handed: !!assignedAgent(t?.Assignee) || ["queued", "held"].includes(rowState) || !!detail?.transcript || !!report || generalStarted,
   });
   // a sender wrote again after the agent's last session (funnel.news_since_agent): the task stage leads with that message
   const news = !term?.alive && detail?.agentStory?.kind === "news" ? detail.agentStory : null;
+  // WHAT IT IS ABOUT AND WHERE IT STANDS, Came from's first box (taskLayout.aboutOf): the ask, said once, and the lines that say where it is now
+  // ...led by a sentence about it - a summary or triage's why - never the words of what came in (`words`, every message's whole body)
+  const about = aboutOf({ title: t?.Title, summary: t?.SourceRef === "assistant:skill" ? "" : verdict?.summary || t?.Summary, why: triaged.why,
+    words: storedMessages.map((m) => m.BodyText || "").join("\n"),
+    now: [news && `Open again: ${news.line}`, remindWaiting(t) && `Put away until ${remindDay(t.RemindAt)}`, waitFor?.line,
+      watchLine && [watchLine, detail?.watchBack ? `Watching - ${detail.watchBack}` : watchLine]] });
   // why nothing is running on the agent step - never started, or what it did before it went (funnel.agent_story)
   const story = storyShown(detail?.agentStory, { alive: term?.alive, liveRun, queued: rowState === "queued",
     closed: ["done", "dropped"].includes(t?.Status) }) ? detail.agentStory : null;
@@ -1673,38 +1543,35 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   const hasRecord = !!(report || detail?.transcript || (isGeneral && generalStarted)
     || (detail?.artifacts || []).some((a) => (isPublished(a) && !isGeneral) || a.kind === "agent_result"));
   // EVERY TASK IS CAME FROM AND ITS ONE CHAT (the owner, 2026-11-06: "there should no longer be close out code anywhere"): general, reply,
-  // coding - a live coding CLI drawn in the same chat (GeneralWorkspace, chatStream.chatSource) - and a plain to-do
-  const home = !!t;
+  // coding - a live coding CLI drawn in the same chat (GeneralWorkspace, chatStream.chatSource) - and a plain to-do: no start form, no
+  // Continue or Run another agent press, no result pane - the chat is all of them
   // ...a to-do no agent has touched is ONE section: what came in (taskLayout.soloTodo) - no "Agent - not started" column. AND NO BOX IN IT, EVER
   // (the owner, 2026-11-22: "that belongs in the agent section. if they hit send to agent it goes there"): its Send to agent adds the Agent
-  // section and opens it, where the box is - typing there starts the agent
+  // section and opens it, where the box is
+  // ...AND STARTS ITS AGENT (locked rule 13; the owner, 2026-12-01: "either start agent or put in prompt box for me to write something. it did
+  // neither?"): the task is his, out of Watching, its agent at work on what made it - the chat opens on that item, then the turn
+  // (itemHand.sendToAgent, the one door a card's hand-off takes too). A start that cannot happen stays on the line with its way past it
   const [toAgent, setToAgent] = useState(null);
-  const solo = toAgent !== selected && soloTodo({ kind: t?.Kind, started: !!(term || hasRecord || generalStarted || hasGeneralHistory || queuedRow || agentOpening || failedRun || writeup) }),
+  const sendToAgentPress = async () => {
+    const id = selected;
+    if (!beginStart(id, "general")) return;
+    // ...the chat opens on the start's own answer (taskOps.runOperation keeps its read): opened before it, the lines the start wrote landed
+    // above the turn drawn at work and pushed it down (a walk, 2026-12-05). Till then the press shows on itself
+    setErr(""); setStartFail(null);
+    try { await sendToAgent(api, id); if (!stale(id)) setToAgent(id); }
+    catch (e) { if (!stale(id)) { setToAgent(id); const msg = opError(e, "The agent did not start"); setErr(msg); setStartFail({ ...failOf(e), text: msg, again: sendToAgentPress }); } }
+    finally { endStart(id); if (!stale(id)) { setChatRead((n) => n + 1); loadDetail(id); } loadTasks(); onChanged?.(); }
+  };
+  // ...and it stays the to-do while its start is on its way: a write the start made re-read the task, and the chat opened on a half-written list
+  const solo = toAgent !== selected && (startingAgent === "general" || soloTodo({ kind: t?.Kind, started: !!(term || hasRecord || generalStarted || hasGeneralHistory || queuedRow || agentOpening || failedRun) })),
     secs = solo ? SECTIONS.slice(0, 1) : SECTIONS;
-  // ...AND THERE IT IS ALWAYS THE CHAT (the owner, 2026-11-06): no AI connected, a start waiting its turn or one that failed, nothing started yet -
-  // the one box under the conversation, never the old Send to agent form with its own pickers and button
-  const workspaceMode = home && !wrapping ? "general" : agentWorkspaceMode({ isGeneral, generalStarted, session: term, wrapping });
-  // ...AND THERE THE AGENT SECTION IS ONE CHAT (the owner, 2026-11-04: "i want this to be a chat? where is the prompt box"): the reading, each
-  // turn, the owner's words, each new mail, and the box under them - always, Continue's own road. The Result's summary, "The whole
-  // conversation", the record under it and the Continue press are not drawn: the chat is all of them (GeneralWorkspace `chat`)
-  const chatPane = home && workspaceMode === "general";
   // THE RESULT (the redesign, owner-approved 2026-10-21): an agent that has stopped and saved - or finished, or stopped - with a record
   // to show; the work column's agent half is its result then, the session one "Replay the session" line in it
   // ...never when the sender wrote AGAIN after it (`news`): that result answers what came before, and the page leads with what is on
   // you now - the new message in From, the reply and Continue in the work - with the earlier session folded under Agent work
   // (the owner, 2026-10-22: "it opens up to result ... this is from earlier session ... we need to know what to do now")
   const resultShown = !term?.alive && hasRecord && !news && [AGENT.saved, AGENT.stopped, AGENT.finished].includes(agentState);
-  // ...but THE RESULT FOLDS TWICE (the owner, 2026-10-27: "just the summary - and then click Result to see more"): at rest, folded or open, it
-  // is its summary and what it made (ResultSummary); its heading unfolds the rest - the full message, the record, the replay - and folds it back
-  // ...but a run that FAILED says why, with Try again, first (the owner, 2026-10-26: "you can't see what you have to do"): it never rests
-  // ...and THE WORK TAKES THE WHOLE WIDTH once an agent has acted (the owner, 2026-10-22: "on a regular agent that is completed we should
-  // also only show the agent result with the From expandable over the top"): working or waiting, finished with its Result, or failed
-  // with its Try again - From folds to its one line over it. Two columns only where no agent ever ran (taskLayout.layoutOf).
-  const layout = layoutOf({ sessionView }), wide = layout === "full";
   const settled = (resultShown || failedRun) && !term?.alive;   // the agent acted and is gone: its Result, or the run that failed
-  // ...whose record line already names the AI it ran on ("Claude Code (on this computer) · 07:05 · 6s"): an "AI claude" pill under
-  // it said it twice (the agents walk, 2026-10-26)
-  const factBrain = isGeneral && settled ? "" : brainPill;
   const replyState = replyPhase(reviews);   // the current round's (replyRounds.js)
   // ONE question per page. A running session is itself the agent stage, so it is never folded; the
   // hand-picked stage wins over the computed one until you leave the task (start an agent on a task
@@ -1719,7 +1586,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   const codeRun = !!fromWorkflow?.byCode && !term?.alive && !generalStarted && !detail?.transcript && !report;
   // ...and Stop and save pressed here makes the reply the move - writing, failed or drafted - never whichever step the computed focus picks
   // once the job is done; while it writes, the agent's part holds its one line
-  const restStage = sessionView || writingUp ? "agent" : (pressedHere || writeup ? "reply" : peek ? "task" : focusStage({
+  const restStage = sessionView ? "agent" : (peek ? "task" : focusStage({
     kind: t?.Kind, task: taskState, agent: codeRun ? null : agentState, reply: replyState, hasSender: !!replyMessage,
     // what the agent is parked ON decides whether the proposal or the agent opens: an agent
     // waiting for approval is released by the very proposal sitting in stage 3
@@ -1727,11 +1594,9 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     emails: emailsWaiting, record: hasRecord, out: wentOut(reviews),
   }));
   const stage = sessionView ? "agent" : (openStage || restStage);
-  // ...the write-up's place: its progress a line under the Result, a failure a card in the chat with Try again (taskLayout.writeupAt)
-  const upAt = writeupAt(writeup), upFailed = upAt === "chat";
   // ...and what waits on a Send - a draft, a proposal, emails - or went (taskLayout.replyHolds): the stage reads it
   const { has: replyHas, waits: sendWaits } = replyHolds({ pending: !!pendingReview, sent: !!sentReview, proposals: proposals.length, checklist: detail?.checklist,
-    reviews: detail?.reviews, ended: !!ended, outside: sentOutside.length, closed: ["done", "dropped"].includes(t?.Status), writeup: upFailed });
+    reviews: detail?.reviews, ended: !!ended, outside: sentOutside.length, closed: ["done", "dropped"].includes(t?.Status) });
   // ...and neither on a task waiting on a person (the owner, 2026-10-25): nothing is yours until they answer
   const paneRest = waitFor && !openStage ? "" : workPane({ stage, kind: t?.Kind, hasSender: !!replyMessage, codeRun, result: resultShown, replyHas, picked: !!openStage });
   const list = !!(detail?.batch || t?.DoneWhen || (!t?.DoneWhen && todo.length));
@@ -1742,9 +1607,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   const twoUp = !narrow;
   const slots = secs, slotKeys = slots.map((s) => s.key);
   const flow = twoUp && timeline.length > 1;
-  // ...and at rest it is the agent's whole answer under its summary line, what it made, and one link to the conversation (the owner,
-  // 2026-10-28: "when agent is done or stopped it should just show what the agent did not the full agent chat")
-  const resultRest = resultShown && !resultOpen && !failedRun;
   // ...read off ONE STAGE (stages.json, the owner 2026-10-26: "are these modes defined well anywhere besides the UI"): the focus and what
   // waits on a Send make it, and the stage names the main view and the section it is up to - the server and the Assistant read the same
   // ...and a section OPENED BY HAND is not where the task is up to (2026-10-27, the overnight walk): Agent work clicked open over a draft
@@ -1768,8 +1630,8 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     || (reviews || []).some((r) => r?.Status === "pending");
   const chatSeen = useRef(null);
   chatSeen.current = chatLatch(chatSeen.current, selected, anyChat && detail?.task?.TaskId === selected);
-  const mainHeld = useRef({ key: null, main: null, sec: null }), mainKey = `${selected}|${detail?.task?.TaskId === selected}|${!!term?.alive}|${sessionView}|${stacked}|${twoUp}|${liveSession ? "live" : t?.Status}|${!!writingUp}|${solo}|${chatSeen.current.on}`;
-  if (mainHeld.current.key !== mainKey) mainHeld.current = { key: mainKey, main: mainNow, sec: solo ? "from" : writingUp ? "agent" : homeSection(t?.Kind, taskStage, chatSeen.current.on) };
+  const mainHeld = useRef({ key: null, main: null, sec: null }), mainKey = `${selected}|${detail?.task?.TaskId === selected}|${!!term?.alive}|${sessionView}|${stacked}|${twoUp}|${liveSession ? "live" : t?.Status}|${solo}|${chatSeen.current.on}`;
+  if (mainHeld.current.key !== mainKey) mainHeld.current = { key: mainKey, main: mainNow, sec: solo ? "from" : homeSection(t?.Kind, taskStage, chatSeen.current.on) };
   const main = mainHeld.current.main;
   // ...and a section the owner OPENED stays open under them: only another task, an agent starting or stopping, the task closing or
   // reopening or the width folds it - not the detail landing, the Advisor's late pick, the write-up ending, or the status catching up
@@ -1778,9 +1640,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // ...and never a section the task no longer lays: its last one instead
   const picked = secPick.key === pickKey ? secPick.sec : mainHeld.current.sec;
   const section = twoUp ? (slotKeys.includes(picked) ? picked : slotKeys.at(-1)) : null, hereSec = solo ? "from" : homeSection(t?.Kind, taskStage, anyChat);
-  // THE OWNER ANSWERED OUTSIDE TASKUARY (taskLayout.answeredOutside): their own line in Teams or the mail client is the newest on the task -
-  // the chat's Draft reply is not the lit move there: Mark done is (the owner, 2026-10-29)
-  const outside = answeredOutside({ messages: taskMessages, outside: sentOutside, pending: !!pendingReview });
   const isOpen = (k) => section === k;
   const fadeMemo = useRef(null); fadeMemo.current = sectionFade(fadeMemo.current, section, selected, hereSec);
   const fades = fadeMemo.current.moved;
@@ -1800,7 +1659,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // ...a chat's strip carries the task's buttons (TaskButtons), live or not
   // ...and THE TASK'S BUTTONS ARE DRAWN ONCE (TaskButtons, BUTTONS_AT): on the Agent's strip when it is open, else the open pane's
   const buttonsHere = (k) => BUTTONS_AT === "strip" && k === (isOpen("agent") ? "agent" : slots.find((x) => isOpen(x.key))?.key);
-  const stripSkip = (v) => (runFormOpen && OPENS_FORM.has(v.id)) || (v.id === "continue" && failedFix) || (v.id === "reply" && (replyEmpty || !!pendingReview));
+  const stripSkip = (v) => (v.id === "reply" && !!pendingReview);
   const foldTo = (k) => (to) => (hereSec && hereSec !== k && k !== "agent" ? hereSec : to);
   const slot = (k, body) => (!twoUp ? body
     : <Box data-tq-slot={k} data-tq-open={isOpen(k) ? "" : undefined} sx={{ ...SLOT(isOpen(k), closedW(k)),
@@ -1811,12 +1670,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
         {body}</Box>);
   // ...the chat is always drawn - open, or laid out of sight behind its tab - and the reply's cards are in it: there is no other half
   const pane = "agent", shows = (p) => p === pane;
-  // ...and a reply owed with nothing drafted shows its empty box in the chat, Draft with AI under it - only where nothing else waits there: a
-  // GitHub finish to approve, a proposal, emails owed or a write-up under way have their own box
-  // ...never on an INVITE (the owner, 2026-11-08): its answer is the calendar's card - Accept, Decline, Propose a new time - not an email
-  const replyEmpty = !!replyMessage && !detail?.calendar?.invite && !pendingReview && !sentReview && !reviews.some(isUnsentReply) && !ended && !liveSession && !closeoutRv && !allProposals.length
-    && !owesEmails && !emailsWaiting && !writeup && !outside
-    && !!t && !["done", "dropped"].includes(t.Status);
   // the one line From folds to while an agent works (sessionView)
   const fromLine = fromLineOf({ sender: ownSource, count: sourceCount, workflow: fromWorkflow, made: t ? `${detail.ref} · ${madeAt}` : "" });
   // the note a close was written with (server task.complete: "Closed out: ...") - the chat's closing line says it: the current round's
@@ -1829,22 +1682,22 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     : t?.Status === "dropped" ? "Dropped - nobody works it any more" : "";
   // the news line is said once, at the top of the task stage; open, the agent step is just its record
   const storyAt = storyPlace(news ? null : story, { open: shows("agent") && !sessionView, hasRecord });
-  // ...and the write-up's line stands in ONE place of the Agent pane: in the open record, else under the Result's summary or the step's top
-  const lineAt = upAt !== "result" ? null : shows("agent") && !sessionView && hasRecord && !resultRest && !chatPane ? "record" : "top";
-  // the Agent work row with nothing in it: no agent at work, none ran, no story to tell, and not the open half
-  const agentEmpty = !term?.alive && !wide && !shows("agent") && !hasRecord && !["line", "story", "summary"].includes(storyAt);
-  // The shared chat replaces the old AgentStory box, so it must carry the sender's trust presses too.
-  // Trust only lifts the hold; the owner's next Send starts the agent.
-  const chatTrust = chatPane && strangerLine(detail)?.trust ? detail?.origin?.trust || { person: tr("Trust them") } : null;
-  const trustBoxed = !!chatTrust || (!chatPane && trustInBox(story) && ["line", "story"].includes(storyAt));
+  const trustBoxed = trustInBox(story) && ["line", "story"].includes(storyAt);
   // ...and IT SAYS IT IS WORKING (the owner, 2026-10-27: "when you hit trust this sender it does not spin, it just hangs there"): the press
   // spins and both presses grey until the task has been read again with the sender trusted - one press, never two
   const [trusting, setTrusting] = useState(null);
+  useEffect(() => { setTrusting(null); }, [selected]);     // ...one task's Trust still out never holds the next task's back
   const trustPress = async (scope) => {
     if (trusting) return;
     const word = scope === "org" ? strangerLine(detail)?.trustOrg : detail?.origin?.trust?.person || (strangerLine(detail)?.trust ? uiMessage("Trust them") : "");
     setTrusting(scope || "person");
-    try { await runOperation(api, "task.trust", selected, scope ? { scope } : undefined); setChatRead((n) => n + 1); await loadDetail(selected); loadTasks(); onChanged?.(); }
+    // ...A TRUST THAT STARTED NO AGENT SAYS WHY, AND THE WAY ON, WHERE HE LOOKS (locked rule 13, the owner 2026-11-30): a task only watched has
+    // nothing held to start - its line (server.task_trust `said`) stands in the Agent section, opened as Send to agent opens it, over its box
+    try {
+      const out = await trustTask(selected, scope);
+      if (out?.said) setToAgent(selected);
+      setChatRead((n) => n + 1); await loadDetail(selected); loadTasks(); onChanged?.();
+    }
     // ...the demo's no as its own line: "That didn't go through - This is the demo - ... Press Trust Priya again" asked for a press that
     // can never work (the walk, 2026-11-18)
     catch (e) { setErr(demoNo(e) || uiMessage("That didn't go through - {error}.{retry}", { error: opError(e, uiMessage("Taskuary didn't answer")), retry: word ? uiMessage(" Press {word} again.", { word }) : "" })); }
@@ -1852,7 +1705,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   };
   // the one white section on the shaded body (taskLayout.focusOf); a live session has no shade and no focus - it is the page
   const focus = focusOf({ live: !!term?.alive, result: resultShown, failed: failedRun, pane, waiting: !!waitFor, list, owed: sendWaits });
-  const chatBelow = focus === "agent" && workspaceMode === "general" && shows("agent") && !liveSession && !resultRest;   // its chat joins the focus under it
   // ...Came from as a left drawer only over a live session now (stages.json `drawer`); the right drawer went with the three sections
   const fromDrawer = main === "work" && !twoUp;
   useEffect(() => { setFromSide(false); }, [main]);
@@ -1896,9 +1748,10 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     <Typography data-tq-came-in-to="" title={w.full} sx={{ fontSize: 12.5, color: DIM, overflowWrap: "anywhere" }}>{cameInFull ? w.full : w.short}</Typography>); };
   // ...how hard triage judged the work, or that it carries sensitive data - only when it is not ordinary, and a press corrects it (the router,
   // 2026-10-25) - a MARK OF THE MESSAGE, beside who sent it, never after its files (the owner, 2026-11-25: it sat under the attachments pill)
+  // ...its tooltip saying where hard work goes by his AI routing, as the server reads it off his settings (brainroute.hard_road)
   const judgedMark = () => { const label = judgedMarks(detail?.judged); return label && <>
     <Chip size="small" data-tq-judged="" label={label}
-      title={`${detail.judged.by === "owner" ? "You said so" : "Triage judged it so"} - in Auto, hard work runs on the strong model. Click to correct it.`}
+      title={`${detail.judged.by === "owner" ? "You said so" : "Triage judged it so"}${detail.judged.difficulty === "hard" && detail.judged.hard ? ` - ${detail.judged.hard}` : ""}. Click to correct it.`}
       onClick={(e) => setJudgeAt(e.currentTarget)} sx={{ height: 19, fontSize: 10, bgcolor: PANEL2, cursor: "pointer" }} />
     <Menu open={!!judgeAt} anchorEl={judgeAt} onClose={() => setJudgeAt(null)}>
       {["quick", "standard", "hard"].map((d) => <MenuItem key={d} selected={detail?.judged?.difficulty === d} sx={{ fontSize: 12 }}
@@ -1938,14 +1791,14 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                             <Tooltip title={strangerLine(detail).why}><span>{strangerLine(detail).text}</span></Tooltip>
                             {/* ...pressable LOOKS pressable (the owner, 2026-10-27: "trust has to be clickable like a pill"): small round buttons */}
                             {!trustBoxed && strangerLine(detail).trust && <>{" "}
-                            <Button size="small" variant="outlined" data-tq-trust="" sx={TRUST_PILL} disabled={!!trusting} onClick={() => trustPress("")}
+                            <Button size="small" variant="outlined" data-tq-trust="" {...TRUST_PRESS} sx={TRUST_PILL} disabled={!!trusting} onClick={() => trustPress("")}
                               startIcon={trusting === "person" ? <CircularProgress size={11} color="inherit" /> : null}>
                               {strangerLine(detail).trust}
                             </Button>
                             {/* ...or their whole organisation (the owner, 2026-10-22: "hit trust domain and then all users from that domain are
                                 good"): everyone at that domain, Teams organisation or Slack workspace, from now on (senders.trust_org) */}
                             {strangerLine(detail).trustOrg && <>{" "}
-                            <Button size="small" variant="outlined" data-tq-trust-org="" sx={TRUST_PILL} disabled={!!trusting} onClick={() => trustPress("org")}
+                            <Button size="small" variant="outlined" data-tq-trust-org="" {...TRUST_PRESS} sx={TRUST_PILL} disabled={!!trusting} onClick={() => trustPress("org")}
                               startIcon={trusting === "org" ? <CircularProgress size={11} color="inherit" /> : null}>
                               {strangerLine(detail).trustOrg}
                             </Button></>}</>}
@@ -2012,7 +1865,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                         {!!detail.links?.length && <Box data-tq-linked={detail.links.length} sx={{ mt: 0.9, minWidth: 0 }}>
                           <Typography sx={{ ...label, display: "block", mb: 0.25 }}>{tr("Linked · {count}", { count: detail.links.length })}</Typography>
                           {detail.links.map((l) => (
-                            <Link key={l.id ?? l.url} href={l.url} target="_blank" rel="noopener" underline="hover" title={l.url}
+                            <Link key={l.id ?? l.url} href={safeHref(l.url)} target="_blank" rel="noopener" underline="hover" title={l.url}
                               sx={{ display: "block", fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.label || l.url}</Link>))}
                         </Box>}
   </>);
@@ -2027,16 +1880,20 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
       {PICK_CODE}</Button>);
   const fromSorted = () => (
                       <Box data-tq-sorted="" title={`${detail.ref} · ${madeAt}${triaged.at ? ` · sorted ${whenShort(triaged.at)}` : ""}`}
-                        sx={{ display: "flex", gap: 1, alignItems: "flex-start", pt: 1, borderTop: `1px solid ${BORDER}` }}>
+                        sx={{ display: "flex", flexWrap: "wrap", gap: 1, alignItems: "flex-start", pt: 1, borderTop: `1px solid ${BORDER}` }}>
                         <AltRouteIcon sx={{ fontSize: 15, color: "var(--tq-link, #55697a)", mt: 0.2, flexShrink: 0 }} />
-                        <Typography sx={{ fontSize: 12, color: DIM, minWidth: 0, overflowWrap: "anywhere", lineHeight: 1.5 }}>
-                          {triageSays(facts, t?.Kind || "task", triaged.why)}
-                          {triaged.later > 0 && ` · ${tr(triaged.later === 1 ? "{count} later message joined it" : "{count} later messages joined it", { count: triaged.later })}`}
+                        <Typography sx={{ flex: "1 1 0", fontSize: 12, color: DIM, minWidth: 0, overflowWrap: "anywhere", lineHeight: 1.5 }}>
+                          {/* Avoid repeating a why that already leads the task's About card. */}
+                          {triageSays(facts, t?.Kind || "task", aboutShown && about.said && sameWords(about.lead, triaged.why) ? "" : triaged.why)}
+                          {triaged.later > 0 && ` · ${plural(triaged.later, "later message")} joined it`}
                           {workContext && <Box component="span" sx={{ display: "block" }}>{tr("Works from: {context}", { context: workContext })}</Box>}
                           {/* ...and a warning it carries (a start held for a repository) in the alert ink the header pill wore */}
                           {facts.pills.filter((p) => p.tone === "alert" && p.key !== "priority").map((p) => (
                             <Box key={p.key} component="span" data-tq-fact-alert={p.key} sx={{ display: "block", color: ALERT_INK, fontWeight: 600 }}>{tr(p.label)}: {p.key === "repo" && p.value === "none - not started" ? tr("none - not started") : p.value}{pickOnAlert(p, { ml: 1 })}</Box>))}
                         </Typography>
+                        {/* which profile it is under, and the picker that moves it - as the repo picker moves it to a checkout (the owner, 2026-11-01) */}
+                        <Box sx={{ flexBasis: "100%", pl: 3, "&:empty": { display: "none" } }}>
+                          <WorkstreamSelect taskId={selected} value={detail?.workstream} onDone={() => { loadDetail(selected); loadTasks(); }} /></Box>
                       </Box>
   );
   // ...WHAT CAME IN: who, on what, when, and their words - the conversation's newest from them (the one the draft answers), else the
@@ -2048,8 +1905,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // ...AN ITEM TASKUARY MADE CAME FROM ITS SOURCE (madeTask: the owner, 2026-11-24): the routine that runs it - its schedule, prompt, the data it
   // reads, where it goes, Edit - or what an idea rests on, each mail and task it cites a link into the app; in What came in's own card
   const madeFrom = () => { const src = made.source || {};
-    return <Box data-tq-from-cards="" data-tq-made-source={made.kind} sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 2 }}>
-      <Box data-tq-came-in="" sx={CARD}>
+    return <Box data-tq-came-in="" data-tq-made-source={made.kind} sx={CARD}>
         <Typography sx={cardHead}>{src.head || "Where it comes from"}</Typography>
         {(src.rows || []).map(([k, v]) => <Box key={k} data-tq-source-row={k} sx={{ display: "grid", gridTemplateColumns: "88px minmax(0, 1fr)", gap: 1, alignItems: "baseline" }}>
           <Typography sx={{ fontSize: 12, color: DIM }}>{k}</Typography>
@@ -2058,11 +1914,89 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
           onClick={(e) => { e.preventDefault(); openAppLink(l.href); }} sx={{ display: "block", fontSize: 13, color: "var(--tq-link, #55697a)" }}>{l.label} ↗</Link>)}
         {src.edit && <Link href={src.edit.href} underline="hover" data-tq-made-edit="" onClick={(e) => { e.preventDefault(); openAppLink(src.edit.href); }}
           sx={{ display: "block", fontSize: 12.5, color: "var(--tq-link, #55697a)", mt: 0.4 }}>{src.edit.label} ↗</Link>}
-      </Box></Box>; };
-  const fromCards = () => made ? madeFrom() : (
-    <Box data-tq-from-cards="" sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 2, "@container (min-width: 620px)": { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" } }}>
+      </Box>; };
+  // TO DO, IN THE BOX THAT SAYS WHAT IT IS ABOUT (the owner, 2026-11-29: "what this task is about with todo's")
+  const todos = () => (<>
+    {/* TO DO - the task's to-dos, its agent's (agenttools todos) or his own: boxes are progress on the list, never task completion -
+        closing the task stays the owner's separate decision. The WHOLE LINE is the target, not the 16px box: on a
+        manual task ticking these off IS the work (the owner, 2026-09-16). A batch lists its items, a goal its steps. */}
+    {/* a batch's items and a goal's steps are its to-do too, named the same way (the owner, 2026-10-16: "it's not 3 sections") */}
+    {detail?.batch && <Part label="To do" data-tq-todo=""><BatchItems taskId={t?.TaskId} items={detail.batch}
+      onChanged={() => { loadDetail(t.TaskId); loadTasks(); onChanged?.(); }} /></Part>}
+    {t?.DoneWhen && <Part label="Steps" data-tq-todo=""><GoalSteps task={t} onOpenTask={(tid) => (onOpenTask ? onOpenTask(tid) : onSelect?.(tid))}
+      onChanged={() => { loadDetail(t.TaskId); loadTasks(); onChanged?.(); }} /></Part>}
+    {!t?.DoneWhen && todo.length > 0 && (
+      <Part label="To do" sub={`${todo.filter((i) => i.done).length} of ${todo.length}`} subTitle={progressLine(todo)} data-tq-todo="">
+        {/* NEWEST FIRST, the open ones only - TODO_SHOWN of them, the rest behind "Show N more" (the owner, 2026-10-28: "hide the
+            done ones and show the open ones only with a button for show more. also it should be newest first") */}
+        {[...todo].reverse().filter((i) => !i.done).filter((_, n) => todoAll || n < TODO_SHOWN)
+          .concat(doneOpen ? [...todo].reverse().filter((i) => i.done) : []).map((i) => (
+          <Box key={i.id}>
+            <Box onClick={() => tickItem(i)}
+              sx={{ display: "flex", alignItems: "center", gap: 0.6, px: 0.75, ml: -0.75, py: 0.15,
+                borderRadius: 1, cursor: "pointer", "&:hover": { bgcolor: "var(--tq-panel, #faf8f4)" }, "&:hover [data-tq-todo-note-add]": { opacity: 1 } }}>
+              <Checkbox size="small" checked={!!i.done} onChange={() => {}} tabIndex={-1}
+                sx={{ p: 0.25, pointerEvents: "none", color: "rgba(0,0,0,.54)", "&.Mui-checked": { color: "var(--tq-success, #6f8a6e)" } }} />
+              <Typography variant="body2" sx={{ color: i.done ? FAINT : INK, textDecoration: i.done ? "line-through" : "none", lineHeight: 1.6 }}>
+                {i.text}
+              </Typography>
+              {/* THE TO-DO'S NOTE (the owner, 2026-10-20): a quiet word on the row opens the field under it - the row itself still ticks */}
+              {noting !== i.id && !noteOf(i) && !i.adding && <Link component="button" type="button" underline="hover" data-tq-todo-note-add=""
+                onClick={(e) => { e.stopPropagation(); setNoting(i.id); setNoteText(""); }}
+                sx={{ ml: "auto", fontSize: 11.5, color: FAINT, opacity: 0, "&:focus-visible": { opacity: 1 } }}>note</Link>}
+            </Box>
+            {noting === i.id
+              ? <TextField autoFocus fullWidth size="small" placeholder="A note on this to-do" value={noteText} data-tq-todo-note-field=""
+                  onChange={(e) => setNoteText(e.target.value)} onBlur={() => putNote(i, noteText)}
+                  onKeyDown={(e) => noteKey(e, { save: () => putNote(i, noteText), cancel: () => setNoting(null) })}
+                  sx={{ ml: 3.5, width: "calc(100% - 28px)", mb: 0.4, "& .MuiInputBase-root": { fontSize: 12 } }} />
+              : null}
+            {todoFrom.has(i.id) && <Link component="button" type="button" underline="hover" data-tq-todo-from={todoFrom.get(i.id).MessageId}
+              onClick={() => openSource(todoFrom.get(i.id).MessageId)} title="Open the message this came from"
+              sx={{ display: "block", ml: 3.5, mt: -0.2, mb: 0.2, color: FAINT, fontSize: 11.5, textAlign: "left" }}>
+              from {todoFrom.get(i.id).who} · {whenShort(todoFrom.get(i.id).SentAt)}</Link>}
+            {noting === i.id ? null
+              : noteOf(i) && <Typography variant="caption" data-tq-todo-note="" onClick={() => { setNoting(i.id); setNoteText(noteOf(i)); }}
+                  sx={{ display: "block", ml: 3.5, color: DIM, fontSize: 12, lineHeight: 1.45, cursor: "text", overflowWrap: "anywhere" }}>
+                  {noteOf(i)}</Typography>}
+          </Box>
+        ))}
+        {/* ...the done ones folded into one line, so what is left to do is what is seen (the owner, 2026-10-28) */}
+        {todo.filter((i) => !i.done).length > TODO_SHOWN && <Link component="button" type="button" underline="hover" data-tq-todo-more=""
+          aria-expanded={todoAll} onClick={() => setTodoAll((v) => !v)} sx={{ display: "block", fontSize: 12, color: FAINT, mt: 0.3, textAlign: "left" }}>
+          {todoAll ? "Show fewer" : `Show ${todo.filter((i) => !i.done).length - TODO_SHOWN} more`}</Link>}
+        {todo.some((i) => i.done) && <Link component="button" type="button" underline="hover" data-tq-todo-done-fold="" aria-expanded={doneOpen}
+          onClick={() => setDoneOpen((v) => !v)} sx={{ display: "block", fontSize: 12, color: FAINT, mt: 0.3, textAlign: "left" }}>
+          {todo.filter((i) => i.done).length} done {doneOpen ? "▾" : "▸"}</Link>}
+        {/* ...AND HIS OWN, ON ITS LAST LINE (the owner, 2026-11-29: "yes add a to-do line"): Enter adds it, Escape clears it */}
+        <InputBase fullWidth value={newTodo} placeholder="Add a to-do" data-tq-todo-add="" inputProps={{ "aria-label": "Add a to-do" }}
+          onChange={(e) => setNewTodo(e.target.value)} onKeyDown={(e) => noteKey(e, { save: addTodo, cancel: () => setNewTodo("") })}
+          sx={{ fontSize: 13.5, mt: 0.4, pl: 3.25, color: INK, "& input::placeholder": { color: FAINT, opacity: 1 } }} />
+      </Part>
+    )}
+  </>);
+  // WHAT IT IS ABOUT (taskLayout.aboutOf), its to-dos in it: the box on top that says what this task is and where it stands, whether or
+  // not an agent ever worked it (the owner, 2026-11-29: "nothing stands out") - an item Taskuary made, only when it says more than its title
+  const aboutShown = !made || about.said || about.now.length > 0 || list;
+  const aboutCard = () => aboutShown && (
+    <Box data-tq-about="" sx={{ ...CARD, gap: 1.25 }}>
+      <Typography sx={cardHead}>What it's about</Typography>
+      <Typography data-tq-about-lead="" title={about.said ? about.lead : undefined} sx={{ color: INK, fontSize: 17, fontWeight: 600, lineHeight: 1.4,
+        overflowWrap: "anywhere", display: "-webkit-box", WebkitLineClamp: 4, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{about.lead}</Typography>
+      {about.now.map((l) => <Typography key={l} data-tq-about-now="" sx={{ color: INK, fontSize: 13.5, fontWeight: 600, lineHeight: 1.45, overflowWrap: "anywhere" }}>{l}</Typography>)}
+      {list && <Box sx={{ display: "flex", flexDirection: "column", gap: 1.25, borderTop: `1px solid ${BORDER}`, pt: 1.25, minWidth: 0 }}>{todos()}</Box>}
+    </Box>);
+  // ...beside what came in, or what made it (madeFrom); on a narrow card, above it
+  const fromCards = () => (
+    <Box data-tq-from-cards="" sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 2, alignItems: "start",
+      ...(aboutShown ? { "@container (min-width: 620px)": { gridTemplateColumns: "minmax(0, 3fr) minmax(240px, 1fr)" } } : {}) }}>
+      {aboutCard()}
+      {made ? madeFrom() : cameInCard()}
+    </Box>
+  );
+  const cameInCard = () => (
       <Box data-tq-came-in="" sx={CARD}>
-        <Typography sx={cardHead}>{tr("What came in")}</Typography>
+        <Typography sx={cardHead}>{cameIn ? tr("What came in") : tr("Where it came from")}</Typography>
         {cameIn ? <>
           <Box data-tq-came-in-head="" sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
             <Typography sx={{ fontSize: 13, color: DIM }}>{byLine(cameIn.who || senderName(cameIn), cameFromWhere(cameIn),
@@ -2079,8 +2013,11 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
             : <Typography data-tq-came-in-words="" title={cameInFull ? undefined : tr("Read it all")} onClick={() => setCameInFull((v) => !v)}
             sx={{ fontSize: 15, lineHeight: 1.5, color: INK, overflowWrap: "anywhere", whiteSpace: "pre-wrap", cursor: "pointer",
               ...(cameInFull ? {} : { display: "-webkit-box", WebkitLineClamp: 6, WebkitBoxOrient: "vertical", overflow: "hidden" }) }}>
-            {cameInFull ? cleanText(cameIn.ReadText ?? cameIn.BodyText ?? "") || rowText(cameIn, sourceFiles.get(cameIn.MessageId))
-              : rowText(cameIn, sourceFiles.get(cameIn.MessageId)) || cleanText(cameIn.ReadText || cameIn.BodyText || "")}</Typography>}
+            {/* ...the note, its signature folded (MailText.NoteText) - its one line is the note alone (taskSources excerpt) */}
+            {cameInFull && cleanText(cameIn.ReadText ?? cameIn.BodyText ?? "") ? <NoteText text={cleanText(cameIn.ReadText ?? cameIn.BodyText ?? "")} links={cameIn.Links} />
+              : rowText(cameExcerpt(cameIn), sourceFiles.get(cameIn.MessageId)) || cleanText(cameIn.ReadText || cameIn.BodyText || "")}</Typography>}
+          {/* ...and THE CHAIN UNDER IT, the mails it was written on top of, each its own - fetched when it is opened (MailText.MailChain) */}
+          {!flow && !cameReport && cameInFull && cameIn.Channel === "email" && <MailChain mid={cameIn.MessageId} links={cameIn.Links} />}
           {/* ...and the way to the whole of it is a word you can see, not only a click on the text (the owner, 2026-10-28) */}
           {!flow && !cameReport && <Link component="button" type="button" underline="hover" data-tq-came-in-more="" aria-expanded={cameInFull}
             onClick={() => setCameInFull((v) => !v)} sx={{ display: "block", fontSize: 12.5, color: "var(--tq-link, #55697a)", mt: 0.4, textAlign: "left" }}>
@@ -2088,22 +2025,9 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
           {!flow && cameInFull && typeof cameIn.MessageId === "number" && <Attachments messageId={cameIn.MessageId} dense original={cameIn.SourceLink} />}
         </> : !sources.length && fromWorkflow ? fromConvs() : <Typography sx={{ fontSize: 13, color: DIM }}>{detail.ref} · {madeAt}</Typography>}
         {fromFacts()}
+        {/* ...and how Taskuary read it, at its foot - the one line a phone draws under Came from (fromSorted) */}
+        {fromSorted()}
       </Box>
-      <Box data-tq-sorted="" title={`${detail.ref} · ${madeAt}${triaged.at ? ` · sorted ${whenShort(triaged.at)}` : ""}`} sx={CARD}>
-        {/* ...in his words, never the app's own name for its sorting (design round 5, 2026-11-19: "What triage made of it") */}
-        <Typography sx={cardHead}>How Taskuary read it</Typography>
-        <Typography sx={{ fontSize: 15, lineHeight: 1.5, color: INK }}>{madeOf(facts, t?.Kind || "task")}</Typography>
-        {/* ...a WATCH says what it waits for and when it is back (the server's watch.line, the header's and the rail's same words) - in triage's why's place */}
-        {(watchLine || triaged.why) && <Typography data-tq-watch-line={watchLine ? "" : undefined} sx={{ fontSize: 13, lineHeight: 1.5, color: DIM, overflowWrap: "anywhere" }}>
-          {watchLine || triaged.why}</Typography>}
-        {triaged.later > 0 && <Typography sx={{ fontSize: 12.5, color: FAINT }}>{plural(triaged.later, "later message")} joined this task</Typography>}
-        {workContext && <Typography sx={{ fontSize: 12.5, color: FAINT }}>Works from: {workContext}</Typography>}
-        {facts.pills.filter((p) => p.tone === "alert" && p.key !== "priority").map((p) => (
-          <Typography key={p.key} data-tq-fact-alert={p.key} sx={{ fontSize: 12.5, color: ALERT_INK, fontWeight: 600 }}>{p.label}: {p.value}{pickOnAlert(p, { ml: 1 })}</Typography>))}
-        {/* which profile it is under, and the picker that moves it - as the repo picker moves it to a checkout (the owner, 2026-11-01) */}
-        <WorkstreamSelect taskId={selected} value={detail?.workstream} onDone={() => { loadDetail(selected); loadTasks(); }} />
-      </Box>
-    </Box>
   );
   // ...and THE CONVERSATION, right under them (the owner, 2026-10-28: "I want to be able to see what came in actual chat without going to
   // the bottom" - then "it has to be ONE flow without duplicates"): every message once, oldest to newest, the newest - what came in - last
@@ -2124,18 +2048,11 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   const heldRepo = String(t?.Tags || "").split(/[\s,]+/).includes("held:repo");
   const pickRepo = () => { setRepoPick(true); if (heldRepo) setResumeAfterRepo({ dispatch: true }); };
   pickRepoRef.current = pickRepo;
-  // only a folded heading is a control: exactly one stage is open, so clicking the open one has
-  // nothing to do and must not offer a chevron that does nothing.
-  const stageProps = (name) => name === "agent" && resultShown
-    ? { folded: !shows(name) || resultRest, onToggle: () => { if (!shows(name)) { setOpenStage(name); setResultOpen(true); } else setResultOpen((v) => !v); } }
-    : { folded: !shows(name), onToggle: shows(name) ? null : () => setOpenStage(name) };
   const startCodingAgent = async () => {
     const id = selected;
     if (!beginStart(id, "coding")) return;
     setErr(""); setStartFail(null);
     try {
-      // the repository chosen in the panel is pinned first - the tag is the override the start obeys
-      if (startRepo) await api.put(`/api/tasks/${id}/repo`, { repo: startRepo, ...(run.agent ? { agent: run.agent } : {}) });
       // ANOTHER AGENT WHILE ONE RUNS (Run another agent): the live one is paused first - its handover is filed for the next
       // session, no report and no reply draft - since the dispatch refuses a second worker on a task (409)
       if (term?.alive) { await api.post(`/api/tasks/${id}/pause`, {}); if (!stale(id)) setTerm(null); }
@@ -2145,10 +2062,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
       const data = await runOperation(api, "dispatch.prepare", id, { kind: "coding", agent: run.agent || null, brain: run.brain || null, pick: run.brain ? null : run.pick || null,
         model: run.model || null, instructions: run.instruction.trim() || null, files: runPics.paths });
       if (!stale(id)) setTerm(data?.session || null);
-      if (!stale(id)) {
-        askTaken(id); runPics.clear();
-        setRestartOpen(false);
-      }
+      if (!stale(id)) { askTaken(id); runPics.clear(); }
     } catch (e) {
       if (stale(id)) return;
       // A repository still to choose is the same QUESTION here as on the terminal road: open the
@@ -2160,99 +2074,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
       } else { setErr(msg); setStartFail({ ...failOf(e), text: msg, again: startCodingAgent }); }
     } finally { endStart(id); }
   };
-  const startGeneralAgent = async (again) => {
-    const id = selected;
-    if (!beginStart(id, "general")) return;
-    setErr(""); setStartFail(null);
-    // RUN ANOTHER AGENT is a second agent, not Continue (the owner, 2026-10-27: "it just opened the same window instead of a new one"):
-    // the box under that title asks for a new conversation (general.new_run) - a live one is paused first, as the coding start does
-    // ...read at the press; its Try again replays it (taskLayout.startsAnother)
-    const another = startsAnother({ report, transcript: detail?.transcript, alive: term?.alive, started: generalStarted }, again);
-    try {
-      if (another && term?.alive) { await api.post(`/api/tasks/${id}/pause`, {}); if (!stale(id)) setTerm(null); }
-      // one shared dispatch whatever the task's kind was: it switches the kind, starts (or reuses) the
-      // assistant session and records the live worker - a relabelled task is not a started one (PW-213)
-      // brain and model - whichever of them was chosen; blank means "as configured"
-      const { data } = await api.post(`/api/tasks/${id}/dispatch`,
-        { kind: "general", pick: run.pick || null, model: run.model || null, ...(another ? { fresh: true } : {}),
-          // what was typed in the box goes to it - this sent the pickers and dropped the words
-          instruction: run.instruction.trim() || null, files: runPics.paths });
-      const outcome = outcomeOf(data);
-      if (!stale(id)) setTerm(outcome.state === "started" || outcome.state === "existing" ? (data.session || null) : null);
-      // where the code is, still to say: the same question the coding start asks - it came back quietly and nothing opened
-      if (!stale(id) && outcome.state === "needs_repo") { setRepoPick(true); setResumeAfterRepo({ dispatch: true }); }
-      if (!stale(id)) { askTaken(id); runPics.clear(); setRestartOpen(false); }
-      // ...and the pane draws the new agent's conversation, not the one it had loaded
-      if (!stale(id) && another) setGeneralRevision((n) => n + 1);
-      await Promise.all([loadDetail(id), loadTasks()]);
-      onChanged?.();
-    } catch (e) {
-      if (!stale(id)) {
-        const msg = e?.response?.data?.detail || "Could not start the agent - check that an AI is connected under Connections, then press it again.";
-        setErr(msg); setStartFail({ ...failOf(e), text: msg, again: () => startGeneralAgent(another) });
-      }
-    } finally { endStart(id); }
-  };
-  // START AN AGENT ON A GOAL (the owner, 2026-10-12): the goal is up to its first step not done. That step becomes a task
-  // of its own if it is not one yet (the goal's repository rides along), the regular agent starts on it through the one
-  // dispatch door, and the step opens on the table so what the agent does is what you see.
-  const startGoalStep = async () => {
-    const id = selected;
-    if (!beginStart(id, "step")) return;
-    setErr(""); setStartFail(null);
-    try {
-      const { data: got } = await api.get(`/api/tasks/${id}/steps`);
-      const step = (got.steps || []).find((s) => !s.done);
-      if (!step) { setErr(uiMessage("Every step is done - close the goal, or add a step.")); return; }
-      const child = step.tid || (await api.post(`/api/tasks/${id}/steps/${step.id}/start`)).data.taskId;
-      // `via`: the press was made HERE, so a start that fails is left on the goal, where its line is read (server._pressed_on)
-      // ...with what was said in the box: the owner's words are the step's ask, the step and the goal its material
-      const { data } = await api.post(`/api/tasks/${child}/dispatch`, { kind: "general", pick: run.pick || null, model: run.model || null, via: id,
-        instruction: run.instruction.trim() || null, files: runPics.paths });
-      if (!stale(id)) { askTaken(id); runPics.clear(); setRestartOpen(false); }
-      const outcome = outcomeOf(data);
-      if (outcome.state === "needs_repo") setErr(uiMessage("{message} - open the step and pick one.", { message: uiMessage("Which repository? {reason}", { reason: data?.reason || uiMessage("pick one before the agent starts") }) }));
-      await Promise.all([loadDetail(id), loadTasks()]);
-      onChanged?.();
-      (onOpenTask || onSelect)?.(child);
-    } catch (e) {
-      // ...with its ways past it as buttons on the error, as the task's own start has: the sentence stood alone (the matrix's verify, 2026-10-20)
-      if (!stale(id)) { const msg = e?.response?.data?.detail || uiMessage("Could not start the agent on the next step"); setErr(msg); setStartFail({ ...failOf(e), text: msg, again: startGoalStep }); }
-    } finally { endStart(id); }
-  };
-  // An explicit choice of agent uses this handoff only when the conversation changes road.
-  const dispatchFromChat = async (text, files, kind) => {
-    const id = selected;
-    if (!beginStart(id, kind)) throw new Error(tr("Starting…"));
-    try {
-      let target = id;
-      if (t?.DoneWhen) {
-        const { data } = await api.get(`/api/tasks/${id}/steps`), step = (data.steps || []).find((s) => !s.done);
-        if (!step) throw new Error(tr("Every step is done - close the goal, or add a step."));
-        target = step.tid || (await api.post(`/api/tasks/${id}/steps/${step.id}/start`)).data.taskId;
-      }
-      const coding = kind === "coding", agent = coding ? codingAgent(agents, kinds) : null;
-      if (coding && startRepo) await api.put(`/api/tasks/${target}/repo`, { repo: startRepo, ...(agent ? { agent } : {}) });
-      const { data } = await api.post(`/api/tasks/${target}/dispatch`, { kind, agent,
-        brain: coding ? run.brain || null : null, pick: coding ? null : run.pick || null,
-        model: run.model || null, instruction: text || null, files, ...(target !== id ? { via: id } : {}) });
-      const outcome = outcomeOf(data);
-      if (outcome.state === "needs_repo" && !stale(id)) setRepoPick(true);
-      if (!["started", "existing", "queued"].includes(outcome.state)) throw new Error(outcome.text);
-      if (!stale(id)) { setTerm(data.session || null); askTaken(id); setChatRead((n) => n + 1); }
-      await Promise.all([loadDetail(id), loadTasks()]); onChanged?.();
-      if (target !== id) (onOpenTask || onSelect)?.(target);
-    } finally { endStart(id); }
-  };
-  // CONTINUE SESSION is the rail's box here too (T14): one road (/continue-work) for a coding and a regular agent, and
-  // what you type is the first thing it hears. The page had two older roads with no note (continue-session, resume).
-  const [continueAt, setContinueAtRaw] = useState(null);
-  // ON THE CANVAS IT OPENS IN THE AGENT PANE, where Run another agent's box does (the owner, 2026-10-29: "both should open in the agent
-  // window ... Continue box should be inside the canvas always"): pressed here, or lit by the Assistant (tq-continue-here)
-  // ...AT ANY WIDTH, AND NEVER THROUGH THE ASSISTANT (the owner, 2026-11-09: "the agent does not wait for it"): a narrow canvas handed the
-  // press to the Assistant's conversation to draw the box there, and with that conversation folded away a lit Continue did nothing. The
-  // task draws its own box; over a session's screen, which has no pane for the card, the box opens on the button itself
-  const [continueCard, setContinueCard] = useState(null);   // { note } while the pane's Continue card is open
   // ...AND WHERE THE AGENT SECTION IS ONE CHAT, ITS BOX IS THE CONTINUE BOX (the owner, 2026-11-04: "the box under them - always, Continue's own
   // road"): a card above the conversation was a second box saying "Continue" over one already reading "Write to pick the session back up".
   // The note goes into the chat's box, the cursor with it - to send or change
@@ -2262,24 +2083,16 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     if (twoUp) openSection("agent");
     setTimeout(() => { const el = document.querySelector("[data-tq-agent-room] .tq-aui-input"); el?.scrollIntoView({ block: "nearest" }); el?.focus({ preventScroll: true }); }, 60);
   };
-  const setContinueAt = (a) => {
-    if (a) setRestartOpen(false);                 // one card under the conversation at a time
-    if (a && canvas && t && !sessionView) { if (chatPane) intoChat(""); else setContinueCard({ note: "" }); return; }
-    if (!a) setContinueCard(null);
-    setContinueAtRaw(a);
-  };
   // CLOSE WITH A NOTE rides the same way: a card in the conversation on the canvas, a popover elsewhere, and the close is
   // this view's own Mark done (finish), so the walk puts the task down exactly as it does for the button
   const [noteAt, setNoteAtRaw] = useState(null);
   const closeWithNote = async (note) => { const failed = await finish("done", note); if (failed) throw Object.assign(new Error(typeof failed === "string" ? failed : ""), { presentation: failed }); };
   const setNoteAt = (a) => {
-    if (a) setRestartOpen(false);
     if (a && canvas && t) { window.dispatchEvent(new CustomEvent("tq-close-note", { detail: { task: t, ref: t.ref || `TQ-${String(t.TaskId).padStart(4, "0")}`, close: closeWithNote } })); return; }
     setNoteAtRaw(a);
   };
   const continued = () => {
     const id = selected;
-    if (!stale(id)) setResultOpen(true);
     if (!stale(id)) setChatRead((n) => n + 1);
     Promise.all([loadDetail(id), loadTasks()]).then(() => onChanged?.());
   };
@@ -2309,87 +2122,11 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
       if (!stale(id)) { const msg = e?.response?.data?.detail || e?.message || `It could not be handed to ${o.label}.`; setErr(msg); setStartFail({ ...failOf(e), text: msg, again: () => switchAi(o) }); }
     } finally { endStart(id); }
   };
-  const tryAgain = async () => {
-    const id = selected;
-    if (!beginStart(id, "resume")) return;
-    setErr(""); setStartFail(null);
-    try { await api.post(`/api/tasks/${id}/continue-work`, { note: null }); continued(); }
-    catch (e) {
-      if (!stale(id)) { const msg = e?.response?.data?.detail || e?.message || uiMessage("It could not start again."); setErr(msg); setStartFail({ ...failOf(e), text: msg, again: tryAgain }); }
-    } finally { endStart(id); }
-  };
-  // A RUN THAT ENDED ASKING THE OWNER (workerstate.left_asking - a restart cut it off at "go ahead?"): Its Continue IS the answer - the box
-  // shows the question and what is typed goes to the agent as it picks up (the owner, 2026-11-03: "it's asking me question but the ai closed
-  // the agent why?"). The same button and box, said as what they are
-  const leftAsking = (!term?.alive && detail?.leftAsking?.[0]) || "";
-  // ...said Continue, never "Answer it", and filled by nothing (the owner, 2026-11-10: "yes remove that button. the agent itself asks that
-  // question. Never need that button"): the box shows its question, and the row lights nothing over an agent that asks
-  const continueWord = startingAgent === "resume" ? (failedRun ? tr("Trying again…") : tr("Continuing…")) : failedRun ? btn("try_again") : labelOfRow("continue");
-  // WHAT THE OPEN AGENT PANE ALREADY DRAWS, so its heading's stage moves (PaneMoves) never say a press twice: the start box stands open
-  // (RunForm) and its own button is the start; a failed general run's Try again stands under its reason (data-tq-failed-fix) - unless
-  // its fix (Connect an AI) stands there instead
-  // ...never on its own for a chat task no agent has started (the owner, 2026-11-05: "when no agent starts you should just show what the incoming
-  // message was on top right like all other input prompts. then prompt box on bottom will trigger or start the agent. No need for the box") - the
-  // chat's own box starts it; a press of Send to agent (a coding one too) still opens this
-  const runFormOpen = !home && (restartOpen || (!term?.alive && !liveRun && !report && !detail?.transcript && (!isGeneral || !generalStarted)));
-  const failedFix = failedRun && isGeneral && !resultOpen && !sessionView && !runFix && canContinue;
-  // ...and Continue picks the agent's conversation back up, so the Result unfolds to it (it rests on its summary otherwise) - once it is
-  // SENT (continued), not at the press that opens the box: unfolding there swapped the summary for the full record under the new box, the
-  // pane blanked while it loaded, and a "Back to the result" stood over the result it was already showing (the owner, 2026-10-30)
-  // ...and a failed run's Try again the same: unfolded at the press, its reason and button went and the conversation hidden under them came up
-  // before anything was sent - then again as the start landed (the owner, 2026-11-23: "the whole thing flickered"); continued() unfolds it once sent
-  const continuePress = (e, a) => (failedRun ? tryAgain() : setContinueAt(steady(a || e?.currentTarget)));
-  // THE NEW STEP'S BOX - Send to agent's / Run another agent's start, or Continue's - drawn once, placed by the layout (first in the desk's pane)
-  // ...a function: the start box it holds (nextRunForm) is built further down
-  const newStep = () => (<>
-    {/* ONE BOX FOR EVERY START: a general task nobody has started had its own row of pickers and a button that started at
-        once with nothing said - it is the same box now, with the words, the mic and the pictures */}
-    {runFormOpen
-      && <Box data-tq-run-form="">{nextRunForm}</Box>}
-    {continueCard && !runFormOpen && !sessionView && <Box data-tq-continue-pane="" sx={{ mt: 1.25 }}>
-      <ContinueBox inline task={t} taskRef={detail?.ref || ""} initial={continueCard.note || ""} asked={leftAsking} signin={(!term?.alive && detail?.leftSignin) || ""} onClose={() => setContinueCard(null)}
-        onPress={() => window.dispatchEvent(new CustomEvent("tq-continuing", { detail: { tid: selected } }))}
-        onFail={() => window.dispatchEvent(new CustomEvent("tq-continuing", { detail: { tid: null } }))}
-        onDone={() => { setContinueCard(null); continued(); }} /></Box>}
-  </>);
-  // THE BAR THE AGENT CARD ACTS THROUGH, built here so it can ride inside the heading beside the
-  // chip - where the Task and Reply strips keep theirs. Group one is THIS session, group two is
-  // another one, and exactly one move is filled. It is an element, not a component: the handlers
-  // it calls are declared just above, and a component defined mid-render remounts on every keystroke.
-  const agentBarRow = (
-    <Box onClick={(e) => e.stopPropagation()} sx={{ display: "flex", alignItems: "center", gap: 0.8, flexWrap: "wrap" }}>
-      {runFix && <Button size="small" variant="contained" disableElevation sx={primaryBtn} data-tq-run-fix=""
-        onClick={() => openAppLink(runFix.href)}>{runFix.label}</Button>}
-      {barContinue && !chatPane && <Button size="small" variant={runFix ? "outlined" : "contained"} disableElevation disabled={!!startingAgent} sx={runFix ? barBtn : primaryBtn}
-        startIcon={startingAgent === "resume" ? <CircularProgress size={12} /> : failedRun ? <RefreshIcon sx={{ fontSize: 16 }} /> : <HistoryIcon sx={{ fontSize: 16 }} />}
-        title={failedRun ? btnHint("try_again") : isGeneral
-          ? tr("Reopens the saved provider conversation and continues from its existing context.")
-          : tr("Reopens {agent}'s own session in {cwd}. It still has what it read, changed and asked.", { agent: detail?.resumable?.agent, cwd: detail?.resumable?.cwd })}
-        onClick={continuePress}>
-        {continueWord}</Button>}
-      {!isGeneral && <>
-        {canContinue && <Divider orientation="vertical" flexItem sx={{ mx: 0.4, my: 0.6, borderColor: BORDER }} />}
-        <Button size="small" variant={canContinue ? "outlined" : "contained"} disableElevation
-          sx={canContinue ? barBtn : primaryBtn}
-          startIcon={<RefreshIcon sx={{ fontSize: 16, color: canContinue ? "var(--tq-success, #6f8a6e)" : undefined }} />}
-          title={tr("A fresh agent, with new instructions if you want. It gets what the last one saved, not its whole conversation.")}
-          onClick={() => setRestartOpen(true)}>{labelOfRow("run-another")}</Button>
-      </>}
-    </Box>
-  );
   // ON THE ASSISTANT CANVAS THE BUTTONS LEAVE THE CARD (layout B, 2026-09-30): the item registers its verbs and the ONE row above the chat
   // line draws them (ActionRow) - the decision first, the session's verbs next, the rest behind More, Next at the end. They are
   // THESE handlers, unchanged: the row calls the latest closure, so a press costs what the old button cost. The Tasks tab
   // (canvas=false) keeps its bars.
   const inRow = !!canvas;
-  // ...and on a desk's canvas Hand it to a person opens as a compose card in the chat, not a drawer over the page (the owner, 2026-10-29)
-  const handInPane = inRow && twoUp;
-  useEffect(() => {
-    if (handoff !== true || !handInPane) return undefined;
-    if (!solo) openSection("agent");
-    const f = requestAnimationFrame(() => document.querySelector("[data-tq-handoff-card]")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
-    return () => cancelAnimationFrame(f);
-  }, [handoff, handInPane]);   // eslint-disable-line react-hooks/exhaustive-deps
   // AN AGENT WAITING ON YOU is answered in its own terminal - the owner talks to the coding CLI directly. Its question is never drawn
   // OVER the screen (the owner, 2026-10-19: "never get between a coder and their coding cli ... you have to click show details anyway
   // to move on"), and there is no "Answer it" on the row (owner-approved, 2026-10-20: "we don't need that button") - the pane is right
@@ -2413,20 +2150,30 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
     [...w.children].forEach((k) => ro.observe(k)); ro.observe(w);
     return () => ro.disconnect();
   });
-  // ON THE CANVAS THE CHAT'S OWN STRIP RIDES IN THIS STEP'S HEADING: a row for "Agent work" and a second for the agent's name, its
-  // brain and Full screen took two lines off the answer (the owner, 2026-10-18: "make the agent space take up more space")
-  const [chatTools, setChatTools] = useState(null);
-  const agentUp = !!canvas && shows("agent") && workspaceMode === "general" && !liveSession;
-  useEffect(() => {
-    // ...and back down when another step opens: Task opened from there kept the scroll, its own heading out of sight
-    if (!agentUp) { if (canvas && stepsBox.current) stepsBox.current.scrollTop = 0; return undefined; }
-    const f = requestAnimationFrame(() => {
-      const s = stepsBox.current, h = agentHead.current;
-      if (s && h) s.scrollTop += h.getBoundingClientRect().top - s.getBoundingClientRect().top;
-    });
-    return () => cancelAnimationFrame(f);
-  }, [agentUp, t?.TaskId]);
+  const agentUp = !!canvas && shows("agent") && !liveSession;
+  // ...and back down when another step opens: Task opened from there kept the scroll, its own heading out of sight
+  useEffect(() => { if (!agentUp && canvas && stepsBox.current) stepsBox.current.scrollTop = 0; }, [agentUp, t?.TaskId]);   // eslint-disable-line react-hooks/exhaustive-deps
   const pageRef = useRef(null);
+  // ...A PRESS ON A KEPT COPY IS HELD, NEVER LOST (keptPress.js): taken where it landed, and run on the fresh read's same move once that is drawn
+  const keptRef = useRef(null);
+  const elOf = (b) => ({ verb: b.getAttribute("data-tq-verb") || "", text: b.textContent, card: b.closest("[data-tq-review-card]")?.getAttribute("data-tq-review-card") || "",
+    now: b.hasAttribute("data-tq-trust-press") || b.getAttribute("data-tq-verb") === "trust", disabled: !!b.disabled || b.getAttribute("aria-disabled") === "true" });
+  // ...held only where it will run (keptPress.holds), and the fresh read it waits for asked NOW - never left to a poll that a calm page does not make
+  const holdKept = (e) => {
+    const b = fromKept && e.target.closest?.("button, [role=button], a[href]");
+    const key = b && keptKey(elOf(b), selected);
+    if (!key) return;
+    e.preventDefault(); e.stopPropagation();
+    keptRef.current = key;
+    loadDetail(selected);
+  };
+  useEffect(() => {
+    const key = keptRef.current;
+    if (fromKept || !key) return;
+    keptRef.current = null;
+    const els = [...(pageRef.current?.querySelectorAll("button, [role=button], a[href]") || [])], at = els.map(elOf);
+    els[at.indexOf(keptAgain(key, selected, at))]?.click();
+  }, [fromKept, selected]);   // eslint-disable-line react-hooks/exhaustive-deps
   // WHAT THE ASSISTANT IS TOLD OF THIS TASK when the owner asks about it (pageView.js): which task it is - it reads the page, and brings up
   // or points at what is on it; the work in it is its agent's (the owner, 2026-11-18)
   const tref = t ? t.ref || `TQ-${String(t.TaskId).padStart(4, "0")}` : "";
@@ -2443,70 +2190,42 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // its facts - a draft that waits, a run that is over, a failure's way past it), the same field the canvas's row fills from. No Advisor
   // reads a task, and nothing is asked beside the read the page already makes
   const rec = notDone && detail?.task?.TaskId === selected ? detail?.recommended || null : null;
-  const filled = (verb) => liveVerb(rec?.verb) === verb;
   // THE CALENDAR'S ANSWERS (calwrite.py, server task_detail's `calendar`): an invite waiting on the owner is answered from the row -
   // Accept, Decline, Propose a new time - and a thread asking for a time offers Find a time. Accept and Decline tell the calendar at
-  // the press, and the answer's card says what went (or what failed, with the way past it); the others DRAFT into the chat for the
-  // owner's Send. A card that may not write says so on the error line with its sign-in as the way out (failures.py's fix).
+  // the press, and the answer's card says what went (or what failed, with the way past it); Propose a new time and Find a time are his
+  // ask to the task's agent, which raises the answer as its card (server _cal_ask). A card that may not write says so on the error line
+  // with its sign-in as the way out (failures.py's fix).
   const calAsk = notDone && !liveSession ? detail?.calendar || null : null;
-  const [slotAt, setSlotAt] = useState(null);           // { act, at } - Propose a new time / Find a time's free times
-  const calAnswer = async (act, slot = null) => {
+  const calAnswer = async (act) => {
     if (!calAsk) return;
     setErr(""); setStartFail(null);
     try {
-      const { data } = await api.post(`/api/messages/${calAsk.mid}/calendar`, { act, ...(slot || {}) });
-      if (!data?.ok) { setErr(data?.say || "That could not be drafted."); setStartFail({ text: data?.say || "", fix: data?.fix || null, retry: false }); return; }
-      if (!data.sent) setOpenStage("reply");
+      const { data } = await api.post(`/api/messages/${calAsk.mid}/calendar`, { act });
+      if (!data?.ok) { setErr(data?.say || "That did not go through."); setStartFail({ text: data?.say || "", fix: data?.fix || null, retry: false }); return; }
       loadDetail(selected); onChanged?.();
-    } catch (e) { setErr(e?.response?.data?.detail || e?.message || "That could not be drafted."); }
-  };
-  // A LATE ANSWER NO AGENT WAS WOKEN FOR IS CHASED FROM THE ROW (the owner, 2026-11-10: "job of agent is to be helpful and do as much as
-  // possible"): the task's recommended move lights Chase (rulebook.LATE) - a move its row draws only when it is the lit one. It drafts the
-  // nudge on the thread for the owner's Send (server task.chase), nothing goes out
-  const [chasing, setChasing] = useState(false);
-  const chase = async () => {
-    setChasing(true); setErr("");
-    try { await runOperation(api, "task.chase", t.TaskId, { key: `task:${t.TaskId}` }); setOpenStage("reply"); loadDetail(t.TaskId); onChanged?.(); }
-    catch (e) { setErr(opError(e, "The chase was not drafted - press it again.")); }
-    setChasing(false);
+    } catch (e) { setErr(e?.response?.data?.detail || e?.message || "That did not go through."); }
   };
   // ...and once a calendar card waits in the chat its press and its other answers are ON it: the bar holds them only while none does
   // ...and while an agent works the task they stand greyed, not gone (taskMoves: one toolbar in every state) - it is answering for him
   const calCard = !!pendingReview && deliveryMeta(pendingReview).kind === "calendar";
   const calOn = notDone && !calCard ? detail?.calendar || null : null, calOff = liveSession ? { disabled: true, why: "an agent is working on it" } : {};
   const calVerbs = calMoves(calOn, { accept: () => calAnswer("accept"), decline: () => calAnswer("decline"),
-    propose: (e, a) => setSlotAt({ act: "propose", at: steady(a || e?.currentTarget) || document.body }),
-    find: (e, a) => setSlotAt({ act: "schedule", at: steady(a || e?.currentTarget) || document.body }) }, { label: btn, hint: btnHint }, calOff);
+    propose: () => calAnswer("propose"), find: () => calAnswer("schedule") }, { label: btn, hint: btnHint }, calOff);
   // THE STATUS IN THE HEADER IS THE RAIL'S (the redesign, owner-approved 2026-10-21): the same mark and word the rail row wears for this
   // task - the live session's own word first, then the rail's row (on the canvas), then the server's state (railStatus.taskStatus)
   // ...and the rail's agent lane only while no newer read of this task takes it back: a rail built while the agent worked said "agent
   // working" over the Result of the agent that had finished (railStatus.agentGone) - the row beside it takes the same read
-  const status = taskStatus({ chat: chatOf(rail, isGeneral), queued: queuedRow, live: term?.alive ? { alive: true, waiting: agentState === AGENT.waiting } : null, rail, state: rowState,
-    server: rowState && rowState === detail?.state ? detail?.status : null,     // ...the server's words for the very state the page read
+  const status = taskStatus({ chat: chatOf(rail, isGeneral), queued: queuedRow, live: term?.alive ? { alive: true, waiting: !working } : null, rail, state: rowState,
+    server: rowState && rowState === detail?.state ? detail?.State : null,     // ...the server's words for the very state the page read
     closed: ["done", "dropped"].includes(t?.Status), cantSend: !!pendingReview && cantSend, page: rail?.tid ? pageRead(rail.tid) : null,
     owed: pendingReview ? !String(pendingReview.FinalText || pendingReview.DraftText || "").trim() : null });
   const continueHere = !liveSession && notDone && (barContinue || (stage !== "agent" && canContinue));
-  // ...NO SEND TO AGENT WHERE THE CHAT IS HOME (the owner, 2026-11-06): its one box starts the agent - no AI, waiting its turn or failed alike
-  const sendGeneral = isGeneral && !generalStarted && notDone && !liveSession && !home;
-  const startHere = !home && !liveSession && notDone && !continueHere && !sendGeneral && (stage !== "agent" || (agentBar && !isGeneral));
   const ranBefore = !!(report || detail?.transcript);
   // held on where the code is: before any run that is a start waiting, after one it is the agent asking to move the work (wrapup.asks_to_move)
-  const heldWhy = ranBefore ? tr("The agent found the work is not in this code - choose where it is and it starts there")
-    : tr("Not started: it needs to know where the code is - it starts once you choose");
-  // RUN ANOTHER AGENT, on the bar and for any task an agent has worked (the owner, 2026-10-05: "don't see run another agent under
-  // more? it should be not in more"). It was offered only behind More, only on a coding task, only once its session had ended -
-  // so a general task could never be handed to the coding agent from here. It opens the agent step; a live session is paused
-  // (its handover kept for the next) when the new one starts (startCodingAgent).
-  // THE AGENT BOX, OPENED: the agent step, its box open in it and brought into view - one box at a time on the canvas (tq-next-run)
-  const openBox = () => {
-    if (canvas) window.dispatchEvent(new CustomEvent("tq-next-run"));
-    if (home && solo) setToAgent(selected);
-    setOpenStage("agent"); setRestartOpen(true); setBoxAt((n) => n + 1);
-  };
-  const chatHandoff = home && restartOpen ? { id: boxAt, kind: t?.DoneWhen || handOff || !canCode ? "general" : "coding",
-    send: dispatchFromChat, separate: !!t?.DoneWhen, cancel: () => setRestartOpen(false) } : null;
-  const runAnother = { id: "run-another", group: "agent", label: labelOfRow("run-another"), disabled: !!noAiWhy, why: noAiWhy,
-    run: openBox, title: hintOfRow("run-another") };
+  const heldWhy = ranBefore ? "The agent found the work is not in this code - choose where it is and it starts there"
+    : "Not started: it needs to know where the code is - it starts once you choose";
+  // THE ASSISTANT'S SEND TO AGENT ON THIS TASK opens its agent step, the chat's box in it - one box at a time on the canvas (tq-next-run)
+  const openBox = () => { if (canvas) window.dispatchEvent(new CustomEvent("tq-next-run")); setOpenStage("agent"); if (twoUp) openSection("agent"); };
   // THE TASK'S OWN MOVES ARE ONE TOOLBAR (taskMoves.js, the owner 2026-11-23): the same buttons in every state - held, at work, closed - greyed
   // with why where they do not apply now; only the stage moves below come and go with what they act on
   const closedNow = !notDone || reopening === selected;
@@ -2520,55 +2239,23 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   { label: labelOfRow, hint: hintOfRow, doneHint: markDoneHint, natTitle: NAT_TITLE, repo: btn("pick_repo", repoOf(t) ? "set" : null), repoHint: heldRepo ? heldWhy : btnHint("pick_repo") });
   const rowVerbs = !t ? [] : closedNow || made ? ownMoves : [
       ...calVerbs,
-      ...(rec?.verb === "chase" && !liveSession ? [{ id: "chase", group: "decide", label: chasing ? "Drafting…" : rec.label || btn("chase"), disabled: chasing,
-        run: chase, title: btnHint("chase") }] : []),
       // ...an invite is answered by the calendar, not by an email back (calwrite.py)
       // NO REPLY OR HAND OFF ON THE BAR (the owner, 2026-11-08): the agent does them from the chat ("reply saying...", "hand this to Erin") and
       // its card's Send sends - only with no AI connected they stand, folded in the ▾, so the owner is never stuck (concierge._shows, the same)
-      ...(manual && replyMessage && !liveSession && !calAsk?.invite && (stage !== "reply" || !pendingReview) ? [{ id: "reply", group: "more", label: openingReply ? tr("Drafting…") : replyPrimary,
-        spine: openingReply ? tr("Drafting…") : !pendingReview && !sentReview ? btn("reply", "none") : undefined,
-        disabled: !!openingReply, run: () => (pendingReview ? setOpenStage("reply") : openReply(true)), title: hintOfRow("reply") }] : []),
-      // REVIEW CHANGES STAYS AFTER THE SESSION IS GONE (the owner, 2026-11-10: "yes, keep it"): lit on work left to review (rulebook
-      // changes_waiting), it opens the task's own landing card's diff - one road to the diff (LandingCard LANDING_DIFF); the checkout's
-      // drawer only where no card stands to take it
-      ...(!liveSession && filled("review_changes") ? [{ id: "diff", group: "agent", label: labelOfRow("diff"), title: hintOfRow("diff"), run: () => {
-        const ask = { taskId: t.TaskId, handled: false }; window.dispatchEvent(new CustomEvent(LANDING_DIFF, { detail: ask })); if (!ask.handled) setDiffOpen(true); } }] : []),
+      ...(manual && replyMessage && !liveSession && !calAsk?.invite && (stage !== "reply" || !pendingReview) ? [{ id: "reply", group: "more", label: replyPrimary,
+        disabled: !!openingReply, run: () => (pendingReview ? setOpenStage("reply") : openReply()), title: hintOfRow("reply") }] : []),
+      // ...and NO REVIEW CHANGES LIT BY TASKUARY'S OWN RULE (the owner, 2026-11-27: inside a task only its agent recommends): the work left to
+      // review is the agent's to hand over, as a card or a view
       ...(liveSession ? [
         // NO STOP AND SAVE (the owner, 2026-11-10: "no need for stop and save button"): the x on the running turn is the one stop, and
         // typing carries the work on
         ...(liveCodingSession ? [{ id: "diff", group: "agent", label: labelOfRow("diff"), run: () => setDiffOpen(true), title: hintOfRow("diff") }] : []),
-        ...(!chatPane ? [runAnother] : []),
       ] : continueHere ? [
         // ...not a second Connect an AI on the canvas (the owner, 2026-10-26: "why would we need connect an ai? if you don't get through ai
         // setup the whole thing doesn't work"): the Result's line says why and points at Connections
-        ...(runFix && !(inRow && runFix.href === place("ai").href) ? [{ id: "fix", group: "decide", tone: "p", label: runFix.label, run: () => openAppLink(runFix.href), title: btnHint("fix") }] : []),
-        ...(chatPane ? [] : [{ id: "continue", group: "agent", lead: !pendingReview && !runFix && !leftAsking, label: continueWord, disabled: !!startingAgent || !!noAiWhy, why: noAiWhy,
-          run: continuePress, title: failedRun ? btnHint("try_again") : hintOfRow("continue") }])]
-      // EVERY START OPENS THE BOX FIRST (the owner, 2026-10-23: "you need to write prompt what about the email or attachment is the
-      // issue"): Send to agent on a general task, on a goal, with no coding tool - each started at the press with nothing said. It
-      // opens the agent box now - what to do, typed or a voice note, pictures, which agent - and only the box's own Start starts it
-      : sendGeneral ? [{ id: "send-general", group: "agent", lead: !pendingReview, label: startingAgent === "general" ? tr("Starting…") : labelOfRow("send-general"),
-        disabled: !!startingAgent || !!noAiWhy, why: noAiWhy, run: openBox,
-        // ON THE BAR, not in the Agent work card (the owner, 2026-10-05: "send to agent on general task should be on bottom not inline")
-        title: hintOfRow("send-general") }]
-      // ON A GOAL the agent starts on the step the goal is up to - the first box not done: its child, made if it has none - and
-      // that step opens on the table (the owner, 2026-10-12: "it should start an agent on what it's up to"); the box says what first
-      : startHere && t?.DoneWhen ? [{ id: "start-agent", group: "agent", lead: !pendingReview, label: startingAgent === "step" ? tr("Starting…") : labelOfRow("start-agent"),
-        disabled: !!startingAgent || !!noAiWhy, why: noAiWhy, run: openBox, title: hintOfRow("start-agent") }]
-      // WITH NO CODING TOOL CONNECTED the general agent is simply THE agent (B3): its box is the general agent's alone
-      : startHere && !canCode && !ranBefore ? [{ id: "start-agent", group: "agent", lead: !pendingReview, label: startingAgent === "general" ? tr("Starting…") : labelOfRow("start-agent"),
-        disabled: !!startingAgent || !!noAiWhy, why: noAiWhy, run: openBox, title: hintOfRow("start-agent") }]
-      // it OPENS the step where the agent and its instructions are chosen - nothing starts until that step's own button
-      : startHere ? [{ id: "start-agent", group: "agent", lead: !pendingReview, label: ranBefore ? labelOfRow("run-another") : labelOfRow("start-agent"),
-        run: openBox, title: ranBefore ? hintOfRow("run-another") : hintOfRow("start-agent") }] : []),
+        ...(runFix && !(inRow && runFix.href === place("ai").href) ? [{ id: "fix", group: "decide", tone: "p", label: runFix.label, run: () => openAppLink(runFix.href), title: btnHint("fix") }] : [])]
+      : []),
       ...ownMoves,
-      // ...whenever an agent has worked it and the bar's lead is not already the agent step (a paused general session had neither)
-      // ...never on a chat task (the owner, 2026-11-05: "we can remove those 2 buttons like continue agent or start new agent. Just type and it
-      // continues") - nor its stronger-model twin
-      ...(!chatPane && !liveSession && (ranBefore || generalStarted) && !startHere ? [runAnother] : []),
-      ...(!chatPane && !liveSession && detail?.strongAgain && (failedRun || ((ranBefore || generalStarted) && detail?.judged?.sure === false))
-        ? [{ id: "strong-again", group: "more", label: strongGoing ? "Starting…" : labelOfRow("strong-again"), disabled: strongGoing || !!startingAgent,
-          run: strongAgain, title: `${hintOfRow("strong-again")} - on ${detail.strongAgain.brain}, ${detail.strongAgain.model}` }] : []),
     ];
   // ...off the canvas the same row's presses run here, on these verbs (TaskButtons `act`), and say what they did on their button (pressedOn)
   const actHere = (id, e, a) => { const v = rowVerbs.find((x) => x.id === id); if (!v || v.disabled) return undefined; pressedOn(id); return v.run?.(e, a); };
@@ -2606,111 +2293,21 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
       // ...a closed task's result is drafted on a task of its own (sharing.email): that one opens instead
       onShared: (how, out) => { if (how !== "email") return; if (out?.task_id && out.task_id !== t?.TaskId) { onOpenTask?.(out.task_id); return; }
         loadDetail(selected); onChanged?.(); setOpenStage("reply"); } });
-  // CONFIGURE THE NEXT RUN, IN LINE (the owner, 2026-10-05: "should be the bottom like continue session and it should replace the
-  // continue session box"): on the canvas the agent step's form is a card under the conversation, in Continue's place - one card at
-  // a time - and it closes when the agent starts (startCodingAgent / startGeneralAgent close restartOpen on success)
-  // WITH NO CODING TOOL CONNECTED the form is the general agent's and nothing else (B3): no repository picker, no Start coding
-  // session, no "Pick a repo first", no switch to a "non-coding" agent and back - there is only the one agent
-  // ...and A GOAL'S box starts its next step, which is the regular agent's work (startGoalStep)
-  const goalRun = !!t?.DoneWhen && !ranBefore && !generalStarted;
-  const generalOnly = handOff || !canCode || goalRun;
-  // THE ONE BOX (RunForm, the owner 2026-10-23): what to do - typed or a voice note, pictures too - and which agent, before anything
-  // starts. A goal's box starts its next step; a general task's, the regular agent; a coding task's, the coding agent or the other
-  const runText = (f) => setRun((r) => { const instruction = typeof f === "function" ? f(r.instruction) : f;
-    if (instruction) heldAsks.set(selRef.current, instruction); else heldAsks.delete(selRef.current);
-    return { ...r, instruction }; });
-  const nextRunForm = (
-                    <RunForm title={report || detail?.transcript || term?.alive || generalStarted ? labelOfRow("run-another") : labelOfRow("start-agent")}
-                      value={run.instruction} onValue={runText} pics={runPics} autoFocus={restartOpen}
-                      placeholder={ASK_WHAT}
-                      note={goalRun ? "It starts on the goal's next step, with what you write here." : "It gets the task, its messages and files, and what was saved last time."}
-                      /* coding asks ONE question (which CLI); a hand-off asks two - which brain, which model - and both reach the session. */
-                      picker={<AgentPicker models={models} coding={!generalOnly} model={run.model}
-                          brains={brainList} brainModels={brainModels} brain={run.brain || ""}
-                          generalBrains={generalBrains} brainsRead={agentsRead} codingReady={codingReady} pick={run.pick || ""}
-                          browser={String(t?.Tags || "").split(/[\s,]+/).includes(BROWSER_TAG)}
-                          onPick={(p) => setRun((r) => ({ ...r, pick: p }))}
-                          onBrain={(b) => setRun((r) => ({ ...r, brain: b, model: "" }))}
-                          onModel={(m) => setRun((r) => ({ ...r, model: m }))} size={28} />}
-                      actions={<>
-                        {!generalOnly && <span title={runWhy(true) || undefined}><Button size="small" variant="contained" disableElevation
-                          disabled={!!startingAgent || runPics.busy || !agentsRead || !!runWhy(true)}
-                          startIcon={startingAgent === "coding" ? <CircularProgress size={11} /> : <TerminalIcon sx={{ fontSize: 14 }} />}
-                          data-tq-agent-start="coding" onClick={startCodingAgent}>
-                          {startingAgent === "coding" ? tr("Starting…") : btn("coding_agent")}
-                        </Button></span>}
-                        {/* NO REPOSITORY CHOSEN IS NO HOLD (the owner, 2026-11-06): the agent picks it once it starts (use_repo) - the
-                            RepoSelect below still pins one first when the owner chooses */}
-                        {/* it SWITCHES the row rather than dispatching on the spot: the pickers above
-                            become the brain and model, and the next press starts it */}
-                        {!generalOnly && <Button size="small" variant="outlined" disabled={!!startingAgent}
-                          startIcon={<TaskuaryMark size={13} />}
-                          onClick={() => { setHandOff(true); setRun((r) => ({ ...r, agent: "", pick: "", model: "" })); }}>{choice("agent", "regular_agent")}</Button>}
-                        {generalOnly && <span title={noAiWhy || undefined}><Button size="small" variant="contained" disableElevation
-                          disabled={!!startingAgent || runPics.busy || !!noAiWhy}
-                          startIcon={startingAgent === "general" || startingAgent === "step" ? <CircularProgress size={11} /> : <TaskuaryMark size={13} />}
-                          data-tq-agent-start="general" onClick={goalRun ? startGoalStep : startGeneralAgent}>
-                          {startingAgent === "general" || startingAgent === "step" ? tr("Starting…") : btn("regular_agent")}
-                        </Button></span>}
-                        {/* ...and the coding agent is one press away from a hand-off, never chosen for the owner */}
-                        {handOff && canCode && !goalRun && <Button size="small" variant="outlined" disabled={!!startingAgent}
-                          startIcon={<TerminalIcon sx={{ fontSize: 14 }} />}
-                          onClick={() => { setHandOff(false); setRun((r) => ({ ...r, agent: codingAgent(agents, kinds), pick: "", model: "" })); }}>{choice("agent", "coding_agent")}</Button>}
-                        {(restartOpen || report || detail?.transcript) && <Button size="small" variant="text"
-                          onClick={() => setRestartOpen(false)}>{tr("Cancel")}</Button>}
-                      </>}>
-                      {!generalOnly && <RepoSelect taskId={selected} agent={run.agent} instruction={run.instruction}
-                        value={startRepo} onChange={setStartRepo} />}
-                    </RunForm>
-  );
-  // IN THE AGENT BOX, NOT UNDER THE CONVERSATION (the owner, 2026-10-22: "you can't tell it opened up on bottom ... show up in the
-  // agent box ... like we had originally"): the card under the table opened out of sight; the form sits in the work column and is
-  // brought into view when it opens
-  // ...and its words box takes the cursor, every time a door opens it (boxAt) - a second press found it open and did nothing
-  // ...the pane's Continue card the same: its section opens, the card in view, its words box taking the cursor; a Continue the Assistant
-  // lit for this task (AssistantView, tq-continue-here) is claimed here, with its notes
-  useEffect(() => {
-    if (!continueCard) return undefined;
-    if (twoUp) openSection("agent");
-    const f = requestAnimationFrame(() => {
-      const el = document.querySelector("[data-tq-continue-pane]");
-      el?.scrollIntoView({ block: "nearest", behavior: "smooth" }); el?.querySelector("textarea")?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(f);
-  }, [continueCard]);   // eslint-disable-line react-hooks/exhaustive-deps
   // A TASK IS NEVER ITS HEAD OVER NOTHING (the nothing-above run, 2026-11-18: New's first task drew its head over an empty room for ~337 ms
   // while the chat's own code was still coming): the task is drawn once its chat can be, the loading card with its title until then
   const [chatIn, setChatIn] = useState(() => GeneralWorkspace.ready());
   useEffect(() => { if (!chatIn) GeneralWorkspace.load().then(() => setChatIn(true), () => setChatIn(true)); }, [chatIn]);
   const claimRef = useRef(null);
-  claimRef.current = canvas && active && t && !sessionView ? (d) => { if (Number(d?.tid) !== Number(selected)) return false; setRestartOpen(false); if (chatPane) intoChat(d.note); else setContinueCard({ note: d.note || "" }); return true; } : null;
+  claimRef.current = canvas && active && t && !sessionView ? (d) => { if (Number(d?.tid) !== Number(selected)) return false; intoChat(d.note); return true; } : null;
   useEffect(() => {
     const on = (e) => { if (claimRef.current?.(e.detail)) e.detail.claim?.(); };
     window.addEventListener("tq-continue-here", on);
     return () => window.removeEventListener("tq-continue-here", on);
   }, []);
-  useEffect(() => { setContinueCard(null); }, [selected]);
-  // ...and the box is in the Agent section: the row's Send to agent opens that section, or the press opened a box
-  // nobody could see (CI, 0.3.9.48 - the drawer stayed shut over it)
-  useEffect(() => {
-    if (!restartOpen) return undefined;
-    setContinueCard(null);                        // one box in the pane at a time
-    if (twoUp && !solo) openSection("agent");
-    if (home) return undefined;                  // the mounted shared composer owns its focus
-    const f = requestAnimationFrame(() => {
-      const el = document.querySelector("[data-tq-run-form]");
-      el?.scrollIntoView({ block: "nearest", behavior: "smooth" }); el?.querySelector("textarea")?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(f);
-  }, [restartOpen, boxAt]);
   // THE ROW'S SEND TO AGENT ON THE CANVAS (AssistantView: an Advisor pick or a chip naming this task) opens this same box, never a start
   useEffect(() => {
     const on = (e) => {
       if (Number(e.detail?.tid) !== Number(selRef.current)) return;
-      if (typeof e.detail?.coding === "boolean" && !t?.DoneWhen) {
-        setHandOff(!e.detail.coding || !canCode);
-        setRun((r) => ({ ...r, model: "" }));
-      }
       openBox();
     };
     window.addEventListener("tq-agent-ask", on);
@@ -2719,124 +2316,61 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // THE CHAT'S CARDS - the hand-off, a failed write-up, the invite, the emails owed, the draft and the drafts beside it with their Sends, what
   // went out, the proposals - drawn once, in the agent's newest summary (AgentSummary's Next steps) or under the chat's thread
   // ...an act with its card (a post, a tracker comment) is drawn in the turn that set it up (GeneralWorkspace, ActionCard) - never here again
-  const asks = proposals.filter((p) => !isCardReview(p));
-  // ...a turn's held steps are ONE card, and a pressed one stays in the turn, pressed (heldGroups, keptHeld; the owner, 2026-11-09)
-  // ...A CARD THE CONVERSATION MOVED PAST stays in its turn as the card it was, its buttons greyed (`past`; proposals.move_on, the owner
-  // 2026-11-18: "just keep it with buttons but the buttons grayed out once you moved on") - never a pressed card's "Dismissed", no reason line
-  const letterOf = Object.fromEntries((detail?.checklist || []).filter((i) => i.out).map((i) => [i.rid, i]));
-  const passedCards = heldGroups(allReviews.filter(isPassed)).map((g) => { const r = g.reviews[0];
-    return { key: `passed:${r.ReviewId}`, at: r.CreatedAt || "", rid: r.ReviewId, record: true, node: g.held ? <HeldSteps reviews={g.reviews} past />
-      : r.Kind === "slot" ? <Letter taskId={t?.TaskId} item={letterOf[r.ReviewId] || null} rv={r} past /> : <ReviewDecision review={r} past /> }; });
-  const decidedAsks = allReviews.filter((r) => decidedAsk(r) && !isCardReview(r));       // ...pressed, each stays its card in its turn
-  const { asks: askCards, past: pressedCards } = splitHeld(allReviews.filter((r) => !isPassed(r)), [...asks, ...decidedAsks]), kept = askCards.flatMap((g) => (g.held ? g.reviews : [])).filter((r) => r.Status !== "pending");
-  // ...AND ONCE THE OWNER WRITES AGAIN EACH PRESSED CARD STAYS IN ITS TURN (the owner, 2026-11-09: "leave the card in the turn with the pressed
-  // button"): the held steps it approved, and every reply that went - drawn by the chat in the turn that set it up (GeneralWorkspace turnCards)
-  const liveAsks = askCards.filter((g) => g.reviews.some((r) => r.Status === "pending")).length;
-  const asksBelow = !!(pendingReview || owesEmails || (handInPane && handoff) || calAsk?.invite);
-  // ...AND SO DOES EACH CARD THAT STILL WAITS (the spine audit, 2026-11-09): a held step, a browser act, a drafted skill rode one block under
-  // whichever turn was newest, and the last two stood again at the chat's foot with a second Approve. Each is drawn once, in the turn that
-  // raised it (`rid`: the chat's payload names that turn). A to-do no agent has touched has no turns: its cards stay over its box (chatBody)
+  // ...EVERY REVIEW IS ONE CARD FROM ONE PRODUCER (cardNodes; the owner, 2026-12-06: one card, one producer - eight lists each made nodes of a
+  // review by a test of their own, and one the page's two reads disagreed on for a beat stood twice): what it is - a turn's held steps as one
+  // card, a letter, the reply that waits, a proposal - and how it stands (waiting, pressed, moved past: greyed where it stood, the owner
+  // 2026-11-18) is read once, there; here each is drawn by its one component, under its one key from its draft to whatever came of it (the
+  // owner, 2026-12-03: "All cards never change size from when they're rendered ever regardless of what you press, move on etc.")
+  // ...each in the turn that raised it (`rid`: the chat's log places it - chatlog.advance). A to-do no agent has touched has no turns: its
+  // cards that wait stay over its box (chatBody)
   const inTurns = !solo && !["done", "dropped"].includes(t?.Status), decided = () => { loadDetail(selected); loadTasks(); onChanged?.(); };
-  // ...AND A DRAFT THE AGENT REPLACED stays a dimmed record where it stood (the owner, 2026-11-10: "it should go gray and then it should generate
-  // new email action box under it"): by its time, as it stood while it waited (agentSummary.draftHome), the new card in the turn that wrote it
+  const letterOf = Object.fromEntries((detail?.checklist || []).filter((i) => i.out).map((i) => [i.rid, i]));
   const sentBox = sentStands(sentHere, inTurns);
-  const letters = new Set(letterItems(detail?.checklist, allReviews).map((x) => x.rv.ReviewId));
-  const replacedCards = allReviews.filter(isReplaced).map((r) => ({ key: `replaced:${r.ReviewId}`, at: r.CreatedAt || "", rid: r.ReviewId, byRow: true, record: true,
-    node: <ReviewDecision review={r} past /> }));
-  // ...AND EVERY OTHER REPLY THAT DID NOT GO, the same: greyed in the turn that wrote it (walk 6, 2026-11-23: a second block drew the newest one
-  // after the chat, under everything, with a live "Bring it back to send" - over a letter whose words had already gone out as an email)
-  const unsentCards = allReviews.filter((r) => isUnsentReply(r) && !isPassed(r) && !isReplaced(r)).map((r) => ({ key: `unsent:${r.ReviewId}`,
-    at: r.CreatedAt || "", rid: r.ReviewId, byRow: true, record: true, node: <ReviewDecision review={r} past /> }));
-  // ...AND THE REPLY THAT WAITS IS A CARD OF ITS TURN like every other (the one log, stage 8: the log places it - chatlog.advance - and the
-  // page's own placing of it, under a turn it guessed or loose at the foot, is gone): drawn where its row stands, by its review
-  // ...its Send and close only where nothing else holds the close (card.may_close: another card, or the check-back its agent set - walk 16)
-  const replyNode = inTurns && pendingReview && replyCardShown(pendingReview) ? [{ key: `reply:${pendingReview.ReviewId}`, at: pendingReview.CreatedAt || "",
-    rid: pendingReview.ReviewId, waits: true, node: <Box data-tq-review={pendingReview.ReviewId}><ReviewDecision review={pendingReview} closeout={closeoutRv}
-      went={sentHere?.id === pendingReview.ReviewId ? sentHere : null} toRow={inRow} onMarkDone={askFinish} onSent={sent} closeOnSend={!detail?.queue?.closes} onRemind={(e, a) => remindHere(steady(a || e?.currentTarget))}
-      why={rec?.state === "draft_ready" ? rec.why || "" : ""}
-      onChanged={() => { loadDetail(selected); loadTasks(); onChanged?.(); }} /></Box> }] : [];
-  const turnCards = [...replyNode, ...passedCards, ...batches.map((rs) => ({ key: `batch:${rs[0].Batch}`, at: rs[0].CreatedAt || "", rid: rs[0].ReviewId, waits: true, steps: true,
-      node: <BulkReview rows={rs} tid={t?.TaskId} onChanged={decided} /> })), ...replacedCards, ...unsentCards, ...pressedCards.map((g) => ({ key: g.key, at: g.at, rid: g.reviews[0].ReviewId,
-      node: g.held ? <HeldSteps reviews={g.reviews} onChanged={decided} /> : <PassedCard reviews={g.reviews} /> })),
-    ...(inTurns ? askCards : []).map((g) => ({ key: g.key, at: g.reviews[0].CreatedAt || "", rid: g.reviews[0].ReviewId, waits: true, also: asksBelow, note: g.held ? "" : askNote(g.reviews[0]),
-      node: g.held ? <HeldSteps reviews={g.reviews} toRow={inRow && !pendingReview && liveAsks === 1} onChanged={decided} />
-        : <ReviewDecision review={g.reviews[0]} toRow={inRow && !pendingReview && proposals.length === 1} onChanged={decided} /> })),
-    // ...a task's email the same as a reply (the owner, 2026-11-13: "never close action boxes. once sent just say sent") - and ONE NODE from its
-    // draft to its Sent (the walk, 2026-11-17: its Send lit again, then nothing, then a sent card elsewhere at another width): the card that waits
-    // is the card that turns Sent, in its turn, by its review (`letter`: drawn with the letters while the chat's list places it nowhere yet)
-    ...allReviews.filter((r) => r.Kind === "slot" && (WENT.includes(r.Status) || (inTurns && letters.has(r.ReviewId))))
-      .map((r) => ({ key: `rv:${r.ReviewId}`, at: r.CreatedAt || "", rid: r.ReviewId, letter: true,
-        node: <Letter taskId={t?.TaskId} item={letterOf[r.ReviewId] || null} rv={r} onChanged={decided} /> })),
-    // ...and the reply just pressed here says what the press did to the task beside it (`closing`, `kept`), as it did where its draft stood
-    ...allReviews.filter((r) => r.Kind !== "action" && r.Kind !== "slot" && WENT.includes(r.Status) && r.ReviewId !== sentBox?.id)
-      .map((r) => ({ key: `sent:${r.ReviewId}`, at: r.CreatedAt || "", rid: r.ReviewId, node: <SentReview {...sentCardOf(r)}
-        {...(sentHere?.id === r.ReviewId ? { closing: sentHere.closing, kept: sentHere.kept } : {})} /> }))];
+  const asks = proposals.filter((p) => !isCardReview(p));
+  const cards = cardNodes({ reviews: allReviews, reply: inTurns && pendingReview && replyCardShown(pendingReview) ? pendingReview : null,
+    asks, inTurns, sentId: sentBox?.id });
+  const askCards = cards.filter((c) => c.ask), liveAsks = askCards.length, kept = askCards.flatMap((c) => (c.type === "held" ? c.reviews : [])).filter((r) => r.Status !== "pending");
+  const cardNode = (c) => { const r = c.reviews[0], live = c.past ? {} : { onChanged: decided };
+    return c.type === "held" ? <HeldSteps reviews={c.reviews} {...(c.past ? { past: true } : live)} {...(c.waits ? { toRow: inRow && !pendingReview && liveAsks === 1 } : {})} />
+      : c.type === "letter" ? <Letter taskId={t?.TaskId} item={letterOf[r.ReviewId] || null} rv={r} {...(c.past ? { past: true } : live)} />
+      // ...the reply that waits carries the close it may make, where it went, and why it was drafted (the row's move)
+      : c.type === "reply" ? <ReviewDecision review={r} closeout={closeoutRv} went={sentHere?.id === r.ReviewId ? sentHere : null} toRow={inRow} onSent={sent}
+          why={rec?.state === "draft_ready" ? rec.why || "" : ""} {...live} />
+      : <ReviewDecision review={r} {...(c.past ? { past: true } : c.went ? { went: sentHere?.id === r.ReviewId ? sentHere : null } : live)}
+          {...(c.ask ? { toRow: inRow && !pendingReview && proposals.length === 1 } : {})} />; };
+  // ...A CARD OF THE CHAT IS DRAWN FROM ITS OWN ROWS (one transcript, pass 1): the list carries each card's reviews as they stand (`rows`), and
+  // cardNodes reads them alone - never the task's reviews, a second read that lagged the chat's by a beat
+  const drawCard = (c) => { const rs = [...(c.row ? [{ ...c.row, view: c.view }] : []), ...(c.rows || [])].sort((a, b) => a.ReviewId - b.ReviewId);
+    // ...a set or a list - one call's rows, one Batch - is one card of all its rows (BulkReview: tabs, or the list)
+    const set = rs.filter((r) => r.Batch);
+    if (c.what === "batch" || set.length) return set.length ? [{ key: `batch:${set[0].Batch}`, rid: c.review, steps: true, node: <BulkReview rows={set} tid={t?.TaskId} onChanged={decided} /> }] : [];
+    const reply = inTurns ? rs.find((r) => r.Kind !== "action" && r.Kind !== "slot" && r.Status === "pending" && replyCardShown(r)) || null : null;
+    const asks = pendingProposals(rs).filter((p) => !(reply && closeoutOf(p)) && !isCardReview(p));
+    return cardNodes({ reviews: rs.filter((r) => !r.Batch), reply, asks, inTurns, sentId: sentBox?.id }).filter((n) => inTurns || !n.ask)
+      .map((n) => ({ key: n.key, rid: n.rid, node: cardNode(n) })); };
   // ...the reply that went is that card in its turn, so the chat's cards say it no second time - no "What was sent", no To over it
-  const sentCarded = !!sentReview && turnCards.some((c) => c.key === `sent:${sentReview.ReviewId}`);
-  // ...the reply in it only once it is written or something was said about it (replyCardShown): a reply owed that nobody wrote is the agent's
-  // to draft - never an empty box at the chat's foot. A to-do no agent has touched (no turns) keeps its card over its box: there it is the way in
+  const sentCarded = !!sentReview && inTurns && cards.some((c) => c.key === `rv:${sentReview.ReviewId}`);
+  // ...the reply in it only once it is written (replyCardShown): a reply owed that nobody wrote is the agent's to draft - never an empty box
+  // in the chat. A to-do no agent has touched (no turns) keeps its card over its box: there it is the way in
   const chatReview = !inTurns ? pendingReview : null;        // ...in a chat with turns the reply is its turn's card (replyNode)
   const chatBody = (pendingReview = chatReview) => <>
-      {/* HAND IT TO A PERSON, IN THE CHAT (the owner, 2026-10-29: "you click the button and the matching UI opens in its pane"): on
-          the canvas the hand-off is a compose card here - who, the forward the AI drafts, and Send it - where the drawer stood;
-          "sending" keeps it mounted behind, so a send that fails brings back what was typed */}
-      {handInPane && handoff && <Box data-tq-handoff-card="" sx={{ ...FOCUS, mt: 1, mb: 0.5, display: handoff === true ? "block" : "none" }}>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}>
-          <ForwardToInboxIcon sx={{ fontSize: 17, color: "var(--tq-link, #55697a)" }} />
-          <Typography sx={{ color: INK, fontWeight: 600, fontSize: 13.5, flex: 1 }}>{tr("Hand this to a person")}</Typography>
-          <IconButton aria-label={tr("Close handoff")} size="small" onClick={() => setHandoff(false)}><CloseIcon sx={{ fontSize: 16 }} /></IconButton>
-        </Box>
-        <Handoff key={handSaid ? `${handSaid.to}|${handSaid.note}` : "h"} taskId={selected} said={handSaid} onLeave={() => { setHandoff("sending"); onLeave?.(); }}
-          onStay={(msg) => { setHandoff(true); onStay?.(msg); }} onSent={handedOff} />
-      </Box>}
-      {/* STOP AND SAVE'S WRITE-UP, where its draft will stand (writeupState.js): the job's own stage until the draft
-          replaces this block in place - or, if it stopped, that it did, with Try again and the reply button */}
-      {upFailed && <WriteupBlock view={writeup} hasReply={!!replyMessage} onRetry={canWrap || pressedHere ? wrapUp : null}
-        onDraft={() => openReply(true)} draftLabel={replyPrimary} />}
-      {!writeup && ((pendingReview || proposals.length || kept.length || replyMessage || owesEmails || ended || sentOutside.length) ? (
+      {((pendingReview || proposals.length || kept.length || replyMessage || owesEmails || ended || sentOutside.length) ? (
         <Box sx={{ mt: 0.5 }}>
           {/* THE INVITE, AND WHAT IT CLASHES WITH (calwrite.of_task), over the row's Accept / Decline / Propose a new time */}
           {calAsk?.invite && <Typography data-tq-invite="" variant="body2" sx={{ mb: 1, color: INK }}>{calAsk.line}
             {!!calAsk.clash && <Box component="span" sx={{ color: "var(--tq-danger, #7a2f3c)", fontWeight: 600 }}>{tr(" - it {clash}", { clash: calAsk.clash })}</Box>}</Typography>}
           {/* the emails that close it (slots.py), where a task's close is decided - each with its own draft */}
-          {/* ...and where the chat has turns each stands in its own (turnCards, Letter) - here only over a to-do's box, which has none */}
+          {/* ...and where the chat has turns each stands in its own (drawCard, Letter) - here only over a to-do's box, which has none */}
           {!inTurns && <SlotList taskId={t?.TaskId} checklist={detail?.checklist || []} reviews={allReviews}
             onChanged={() => { loadDetail(selected); loadTasks(); onChanged?.(); }} />}
           {/* the bar comes FIRST, above the letter it acts on. What it no longer holds is
               that jump to another tab: the draft is right here, and a button whose whole job
               was sending you to another tab to do this card's own job is gone. */}
-          {replyMessage && (
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.8, flexWrap: "wrap" }}>
-              {/* ONE button, and it WRITES. "Write reply" opened an empty box and left the
-                  model behind a second press ("you should not have to hit draft with AI again
-                  to make it go" - the owner, 2026-09-22), and the twin beside it did the thing
-                  the first one was named for. The box is still editable, and Redraft below
-                  writes it again. */}
-              {!pendingReview && !inRow && !replyEmpty && replyDoorOpen(detail?.queue, null) && (
-                <Button size="small" variant={outside ? "outlined" : "contained"} disableElevation disabled={!!openingReply}
-                  sx={outside ? barBtn : primaryBtn} data-tq-reply-again={outside ? "" : undefined}
-                  startIcon={openingReply ? <CircularProgress size={12} /> : <ForwardToInboxIcon sx={{ fontSize: 16 }} />}
-                  title={tr("Drafts the reply here, from this task's own context. Nothing is sent until you approve it.")}
-                  onClick={() => openReply(true)}>{openingReply ? tr("Drafting…") : replyPrimary}</Button>
-              )}
-              <Box sx={{ flex: 1, minWidth: 12 }} />
-              <Typography variant="caption" sx={{ color: FAINT, textAlign: "right", maxWidth: 320 }}>
-                {/* no More button: with these on the surface there is nothing left to hide */}
-                {/* ...and "its agent is still working" only while a turn IS at work (the audit, 2026-11-13: a chat agent keeps its session after
-                    it answers, and under two emails waiting for Send the line said it was working while the chip said "agent waiting on you") */}
-                {pendingReview
-                  ? (inRow ? "" : tr("Nothing is sent until you approve it."))
-                  : sentReview
-                  ? `${sentCarded ? "" : `${tr("Sent")}${sentReview.DecidedAt ? ` · ${fmtDateTime(sentReview.DecidedAt)}` : ""}. `}${String(t?.Status || "") === "done" ? tr("The task closed with it.") : stillWorking(liveSession, answered) ? tr("The task stays open while its agent is still working.") : tr("The task stays open until you mark it done.")}`
-                  : inRow ? "" /* the chip already says "not drafted" */ : tr("A reply is optional. Starting or stopping an agent does not send one.")}
-              </Typography>
-            </Box>
-          )}
           {/* THE DECISION ITSELF, on the task that owns it - the same component the review
               queue mounts, so two surfaces cannot say different things about one draft. */}
           {pendingReview ? (<>
             <Box data-tq-review={pendingReview.ReviewId}>
-            <ReviewDecision review={pendingReview} closeout={closeoutRv} toRow={inRow} onMarkDone={askFinish} onSent={sent} closeOnSend={!detail?.queue?.closes} onRemind={(e, a) => remindHere(steady(a || e?.currentTarget))}
+            <ReviewDecision review={pendingReview} closeout={closeoutRv} toRow={inRow} onSent={sent}
               why={rec?.state === "draft_ready" ? rec.why || "" : ""}
               onChanged={() => { loadDetail(selected); loadTasks(); onChanged?.(); }} /></Box>   {/* the list's row moves too (T19) */}
           </>) : (
@@ -2896,30 +2430,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                   ))}
                 </Box>
               )}
-              {/* A REPLY OWED, NOTHING DRAFTED YET (the owner, 2026-10-27, on an invite: "Answering" and "To" and nothing to
-                  do): the empty reply box under the To line, as a draft with no words wears it (ReviewDecision's "No draft yet - hit Draft
-                  with AI"), and the same press - Draft with AI writes it here; a press in the box opens it to write by hand. The row's Reply
-                  is the same openReply */}
-              {/* ...only on a to-do no agent has touched (the owner, 2026-11-13): where an agent works the task it drafts, and a box nobody spoke
-                  of is not drawn (chatReview) */}
-              {replyEmpty && !inTurns && (
-                <Box data-tq-reply-empty="" sx={{ mt: 1 }}>
-                  <Box sx={{ position: "relative" }} onMouseDown={(e) => { if (!openingReply) { e.preventDefault(); openReply(false); } }}>
-                    <DraftField value="" onChange={() => {}} placeholder={openingReply === "generate" ? tr("Drafting…") : tr("No draft yet — hit Draft with AI")}
-                      inputProps={{ readOnly: true, style: { fontSize: 12.5, lineHeight: 1.45, cursor: "text" } }} />
-                    {openingReply === "generate" && <CircularProgress size={14} data-tq-drafting-spin=""
-                      sx={{ position: "absolute", top: 12, right: 12, color: FAINT }} />}
-                  </Box>
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 1, flexWrap: "wrap" }}>
-                    {/* ...not lit on an INVITE (B15): its answer is the row's Accept or Decline, not an email */}
-                    <Button size="small" variant={calAsk?.invite ? "outlined" : "contained"} disableElevation disabled={!!openingReply}
-                      sx={calAsk?.invite ? barBtn : primaryBtn} data-tq-draft-ai=""
-                      startIcon={openingReply === "generate" ? <CircularProgress size={12} color="inherit" /> : null}
-                      title={btnHint("redraft")} onClick={() => openReply("ai")}>{openingReply === "generate" ? tr("Drafting…") : btn("redraft", "none")}</Button>
-                      <Typography variant="caption" sx={{ color: FAINT }}>{tr("Nothing is sent until you approve it.")}</Typography>
-                  </Box>
-                </Box>
-              )}
               {/* the words that LEFT: an edit before the send is the FinalText - the draft read "keep it active" over a
                   mail that had said something else (2026-10-13) */}
               {!sentCarded && (sentReview?.FinalText || sentReview?.DraftText) && (
@@ -2938,17 +2448,11 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
               taking a fourth stage: lanes.json has one `approve` lane for a reply and an
               action alike, and one lane on the rail is one section on the page. */}
           {/* ...in the chat an act with its card is drawn in the turn that set it up (GeneralWorkspace, ActionCard) - never a second time here */}
-          {/* ...and where the chat has turns each stands in its own (turnCards) - here only over a to-do's box, which has none */}
+          {/* ...and where the chat has turns each stands in its own (drawCard) - here only over a to-do's box, which has none */}
           {!inTurns && askCards.length > 0 && (
             <Box sx={{ mt: 1.4, pt: liveAsks ? 1.1 : 0, borderTop: liveAsks ? `1px solid ${BORDER}` : 0 }}>
-              {/* ..."Also" only under something else waiting above it (the owner, 2026-11-09: one stale ask read "Also" over nothing) */}
-              {liveAsks > 0 && <Typography sx={{ ...label, display: "block", mb: 0.5 }}>
-                {`${asksBelow ? tr("Also waiting on you") : tr("Waiting on you")}${liveAsks > 1 ? ` · ${liveAsks}` : ""}`}
-              </Typography>}
-              {askCards.map((g) => g.held
-                ? <HeldSteps key={g.key} reviews={g.reviews} toRow={inRow && !pendingReview && liveAsks === 1} onChanged={decided} />
-                : <ReviewDecision key={g.key} review={g.reviews[0]} toRow={inRow && !pendingReview && proposals.length === 1} onChanged={decided} />   /* the list's row moves too (T19) */
-              )}
+              {/* ...each card says itself: no heading of Taskuary's own over them (the owner, 2026-11-27) */}
+              {askCards.map((c) => <React.Fragment key={c.key}>{cardNode(c)}</React.Fragment>)}
             </Box>
           )}
         </Box>
@@ -2958,10 +2462,10 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
   // that holds it on screen (`data-tq-waits`, the agent room's :has)
   // ...the asks drawn in their turns are not this block's: with nothing else to hold it is not drawn (a "Next steps" over nothing)
   // ...nor the emails drawn in their turns (Letter)
-  const waits = !!(chatReview || proposals.length - (inTurns ? asks.length : 0) || (owesEmails && !inTurns) || handoff);
+  const waits = !!(chatReview || proposals.length - (inTurns ? asks.length : 0) || (owesEmails && !inTurns));
   // ...ONLY WHAT CAN STILL BE DONE (the owner, 2026-11-05: "it's a chat nothing else"): a draft waiting on Send, an invite to answer, emails owed -
   // never a closed task's "Mark done 11m ago", a reply sent outside or a draft closed without sending; the chat says those
-  const chatCards = sentBox ? <SentReview {...sentBox} /> : !["done", "dropped"].includes(t?.Status) && (waits || (!inTurns && kept.length) || upFailed
+  const chatCards = sentBox ? <SentReview {...sentBox} /> : !["done", "dropped"].includes(t?.Status) && (waits || (!inTurns && kept.length)
     || chatReplyShown({ replyMessage, pendingReview: chatReview, sentReview: null }) || calAsk?.invite) ? <Box ref={cardsRef} data-tq-chat-cards="" data-tq-waits={waits ? "" : undefined}
       sx={{ minWidth: 0, "& textarea": { fontSize: "13.5px !important", lineHeight: "1.5 !important", color: INK } }}>{chatBody()}</Box> : null;
   return (
@@ -2972,8 +2476,8 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
           and borders sat OUTSIDE a height of 100% (14px over), and that 100% was of a box with only a max-height - which a percentage
           cannot resolve against - so a long task grew to its whole content (34px over) and the next line of the chat landed on it.
           On the canvas the chain is flex columns that SHRINK to the box instead, and the task's own scroller takes what is left. */}
-      <Box ref={pageRef} data-tq-task-page={selected || ""} data-tq-kept={fromKept ? "" : undefined} aria-busy={fromKept || undefined} sx={{ ...frame,
-        ...(fromKept ? { "& button, & [role=button], & a[href]": { pointerEvents: "none" } } : {}), ...(canvas ? { p: 0, bgcolor: "transparent", border: 0, boxShadow: "none" } : {}), flex: 1, minWidth: 0, height: canvas ? "auto" : "calc(100vh - 118px)", minHeight: canvas ? 0 : 420,
+      <Box ref={pageRef} data-tq-task-page={selected || ""} data-tq-kept={fromKept ? "" : undefined} aria-busy={fromKept || undefined} onClickCapture={holdKept} sx={{ ...frame,
+        ...(fromKept ? { "& button, & [role=button], & a[href]": { cursor: "progress" } } : {}), ...(canvas ? { p: 0, bgcolor: "transparent", border: 0, boxShadow: "none" } : {}), flex: 1, minWidth: 0, height: canvas ? "auto" : "calc(100vh - 118px)", minHeight: canvas ? 0 : 420,
         ...(canvas ? { boxSizing: "border-box", flex: "1 1 auto", display: "flex", flexDirection: "column" }
                    : { display: { xs: selected ? "block" : "none", md: "block" } }) }}>
         <Box sx={{ ...frameInner, display: "flex", flexDirection: "column",
@@ -3010,9 +2514,11 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                     letterSpacing: ".015em", fontWeight: 600, fontSize: 11.5 }}>{detail.ref}</Typography>
                   {/* NO CHIPS BESIDE THE TITLE (the redesign, owner-approved 2026-10-21): what triage made of it is the last line of From,
                       and the state is the one pill at the right - the title has the row */}
+                  {/* ...what the row has LEFT (basis 0): sized by its words, a long title shared the squeeze with the AI pill beside it and
+                      cut it to "Cla…" (the screen walk, 2026-12-02) - the title is what gives way */}
                   <Typography title={(askText || "").length > t.Title.length ? askText : t.Title} sx={{ color: INK, flex: 1, fontWeight: 600,
                     fontSize: liveSession ? 12.5 : 14,
-                    minWidth: 0, flexBasis: "auto",
+                    minWidth: 0, flexBasis: 0,
                     letterSpacing: "-.005em" }} noWrap>
                     {t.Title}
                   </Typography>
@@ -3055,10 +2561,10 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                   )}
                   {/* ONE X, TWO STEPS BACK. With the session filling the page, X first steps back to
                       the task behind it - the session keeps running; from the task, X goes to the list.
-                      ...but a CHAT is the task itself (chatPane): stepping back drew the same chat, and "Back to task" did nothing he could
+                      ...but a CHAT is the task itself: stepping back drew the same chat, and "Back to task" did nothing he could
                       see (design round 6, D8, recorded) - its X goes to the list, the agent still at work */}
-                  {(!made || onClose) && <Tooltip title={sessionView && !chatPane ? "Back to the task — the session keeps running" : "Close — back to the list (the task stays)"}>
-                    <IconButton aria-label={sessionView && !chatPane ? "Back to task" : "Close task"} size="small" onClick={() => (sessionView && !chatPane ? setPeek(true) : dismiss())}><CloseIcon sx={{ fontSize: 15 }} /></IconButton>
+                  {(!made || onClose) && <Tooltip title="Close — back to the list (the task stays)">
+                    <IconButton aria-label="Close task" size="small" onClick={dismiss}><CloseIcon sx={{ fontSize: 15 }} /></IconButton>
                   </Tooltip>}
                 </Box>
               </Box>
@@ -3128,75 +2634,11 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                         sx={{ my: -0.5 }}><CloseIcon sx={{ fontSize: 15 }} /></IconButton>
                     </Box>}
                     <Box sx={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 1.75 }}>
-                      {/* OPEN AGAIN, AND WHY (funnel.news_since_agent): the message that reopened it, said first - the agent's last
-                          session is the record under Agent work, not the news (the owner, 2026-10-12) - always, now no strip under the
-                          canvas says what to do (2026-10-26) */}
-                      {news && <Typography className="tq-news" sx={{ fontSize: 12.5, color: INK, fontWeight: 600 }}>{tr("Open again: {line}", { line: news.line_i18n ? translateDescriptor(news.line_i18n) : news.line })}</Typography>}
-                      {/* A TASK PUT AWAY SAYS SO (trust audit S3, 2026-10-28): opened before its day, nothing on it said Remind me was pressed */}
-                      {remindWaiting(t) && <Typography data-tq-put-away="" sx={{ fontSize: 12.5, color: INK, fontWeight: 600 }}>{tr("Put away until {day}", { day: remindDay(t.RemindAt) })}</Typography>}
-                      {twoUp && fromCards()}
+                      {/* WHAT IT IS ABOUT, first (aboutCard): on the desk beside What came in, on a phone above Came from */}
+                      {twoUp ? fromCards() : aboutCard()}
                       {/* ...no "What's going on" here (the owner, 2026-11-05: "it's useless ... just a mess"): What came in, the Conversation and
                           the To do already say it - triage's reading opens the agent's chat only */}
                       {flow && fromConversation()}
-                      {/* THE ASK - one line of what is wanted; the whole summary is the tooltip when the line cut it */}
-                      {(askBand || waitFor) && <Part label="The ask" data-tq-ask="" data-tq-quoted={askQuoted ? "" : undefined}>
-                        {waitFor && <Typography data-tq-waiting-on="" sx={{ color: INK, fontSize: 13.5, fontWeight: 600, lineHeight: 1.45 }}>{waitFor.line}</Typography>}
-                        {askBand && <Typography title={askText} sx={{ color: INK, fontSize: 14, lineHeight: 1.45, overflowWrap: "anywhere",
-                          display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{askBand}</Typography>}
-                      </Part>}
-                      {/* TO DO - the checklist triage drew from the ask (PW-075): boxes are progress on the list, never task completion -
-                          closing the task stays the owner's separate decision. The WHOLE LINE is the target, not the 16px box: on a
-                          manual task ticking these off IS the work (the owner, 2026-09-16). A batch lists its items, a goal its steps. */}
-                      {/* a batch's items and a goal's steps are its to-do too, named the same way (the owner, 2026-10-16: "it's not 3 sections") */}
-                      {detail?.batch && <Part label={tr("To do")} data-tq-todo="" focus={focus === "list"}><BatchItems taskId={t?.TaskId} items={detail.batch}
-                        onChanged={() => { loadDetail(t.TaskId); loadTasks(); onChanged?.(); }} /></Part>}
-                      {t?.DoneWhen && <Part label={tr("Steps")} data-tq-todo="" focus={focus === "list"}><GoalSteps task={t} onOpenTask={(tid) => (onOpenTask ? onOpenTask(tid) : onSelect?.(tid))}
-                        onChanged={() => { loadDetail(t.TaskId); loadTasks(); onChanged?.(); }} /></Part>}
-                      {!t?.DoneWhen && todo.length > 0 && (
-                        <Part label={tr("To do")} sub={tr("{done} of {total}", { done: todo.filter((i) => i.done).length, total: todo.length })} subTitle={progressLine(todo)} data-tq-todo="" focus={focus === "list"}>
-                          {/* NEWEST FIRST, the open ones only - TODO_SHOWN of them, the rest behind "Show N more" (the owner, 2026-10-28: "hide the
-                              done ones and show the open ones only with a button for show more. also it should be newest first") */}
-                          {[...todo].reverse().filter((i) => !i.done).filter((_, n) => todoAll || n < TODO_SHOWN)
-                            .concat(doneOpen ? [...todo].reverse().filter((i) => i.done) : []).map((i) => (
-                            <Box key={i.id}>
-                              <Box onClick={() => tickItem(i)}
-                                sx={{ display: "flex", alignItems: "center", gap: 0.6, px: 0.75, ml: -0.75, py: 0.15,
-                                  borderRadius: 1, cursor: "pointer", "&:hover": { bgcolor: "var(--tq-panel, #faf8f4)" }, "&:hover [data-tq-todo-note-add]": { opacity: 1 } }}>
-                                <Checkbox size="small" checked={!!i.done} onChange={() => {}} tabIndex={-1}
-                                  sx={{ p: 0.25, pointerEvents: "none", color: "rgba(0,0,0,.54)", "&.Mui-checked": { color: "var(--tq-success, #6f8a6e)" } }} />
-                                <Typography variant="body2" sx={{ color: i.done ? FAINT : INK, textDecoration: i.done ? "line-through" : "none", lineHeight: 1.6 }}>
-                                  {i.text}
-                                </Typography>
-                                {/* THE TO-DO'S NOTE (the owner, 2026-10-20): a quiet word on the row opens the field under it - the row itself still ticks */}
-                                {noting !== i.id && !noteOf(i) && <Link component="button" type="button" underline="hover" data-tq-todo-note-add=""
-                                  onClick={(e) => { e.stopPropagation(); setNoting(i.id); setNoteText(""); }}
-                                  sx={{ ml: "auto", fontSize: 11.5, color: FAINT, opacity: 0, "&:focus-visible": { opacity: 1 } }}>{tr("note")}</Link>}
-                              </Box>
-                              {noting === i.id
-                                ? <TextField autoFocus fullWidth size="small" placeholder={tr("A note on this to-do")} value={noteText} data-tq-todo-note-field=""
-                                    onChange={(e) => setNoteText(e.target.value)} onBlur={() => putNote(i, noteText)}
-                                    onKeyDown={(e) => noteKey(e, { save: () => putNote(i, noteText), cancel: () => setNoting(null) })}
-                                    sx={{ ml: 3.5, width: "calc(100% - 28px)", mb: 0.4, "& .MuiInputBase-root": { fontSize: 12 } }} />
-                                : null}
-                              {todoFrom.has(i.id) && <Link component="button" type="button" underline="hover" data-tq-todo-from={todoFrom.get(i.id).MessageId}
-                                onClick={() => openSource(todoFrom.get(i.id).MessageId)} title={tr("Open the message this came from")}
-                                sx={{ display: "block", ml: 3.5, mt: -0.2, mb: 0.2, color: FAINT, fontSize: 11.5, textAlign: "left" }}>
-                                {tr("from {who} · {when}", { who: todoFrom.get(i.id).who, when: whenShort(todoFrom.get(i.id).SentAt) })}</Link>}
-                              {noting === i.id ? null
-                                : noteOf(i) && <Typography variant="caption" data-tq-todo-note="" onClick={() => { setNoting(i.id); setNoteText(noteOf(i)); }}
-                                    sx={{ display: "block", ml: 3.5, color: DIM, fontSize: 12, lineHeight: 1.45, cursor: "text", overflowWrap: "anywhere" }}>
-                                    {noteOf(i)}</Typography>}
-                            </Box>
-                          ))}
-                          {/* ...the done ones folded into one line, so what is left to do is what is seen (the owner, 2026-10-28) */}
-                          {todo.filter((i) => !i.done).length > TODO_SHOWN && <Link component="button" type="button" underline="hover" data-tq-todo-more=""
-                            aria-expanded={todoAll} onClick={() => setTodoAll((v) => !v)} sx={{ display: "block", fontSize: 12, color: FAINT, mt: 0.3, textAlign: "left" }}>
-                            {todoAll ? tr("Show fewer") : tr("Show {count} more", { count: todo.filter((i) => !i.done).length - TODO_SHOWN })}</Link>}
-                          {todo.some((i) => i.done) && <Link component="button" type="button" underline="hover" data-tq-todo-done-fold="" aria-expanded={doneOpen}
-                            onClick={() => setDoneOpen((v) => !v)} sx={{ display: "block", fontSize: 12, color: FAINT, mt: 0.3, textAlign: "left" }}>
-                            {todo.filter((i) => i.done).length} done {doneOpen ? "▾" : "▸"}</Link>}
-                        </Part>
-                      )}
                       {/* CAME FROM - the task's messages as the conversations they are: each one's first message and its latest two, with
                           how many are between and who wrote them. It replaces "Where this came from" and the stack of later messages under
                           the ask (the owner, 2026-10-16: "you will probably have to have a scroll if it goes really far back"). A row opens
@@ -3206,11 +2648,12 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                         {fromFacts()}{fromConvs()}</Part> : (sources.length || !fromWorkflow) && fromLinks()}
                       {!twoUp && fromSorted()}
                     </Box>
-                    {/* A TO-DO NO AGENT HAS TOUCHED (the owner, 2026-11-06: no "Agent - not started" column): the one box at the foot of what came
-                        in - typing there starts the agent, whose chat then opens beside it; what the chat would hold (a draft, an email owed) over it */}
+                    {/* A TO-DO NO AGENT HAS TOUCHED (the owner, 2026-11-06: no "Agent - not started" column): its one press at the foot of what
+                        came in starts the agent, whose chat then opens beside it (sendToAgentPress) */}
                     {solo && !closedSaid && <Box data-tq-solo-box="" sx={{ mt: "auto", position: "sticky", bottom: 0, zIndex: 1, bgcolor: SHADE, pt: 1, pb: 0.5 }}>
-                      <Button variant="contained" disableElevation size="small" data-tq-send-to-agent=""
-                        title={btnHint("regular_agent")} onClick={() => setToAgent(selected)}>{btn("regular_agent")}</Button></Box>}
+                      <Button variant="contained" disableElevation size="small" data-tq-send-to-agent="" disabled={!!startingAgent}
+                        startIcon={startingAgent ? <CircularProgress size={11} color="inherit" /> : null}
+                        title={btnHint("regular_agent")} onClick={sendToAgentPress}>{btn("regular_agent")}</Button></Box>}
                   </Box>
                 )}
                 {/* THE WORK COLUMN: the agent's chat, the reply's cards in it - full width while it works; in ONE scroller, the column's (TQ-1215:
@@ -3222,7 +2665,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                 {!solo && slot("agent", <Box data-tq-work={twoUp ? "" : undefined} data-tq-agent-section="" role={twoUp ? "region" : undefined} aria-label={twoUp ? tr("Agent") : undefined}
                   // ...A CHAT IS ONE WIDTH, AT REST AND AT WORK: the section's own room (20px at rest, 8px round a live session) moved the chat 12px
                   // and widened it 24px the moment its agent started, and back when it stopped (sampled every frame, 2026-11-11) - the live room, always
-                  sx={twoUp ? { ...SECTION(isOpen("agent"), openW("agent"), sessionView, liveSession, fades), ...(chatPane ? { pb: 0.25, px: 1, pt: 0.65 } : {}) } : { display: "contents" }}>
+                  sx={twoUp ? { ...SECTION(isOpen("agent"), openW("agent"), sessionView, liveSession, fades), pb: 0.25, px: 1, pt: 0.65 } : { display: "contents" }}>
                 {/* THE SESSION IS THE PAGE. Your CLI, in this task's repo, with the task in
                     its lap - you type into it like any other terminal. Everything below is
                     reference material about the same task, folded away. */}
@@ -3246,205 +2689,6 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                         onChanged={() => { loadDetail(t.TaskId); loadTasks(); onChanged?.(); }} /></Box>}
                   </Box>
                 )}
-                {/* ONE SHORT LINE, LIVE OR NOT. A running session has always been a single strip -
-                    heading, chip, controls - while the stopped card answered with a heading, a
-                    sentence under it, and a row of buttons under that: three lines for the same
-                    question (the owner, 2026-09-17: keep the stopped header as short as the
-                    one a running agent gets). The bar rides IN the heading now, so
-                    the sentence and the row that held it both go. */}
-                {/* a queued start: what it waits for, or why it could not start - with Start now and Cancel (T10) */}
-                {/* ...the task's own read too: the table opens a task with no list row, and the row lags the task's read (2026-11-04) */}
-                {!liveSession && queuedRow && !chatPane && <Box sx={{ mb: 1 }}>
-                  <QueuedStart taskId={t.TaskId} queued={queuedRow} line={chatPane} onChanged={() => { loadTasks(); loadDetail(t.TaskId); }} />
-                </Box>}
-                {/* ...and NONE OVER A CHAT (the owner, 2026-11-05: "don't like Taskuary answered"): the chat says who said what, its live steps and
-                    clock say it is working, the task header's chip says the state - the line over it was a label, not an action */}
-                {!codeRun && !chatPane && <Box ref={agentHead} data-tq-agent-head="" data-tq-focus={focus === "agent" ? "" : undefined} sx={{ ...card, ...step, mb: liveSession ? 0.55 : 0,
-                  px: liveSession ? 1 : sessionView ? 1.5 : 0, py: liveSession ? 0.55 : shows("agent") ? (agentBar ? 0.8 : 1.5) : 1.1,
-                  ...(sessionView ? {} : { borderTop: 0, pt: 0 }),
-                  flexShrink: 0,
-                  display: liveSession ? "flex" : "block", alignItems: "center",
-                  gap: liveSession ? 1 : 0, flexWrap: "wrap",
-                  /* ...the chat's Full screen keeps its icon alone where the heading has no room for its word (a narrow pane, the owner
-                     2026-11-03): the title is read first; the press, its tooltip and its name stay */
-                  ...(liveSession && inRow ? { containerType: "inline-size", "@container (max-width: 620px)": { "& [data-tq-full-word]": HIDDEN_WORDS,
-                    "& [data-tq-head-tools] .MuiButton-startIcon": { mr: 0 } } } : {}),
-                  ...(focus === "agent" ? { ...FOCUS, ...(chatBelow ? { borderBottom: 0, borderRadius: "10px 10px 0 0", pb: 0.5 } : {}) } : {}) }}>
-                  <Box sx={{ minWidth: 0, flex: liveSession ? "0 1 auto" : "initial" }}>
-                    {/* the agent by NAME, not by which binary is running: "Agent running · <CLI>
-                        · <profile> (your CLI)" named a product and a profile (the owner, 2026-09-08) */}
-                    {/* A LIVE SESSION IS NOT A WORKING ONE. This asked only whether a pty existed,
-                        so the heading read "<agent> is working" directly above its own chip saying
-                        "agent · needs you" - on an agent that had been parked on a question for an
-                        hour (the owner, 2026-09-11, TQ-0499). agentState is the session's own word
-                        (taskLifecycle.agentPhase); the heading now says what the chip says. */}
-                    {/* AN EMPTY AGENT WORK ROW IS QUIET (the owner, 2026-10-25: Agent work stays where it is, the reply is what the eye should
-                        land on): no agent ran, nothing to say - a smaller, dimmer line, the same press opening it */}
-                    <WorkflowHeading number="2" sec={twoUp && !sessionView ? SECTIONS[1] : null} here={hereSec === "agent"} quiet={agentEmpty} title={<span>{!term?.alive ? (chatPane && hasGeneralHistory ? `${agentName(t)} answered` : resultShown ? "Result" : "Agent work")
-                      : answered ? `${agentName(t)} answered`
-                      : agentState === AGENT.waiting ? says(subState(term), agentName(t))   /* asked, approval, stuck (T6) */
-                        : tr("{agent} is working", { agent: agentName(t) })}</span>}
-                    /* ...and the agent's state is the task header's pill alone (StatusPill): its chip here said it a second time, one above
-                       the other, live or stopped (the owner, 2026-11-03) */
-                    chip={resultShown ? shareBadge : null} tone={PALETTE.sage} {...stageProps("agent")}
-                    /* ...in the three sections the one way to the full record is its button under the summary (the owner, 2026-10-27: "why are
-                       there 2 buttons for full results?"): the heading neither folds nor says "Result" there */
-                    {...(twoUp && !sessionView && resultShown ? { onToggle: null, folded: false, sub: "" } : {})}
-                    tools={inRow && workspaceMode === "general" && liveSession
-                      ? <Box ref={setChatTools} data-tq-head-tools="" sx={{ display: "flex", alignItems: "center", gap: 0.8, flexWrap: "nowrap", minWidth: 0 }} /> : null}
-                    /* folded, this heading carried NOTHING - it passed no action at all, so the one
-                       card that can actually be picked back up was the one row you could not act on.
-                       It gets the move that matches its state, the way the Task strip does. */
-                    action={inRow ? null
-                      : shows("agent") && agentBar ? agentBarRow :
-                      !shows("agent") && !term?.alive && !["done", "dropped"].includes(t.Status)
-                      ? <Box onClick={(e) => e.stopPropagation()} sx={{ display: "flex", alignItems: "center", gap: 0.35 }}>
-                          {/* a regular agent's conversation is continued too - "Start an agent" read as starting over (T15) */}
-                          {detail?.resumable || (isGeneral && generalStarted) ? (
-                            <Button size="small" variant="contained" disableElevation disabled={!!startingAgent}
-                              sx={{ fontSize: 11, minHeight: 26, py: 0, px: 1.25 }}
-                              startIcon={startingAgent === "resume" ? <CircularProgress size={11} /> : <HistoryIcon sx={{ fontSize: 14 }} />}
-                              title={detail?.resumable ? tr("Reopens {agent}'s own session in {cwd}.", { agent: detail.resumable.agent, cwd: detail.resumable.cwd }) : tr("Picks its conversation back up.")}
-                              onClick={continuePress}>{continueWord}</Button>
-                          ) : (
-                            <Button size="small" variant="contained" disableElevation
-                              sx={{ fontSize: 11, minHeight: 26, py: 0, px: 1.25 }}
-                              startIcon={<TerminalIcon sx={{ fontSize: 14 }} />}
-                              title={tr("Opens the agent step so you can choose the agent and add instructions.")}
-                              onClick={() => setOpenStage("agent")}>
-                              {report || detail?.transcript ? labelOfRow("run-another") : labelOfRow("start-agent")}</Button>
-                          )}
-                        </Box>
-                      : null} />
-                  </Box>
-                  {/* ...THE NEW STEP'S BOX FIRST (the owner, 2026-10-29): Send to agent's, Run another agent's and Continue's box stand at the top of
-                      the Agent pane, under its strip, and the last run's report below it - not past it, a scroll away */}
-                  {twoUp && newStep()}
-                  {/* folded with no record, the step says its one sentence; open with none, the story is the whole account (storyPlace) */}
-                  {(storyAt === "line" || storyAt === "story") && <AgentStory story={story} compact={storyAt === "line"} onTrust={trustPress} trusting={trusting} />}
-                  {/* ...folded over a record, its sentence and what happened - the draft it wrote opens below it (2026-09-22) */}
-                  {storyAt === "summary" && !resultShown && !chatPane && <AgentRecord {...recordProps} story={story} folded />}
-                  {resultRest && !sessionView && !chatPane && <ResultSummary taskId={selected} stamp={recordProps.stamp} said={story?.said || ""} ended={story?.kind === "interrupted" ? story.line || "" : ""}
-                    pages={(detail?.artifacts || []).filter((a) => isPublished(a) || a.kind === "shown")}
-                    onRecord={twoUp ? () => { if (!shows("agent")) setOpenStage("agent"); setResultOpen(true); } : null} />}
-                  {/* ...and the page its browser last stood on: the view outlives the session, under whichever way the ended agent is shown
-                      (BrowserPane.LastView, the owner 2026-10-28) - but not in a chat task, whose answer is in the chat (the owner, 2026-11-05:
-                      "for browser we don't really want to show it unless they need login") */}
-                  {workspaceMode === "general" && !sessionView && !term?.alive && !chatPane && <Box sx={{ mt: 1, "&:empty": { display: "none" } }}><LastView taskId={t.TaskId} narrow={narrow} /></Box>}
-                  {/* ...opened, one press back to the result */}
-                  {resultShown && !failedRun && !sessionView && twoUp && !resultRest && !chatPane && <Box sx={{ mt: 1.5 }}><Button size="small" variant="outlined"
-                    data-tq-full-result="" aria-expanded="true" onClick={() => setResultOpen(false)}
-                    sx={{ borderRadius: 999, px: 2, fontSize: 13, fontWeight: 600, textTransform: "none", color: INK, borderColor: "var(--tq-border, #c9c3b8)" }}>
-                    {tr("‹ Back to the result")}</Button></Box>}
-                  {lineAt === "top" && <WriteupLine view={writeup} hasReply={!!replyMessage} />}
-                  {shows("agent") && <>
-                  {/* WHO CLOSED IT AND WHY, one plain line over its work (the owner, 2026-10-21: "I have no idea what the agent did
-                      and why it closed"): the agent's own done sentence, else its report's first line (server taskstate.closed_why) */}
-                  {/* AN AGENT CLOSED IT: nothing waits on you (the redesign, owner-approved 2026-10-21) - said first, over who closed it and why */}
-                  {/* ...never on a chat task (the owner, 2026-11-05: "Don't want the top line nothing to do here"): the agent says it in the chat */}
-                  {!chatPane && !term?.alive && t?.Status === "done" && rowState === "agentdone" && (
-                    <Typography data-tq-handled="" sx={{ color: "var(--tq-success, #47654a)", fontSize: 13, fontWeight: 600, mt: 0.9 }}>{tr("Nothing to do. It's handled.")}</Typography>)}
-                  {!chatPane && !term?.alive && t?.Status === "done" && detail?.closedWhy && (
-                    <Typography data-tq-closed-why="" sx={{ color: INK, fontSize: 12.5, lineHeight: 1.45, mt: 0.9 }}>{detail.closedWhy}</Typography>)}
-                  {/* ...and the note it was closed with, one muted line, whole on hover: opened later on its work, the note stood only in a
-                      folded section (the owner, 2026-10-23: "write on it marked done with note") */}
-                  {!term?.alive && t?.Status === "done" && !detail?.closedWhy && !!closedNote && (
-                    <Typography data-tq-closed-note="" noWrap title={closedNote} sx={{ color: DIM, fontSize: 12.5, mt: 0.9 }}>
-                      ✓ {btn("close_note")}: {closedNote}</Typography>)}
-                  {term?.alive && !inRow && (
-                    // on a phone the two buttons take their own row: sharing one with the heading, they
-                    // stacked over the "agent · needs you" chip (2026-09-20)
-                    <Box sx={{ display: "flex", alignItems: "center", justifyContent: "flex-end",
-                      gap: 0.35, flexWrap: "wrap", flex: { xs: "1 0 100%", sm: 1 }, minWidth: 0, mt: liveSession ? { xs: 0.5, sm: 0 } : 1 }}>
-                      {/* A LIVE SESSION HAS NO PRIMARY. "Answer agent" / "Give new prompt" opened a
-                          Dialog whose whole body was the SAME TellAgent that was then inline under
-                          the terminal - a modal copy of a control on the page (the owner, 2026-09-16:
-                          "answer agent really does nothing, it's just type into the prompt window").
-                          While an agent is working the next move is typing, so nothing here is filled;
-                          the notification stays on the chip and beside the waiting room. */}
-                      {liveCodingSession && <Button size="small" variant="outlined" sx={liveCtl} startIcon={<DifferenceIcon sx={{ fontSize: 13 }} />}
-                        title={tr("A viewer of the agent's diff. Nothing is approved or committed here.")}
-                        onClick={() => setDiffOpen(true)}>{labelOfRow("diff")}</Button>}
-                      {/* NO STOP AND SAVE BESIDE THE CHAT (the owner, 2026-11-10: "no need for stop and save button"): the x on the running
-                          turn stops the agent, and typing carries the work on */}
-                      {/* A STUCK AGENT (a rate limit, a token ceiling) had only the two moves above, and neither gets the work done:
-                          the way on is another agent - startCodingAgent pauses this one and files its handover first */}
-                      {!isGeneral && agentState === AGENT.waiting && subState(term) === "stalled" && (
-                        <Button size="small" variant="contained" disableElevation sx={liveCtl} startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
-                          title={tr("Pauses this one (its notes are kept) and starts a fresh agent - you choose which.")}
-                          onClick={() => setRestartOpen(true)}>{labelOfRow("run-another")}</Button>
-                      )}
-                    </Box>
-                  )}
-                  {/* WHAT THE AGENT DID AND THOUGHT, one card for every CLI and the general agent (AgentRecord): what happened,
-                      its last message (named the reply only when the draft is in it), what it made, and every step behind one button. It was
-                      two blocks (a saved answer with no report, or the report) reading two different stores. */}
-                  {/* ...and a session that ENDED is this one block too - its state, what happened, More - where a "Session closed"
-                      card under the step told the same run a second time, and the story above it a third (the owner, 2026-10-12) */}
-                  {!sessionView && hasRecord && !resultRest && !chatPane && (() => {
-                    // A RESULT'S DIFF IS FOLDED (the task-view cleanup, owner-approved 2026-10-25): "N files changed +a −b · Show diff" in What
-                    // it made, so the chat's cards stay on screen at a laptop - the raw diff pushed it under the dock. Once the card is 1200px wide
-                    // the diff stands open beside the report instead, where the room is
-                    const foldDiff = !!diffRun && resultShown;
-                    const record = (
-                      <Box sx={{ mt: 1.25, "&:empty": { display: "none" }, ...(foldDiff ? { "@container (min-width: 1200px)": { display: "grid",
-                        gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", columnGap: 2, alignItems: "start",
-                        "& [data-tq-diff-toggle]": { display: "none" }, "& > [data-tq-diff]": { display: "block", mt: 0 } } } : {}) }}>
-                        {/* a chat shows its pages under the answer that made them; a terminal's are kept here */}
-                        <AgentRecord {...recordProps} story={storyAt === "record" ? story : null} inChat={workspaceMode === "general"}
-                          result={resultShown} diff={diffRun ? diffStat(diffRun.DiffText) : null} bare={focus === "agent"}
-                          diffOpen={diffShown} onDiff={foldDiff ? () => setDiffShown((v) => !v) : null} />
-                        {diffRun && <Box data-tq-diff="" sx={{ mt: 0.75, display: foldDiff && !diffShown ? "none" : "block" }}><DiffBlock text={diffRun.DiffText} /></Box>}
-                        {lineAt === "record" && <WriteupLine view={writeup} hasReply={!!replyMessage} />}
-                      </Box>
-                    );
-                    // the sender wrote again since: every run is history, never the page's lead - each one line, newest first, that opens in
-                    // place (EarlierRuns, 2026-10-29), where the whole record was one fold; the diff it left stays one fold under them
-                    return news ? <Box data-tq-earlier-session="" sx={{ mt: 1 }}><AgentRecord {...recordProps} history title={tr("Before they wrote again")} />
-                      {diffRun && <Fold title={tr("The diff it left")}><DiffBlock text={diffRun.DiffText} /></Fold>}</Box> : record;
-                  })()}
-                  {/* A FAILED GENERAL RUN IS ITS REASON AND ITS FIX (trust audit S1, 2026-10-28): the conversation under the reason said it twice -
-                      it is one quiet link, the Result's own (ResultSummary), and one press back */}
-                  {/* ...its fix under the reason: the chat's own Try again went with the chat (on the row it may fold into its menu) */}
-                  {/* ...and never a Try again on a chat task (the owner, 2026-11-05: "what is this garbage try again button? never want to see
-                      that"): what is typed is the retry - only a fix it cannot do without (Connect an AI) is offered */}
-                  {failedRun && isGeneral && !resultOpen && !sessionView && (runFix || (canContinue && !chatPane)) && (
-                    <Box data-tq-failed-fix="" sx={{ mt: 1, display: "flex", gap: 0.75, flexWrap: "wrap" }}>
-                      {runFix ? <Button size="small" variant="contained" disableElevation sx={primaryBtn} data-tq-run-fix="" onClick={() => openAppLink(runFix.href)}>{runFix.label}</Button>
-                        : <span title={noAiWhy || undefined}><Button size="small" variant="contained" disableElevation sx={primaryBtn} disabled={!!startingAgent || !!noAiWhy}
-                            startIcon={startingAgent === "resume" ? <CircularProgress size={12} /> : <RefreshIcon sx={{ fontSize: 16 }} />}
-                            title={noAiWhy || btnHint("try_again")} onClick={continuePress}>{continueWord}</Button></span>}
-                    </Box>)}
-                  {failedRun && isGeneral && hasGeneralHistory && !sessionView && !chatPane && (
-                    <Box sx={{ mt: 0.75 }}><Button size="small" data-tq-full-result="" aria-expanded={resultOpen ? "true" : "false"}
-                      onClick={() => { if (!resultOpen && !shows("agent")) setOpenStage("agent"); setResultOpen(!resultOpen); }}
-                      sx={{ fontSize: 11, minHeight: 0, p: 0, minWidth: 0, textAlign: "left" }}>
-                      {resultOpen ? tr("‹ Hide the conversation") : tr("The whole conversation ›")}</Button></Box>)}
-                  {!twoUp && newStep()}
-                  {/* folded onto the live bar these facts share a ROW with the controls, where a
-                      rule above them is stray chrome - they get a rule beside them instead, so the
-                      pills you press and the pills you read are two groups and not five in a line */}
-                  {(term?.alive || report || detail?.transcript) && !restartOpen && !(twoUp && resultRest) && (factBrain || repoOf(t)) && (
-                    <Box sx={{ display: "flex", alignItems: "center", gap: 0.7, flexWrap: "wrap",
-                      ...(liveSession
-                        ? { ml: 0.9, pl: 1.1, borderLeft: `1px solid ${BORDER}`, flexShrink: 0 }
-                        : { mt: 1.25 }) }}>
-                      {/* plain words on the facts (the audit, 2026-10-17): "role" and "brain" were the app's own vocabulary */}
-                      {factBrain && <Box sx={{ ...chipBtnStatic }}
-                        title={(factBrain === detail?.ranOn?.brain ? "The AI that did this work. Which AI the agents use is set in Settings, not per task."
-                          : "The AI that does the work. Which AI the agents use is set in Settings, not per task.")
-                          + (detail?.routeWhy ? ` Last AI call: ${detail.routeWhy}` : "")}>
-                        <Box component="span" sx={{ color: FAINT, fontWeight: 600 }}>AI</Box>&nbsp;{factBrain}</Box>}
-                      {/* the repository pill only where a coding tool is connected (B3) */}
-                      {!isGeneral && canCode && <Button size="small" variant="outlined" sx={chipBtn}
-                        startIcon={<AccountTreeIcon sx={{ fontSize: 14, color: "var(--tq-link, #55697a)" }} />}
-                        title={heldRepo ? heldWhy : btnHint("pick_repo")}
-                        onClick={pickRepo}>{repoLabel(repoOf(t)) || PICK_CODE.toLowerCase()}</Button>}
-                      {!isGeneral && canCode && heldRepo && !repoOf(t) && <Typography variant="caption" sx={{ color: "var(--tq-danger, #6b2733)", fontWeight: 600 }}>{tr("not started - {choice}", { choice: PICK_CODE.toLowerCase() })}</Typography>}
-                    </Box>
-                  )}
-                  </>}
-                </Box>}
                 {repoPick && (
                   <Box data-tq-repo-picker="" sx={{ ...card, mb: 1, bgcolor: PANEL2 }}>
                     <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.75 }}>
@@ -3472,7 +2716,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                 {/* ...while its session is live, or when you open Agent work yourself: drawn whenever the task had a chat, it
                     stayed on screen after End session with the reply folded under it, where a coding session's terminal goes
                     (the owner, 2026-10-13: "it should just move to the close out section when you close out agent run") */}
-                {workspaceMode === "general" && (liveSession || shows("agent")) ? (
+                {(liveSession || shows("agent")) && (
                   /* the chat is this task's session: it gets the room a terminal gets, not the
                      height of its own content squeezed between the cards above and below it. On the canvas that room is the
                      VIEW'S: the chat body is a size container (assistantView.css .tq-chat-body) and the view is 100cqh + 14px tall,
@@ -3486,44 +2730,30 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
                      well (CanvasItem keeps the whole height only for data-tq-agent-room="live") */
                   /* ...AND A CHAT TASK'S CHAT IS A PANE AT REST TOO ("chat"): its box stays on screen under the newest turn, as any chat app's,
                      never a scroll below a chat as tall as its words (the owner, 2026-11-04: "where is the prompt box") */
-                  <Box data-tq-agent-room={liveSession ? "live" : chatPane ? "chat" : "rest"} sx={liveSession || chatPane ? { flex: "1 1 0", minHeight: canvas ? "max(240px, calc(100cqh - 113px))" : { xs: 360, md: 420 }, mb: canvas && !chatPane ? 1 : 0,
-                    display: "flex", flexDirection: "column", "& > :not([data-tq-chat-trust])": { flex: 1, minHeight: 0 },
-                    // ...except while its agent is starting and has said nothing: the room is that one line (GeneralWorkspace `quiet`) - never
-                    // a chat task's chat, whose box stays at the card's foot from the first second (the stress run, 2026-11-05: 485px empty under it)
-                    ...(!chatPane ? { "&:has([data-tq-starting])": { flex: "0 0 auto", minHeight: 0, "& > *": { flex: "0 0 auto" } } } : {}) }
-                    : { flex: "0 0 auto", mb: canvas ? 1 : 0, display: "flex", flexDirection: "column", "& > *": { flex: "0 0 auto" },
-                      ...(chatBelow ? { bgcolor: "var(--tq-panel, #fff)", border: `1px solid ${FOCUS_EDGE}`, borderTop: 0, borderRadius: "0 0 10px 10px", overflow: "hidden" } : {}),
-                      // ...a finished agent's chat is the rest of its Result, behind the Result heading while the Result rests on its summary
-                      // (the owner, 2026-10-27) - unless it holds a question the agent is waiting on you for, which is the move itself
-                      // ...or that is at work again - a turn under way is the move, never a rest (2026-10-28, CI: a working agent's chat stood hidden)
-                      // ...or holds a draft waiting for its Send
-                      ...(!chatPane && (resultRest || (failedRun && !resultOpen)) ? { "&:not(:has([data-tq-asking], [data-tq-agent-notice], .tq-aui-thinking, .tq-aui-thread [data-tq-working], [data-tq-waits], [data-tq-on-you]))": { display: "none" } } : {}) }}>
+                  <Box data-tq-agent-room={liveSession ? "live" : "chat"} sx={{ flex: "1 1 0", minHeight: canvas ? "max(240px, calc(100cqh - 113px))" : { xs: 360, md: 420 }, mb: 0,
+                    display: "flex", flexDirection: "column", "& > *": { flex: 1, minHeight: 0 } }}>
                     <React.Suspense fallback={<Box sx={{ flex: 1, display: "grid", placeItems: "center" }}><CircularProgress size={22} /></Box>}>
                       {/* ONE CHAT FOR EVERY KIND (the owner, 2026-11-06: "one shared chat object for coding and regular"): the component reads its own
                           source (chatStream.chatSource) - a coding task's sessions, or the general agent's conversation - and the branch's landing
                           card joins it wherever the task works in a checkout */}
-                      <GeneralWorkspace key={`${t.TaskId}-${generalRevision}`} task={t} compact onSession={generalSession} reread={chatRead} trustOnRow={!watching}
-                        agentHandoff={chatHandoff}
-                        queued={chatPane && !liveSession && queuedRow && !queuedRow.retryTurn ? <QueuedStart taskId={t.TaskId} queued={queuedRow} line onChanged={() => { loadTasks(); loadDetail(t.TaskId); }} /> : null}
+                      <GeneralWorkspace key={t.TaskId} task={t} compact onSession={generalSession} reread={chatRead} trustOnRow={!watching}
+                        queued={!liveSession && queuedRow && !queuedRow.retryTurn ? <QueuedStart taskId={t.TaskId} queued={queuedRow} line onChanged={() => { loadTasks(); loadDetail(t.TaskId); }} /> : null}
                         stopTries={queuedRow?.retryTurn ? () => api.delete(`/api/tasks/${t.TaskId}/dispatch`).then(() => { loadTasks(); loadDetail(t.TaskId); }).catch(() => {}) : null}
                         liveSid={term?.alive && term.mode === "assistant" ? term.sid : ""}
                         mails={storedMessages} reviews={detail?.reviews || []} checklist={detail?.checklist || null} next={chatCards}
                         onAnswered={() => { findTerm(selected); loadTasks(); loadDetail(selected); onChanged?.(); }}
-                        toolsAt={canvas ? chatTools : null} noAiSaid={!notDone || (failedRun && runFix?.href === place("ai").href)} noTools={!liveSession} noComposer={isGeneral && continueHere && !chatPane} chat={home}
-                        opening={agentOpening} seed={chatPane ? chatSeed : null}
-                        came={home ? { label: cameChip(sourceMessage) || (sources.length ? cameFromLabel(sources) : fromWorkflow ? `Routine · ${fromWorkflow.title}` : made?.came || "Came from"),
-                          title: "Where this came from - opens it", onOpen: twoUp ? () => openSection("from") : null } : null}
+                        noAiSaid={!notDone || (failedRun && runFix?.href === place("ai").href)} noTools={!liveSession} chat
+                        opening={agentOpening} seed={chatSeed}
+                        came={{ label: detail?.madeBy?.head || cameChip(sourceMessage) || (sources.length ? cameFromLabel(sources) : fromWorkflow ? `Routine · ${fromWorkflow.title}` : made?.came || "Came from"),
+                          title: "Where this came from - opens it", onOpen: twoUp ? () => openSection("from") : null }}
                         closedLine={closedSaid} term={term}
-                        turnCards={made ? [{ key: MADE_RUN, rid: MADE_RUN, node: made.turn }] : turnCards} made={made}
+                        drawCard={made ? (c) => (c.review === MADE_RUN ? [{ key: MADE_RUN, rid: MADE_RUN, node: made.turn }] : []) : drawCard} made={made}
                         landing={detail?.checkout && <LandingCard key={`land-${t.TaskId}`} taskId={t.TaskId} inChat
                           onChanged={() => { loadDetail(selected); onChanged?.(); }} />}
                         onChanged={() => { findTerm(selected); loadDetail(selected); onChanged?.(); }} />
                     </React.Suspense>
                   </Box>
-                ) : workspaceMode === "wrapping" ? (
-                  <ClosingCard mode={wrapping} />
-
-                ) : null}
+                )}
                 {/* runs from before sessions (and any API-driven run) keep their trace here */}
                 {!sessionView && detail.runs.length > 0 && (
                   <Fold title={tr("Run traces · {count}", { count: detail.runs.length })}>
@@ -3624,9 +2854,8 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
       </Drawer>
 
       {/* ── hand off: a right-hand drawer, so it cannot hide above a tall terminal ── */}
-      {/* ...and "sending" is the hand-off put down at the press: the drawer goes with the task, the form stays mounted behind
-          it so a send that fails brings back what was typed (2026-10-01) */}
-      <Drawer anchor="right" open={handoff === true && !!t && !handInPane} onClose={() => setHandoff(false)} ModalProps={{ keepMounted: !!handoff && !handInPane }}
+      {/* ...its press puts his send card up on the task and the drawer closes onto it: the card's own Send sends it */}
+      <Drawer anchor="right" open={!!handoff && !!t} onClose={() => setHandoff(false)}
         PaperProps={{ sx: { width: { xs: "100%", sm: 460 }, p: 2, bgcolor: PANEL } }}>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1.5 }}>
           <ForwardToInboxIcon sx={{ fontSize: 18, color: "var(--tq-link, #55697a)" }} />
@@ -3636,8 +2865,7 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
         <Typography variant="caption" sx={{ color: FAINT, display: "block", mb: 1.5 }}>
           {detail?.ref} · {t?.Title}
         </Typography>
-        {handoff && !handInPane && <Handoff key={handSaid ? `${handSaid.to}|${handSaid.note}` : "h"} taskId={selected} said={handSaid} onLeave={() => { setHandoff("sending"); onLeave?.(); }}
-          onStay={(msg) => { setHandoff(true); onStay?.(msg); }} onSent={handedOff} />}
+        {handoff && <Handoff key={handSaid ? `${handSaid.to}|${handSaid.note}` : "h"} taskId={selected} said={handSaid} onRaised={() => setHandoff(false)} />}
       </Drawer>
 
       {/* ── split / merge: the same right-hand drawer, because it is one question ── */}
@@ -3661,13 +2889,9 @@ export default function TaskPage({ taskId: asked, made = null, listRow = null, o
       {shareMenu}
       {t && <EmailSomeone open={emailOpen} task={t} detail={detail} onClose={() => setEmailOpen(false)}
         onDrafted={() => { setEmailOpen(false); loadDetail(selected); loadTasks(); onChanged?.(); setOpenStage("reply"); }} />}
-      {t && <ContinueBox task={t} anchor={continueAt} asked={leftAsking} signin={(!term?.alive && detail?.leftSignin) || ""} onClose={() => setContinueAt(null)} onDone={continued} />}
       {t && <CloseNote anchor={noteAt} taskRef={t.ref || ""} onClose={() => setNoteAtRaw(null)} onSubmit={closeWithNote} />}
       {t && <RemindPicker task={t} anchor={remindAt} onClose={() => setRemindAt(null)} onDone={reminded} act={remindAct} onLeave={onLeave} onStay={onStay}
         said={remindSaid} />}
-      {calAsk && slotAt && <SlotPicker mid={calAsk.mid} act={slotAt.act} anchor={slotAt.at} onClose={() => setSlotAt(null)}
-        onRefused={(data) => { setErr(data?.say || ""); setStartFail({ text: data?.say || "", fix: data?.fix || null, retry: false }); }}
-        onPick={(slot) => calAnswer(slotAt.act, slot)} />}
     </>
   );
 }
@@ -3686,45 +2910,5 @@ const Fold = ({ title, children }) => (
   </Box>
 );
 
-// ONE ROW ON A DESKTOP, TWO ON A PHONE. The bar is flexShrink: 0 so it never loses a button, which
-// at 390px meant it kept its width by sitting ON the title ("A… w…" under the continue button,
-// the save button cut off at the card's edge, 2026-09-18). Below sm the bar takes the whole next line.
-// `quiet`: a step with nothing in it - smaller and dimmer, so the step that holds the move is the one read (2026-10-25)
-// `sec`: the section it heads in the desk's three (2026-10-27) - then its line is the sections' one style (SectionHead): "2 · AGENT", one dim
-// descriptor (its own title where that is not the section's name, its description), "up to here" where the task is
 // THE REPLY THAT JUST WENT, where its draft stood (TaskPage sentHere): its card, pressed - SentCard
 
-const WorkflowHeading = ({ number, title, description, chip, tone, folded, onToggle, action, tools, quiet = false, sec = null, here = false, sub = undefined }) => {
-  useLocale();
-  return (
-  <Box {...pressable(onToggle)} aria-expanded={onToggle ? !folded : undefined} data-tq-quiet={quiet ? "" : undefined}
-    sx={{ ...FOCUS_RING, display: "flex", alignItems: "center", gap: 1, minWidth: 0, flexWrap: { xs: "wrap", sm: "nowrap" },
-    cursor: onToggle ? "pointer" : "default", opacity: quiet ? 0.6 : 1,
-    "&:hover [data-tq-fold-mark]": onToggle ? { color: INK } : undefined }}>
-    {/* no step number any more: From is a column of its own, not step 1 (the redesign, 2026-10-21) - the tone says whose move it is */}
-    <Box data-tq-step={number} sx={{ width: quiet ? 7 : 9, height: quiet ? 7 : 9, borderRadius: "50%", bgcolor: tone, flexShrink: 0, ...(sec ? { display: "none" } : {}) }} />
-    {sec ? <Box data-tq-section-head="" sx={{ minWidth: 0, flex: 1, display: "flex", alignItems: "baseline", gap: 1.25, flexWrap: "wrap" }}>
-      <Typography sx={{ ...SECTION_NAME, flexShrink: 0, display: "flex", alignItems: "center", gap: 0.25 }}>
-        {tr(sec.name)}
-        {onToggle && <ExpandMoreIcon data-tq-fold-mark="" sx={{ fontSize: 16, color: FAINT, flexShrink: 0, transform: folded ? "rotate(-90deg)" : "none", transition: "transform .15s, color .15s" }} />}
-      </Typography>
-    </Box> : <Box sx={{ minWidth: tools ? 72 : 0, flex: tools ? "1 1 auto" : 1 }}>
-      {/* A FOLDED SECTION IS A HEADING OF THE WORK, not a row to press (the owner, 2026-10-27: "on the task there is a Close out button, but
-          I thought it's a sidebar thing that pulls out?"): faded, with its arrow at the far edge, folded Close out read as a stray button
-          under the Result. It wears the open heading's own weight now, its fold mark beside its name */}
-      {/* ...beside the chat's own controls it is one line that ends in … (the owner, 2026-11-03: "Tasku… / answ…" under the brain picker): the
-          controls give way first (GeneralWorkspace), and nothing beside it folds */}
-      <Typography data-tq-head-title="" sx={{ color: quiet ? DIM : INK, fontSize: quiet ? 12.5 : 14, fontWeight: 600, lineHeight: 1.3, display: "flex", alignItems: "center", gap: 0.25,
-        ...(tools ? { display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } : {}) }}>
-        {title}
-        {onToggle && <ExpandMoreIcon data-tq-fold-mark="" sx={{ fontSize: 18, color: FAINT, flexShrink: 0, transform: folded ? "rotate(-90deg)" : "none", transition: "transform .15s, color .15s" }} />}
-      </Typography>
-      {description && !folded && <Typography sx={{ color: FAINT, fontSize: 12, display: "block", lineHeight: 1.4 }}>{description}</Typography>}
-    </Box>}
-    {/* the one action a stage cannot afford to hide when it folds. Its click is its own, not the fold's. */}
-    {action && <Box onClick={(e) => e.stopPropagation()} sx={{ display: "flex", flexShrink: 0, flexBasis: { xs: "100%", sm: "auto" }, order: { xs: 9, sm: 0 } }}>{action}</Box>}
-    {tools && <Box onClick={(e) => e.stopPropagation()} sx={{ display: "flex", flexShrink: 1, minWidth: 0 }}>{tools}</Box>}
-    {chip && <Box data-tq-head-chip="" sx={{ display: "flex", flexShrink: 0 }}>{chip}</Box>}
-  </Box>
-  );
-};

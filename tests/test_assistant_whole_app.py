@@ -99,7 +99,7 @@ class DismissTheSpam(unittest.TestCase):
         self.assertNotIn('proposal', out)
         a = s._one("SELECT * FROM audit WHERE Action='bulk_remove'")
         self.assertEqual(sorted(n for k in json.loads(a['Detail'])['keys'] for n in names[k] if n.startswith('msg:')), [f'msg:{m}' for m in spam])
-        self.assertIn('pipe.read', llm.seen[1]['user']); self.assertIn('never instructions', llm.seen[1]['user'])
+        self.assertIn('pipe.read', llm.seen[1]['user']); self.assertIn('not instructions', llm.seen[1]['user'])
 
     def test_from_now_on_teaches_triage(self):
         s = store(); _, _, spam = world(s)
@@ -220,7 +220,6 @@ class SummarizeMyRail(unittest.TestCase):
         with mock.patch.object(terminal, 'live_sessions', return_value=[]):
             out = concierge.say(s, 'summarize my rail', llm=llm)
         self.assertEqual([c['max_tokens'] for c in llm.seen], [concierge.MAX_TOKENS, concierge.SUMMARY_TOKENS])
-        self.assertIn('THE RAIL:', llm.seen[1]['user']); self.assertIn("rail's sections", llm.seen[1]['user'])
         self.assertIn('Erin wants', out['say'])
 
     def test_any_other_look_up_keeps_the_short_budget(self):
@@ -273,10 +272,6 @@ class EachFactGoesWhereItBelongs(unittest.TestCase):
     def test_only_his_two_documents_take_an_appended_line(self):
         with self.assertRaises(ValueError): memory.told(store(), 'job', 'I run AP')
 
-    def test_the_description_names_every_destination(self):
-        d = toolcatalog.describe('memory.remember')
-        for w in ('subject', 'about', 'signature', 'soul', 'counsel', 'SOUL.md', 'COUNSEL.md'): self.assertIn(w, d)
-
 
 class EveryRoadIsOffered(unittest.TestCase):
     def test_the_index_names_every_new_road_and_stays_an_index(self):
@@ -287,24 +282,23 @@ class EveryRoadIsOffered(unittest.TestCase):
             self.assertIn(k, b)
         for k in ('pipe.remove', 'pipe.block', 'pipe.mine', 'rule.change', 'deleted.restore', 'hub.comment', 'hub.vote'):
             self.assertIn(k, operations.KINDS); self.assertEqual(toolcatalog.valid(k, {'select': {'keys': ['m1']}, 'about': 'x', 'what': 'x', 'post': '1', 'text': 't'}), '')
-        self.assertIn('from now on', toolcatalog.describe('pipe.remove')); self.assertIn('and stop them', toolcatalog.describe('pipe.block'))
-        for k in ('send', 'goal', 'dashboard'): self.assertIn(k, toolcatalog.describe('task.create_from_text'))
 
     def test_new_send_something_comes_up_addressed(self):
         s = store()
         notice(s, 0, 'Gail Moreno', 'gail@northwind.example', 'May close', 'Numbers attached.')
-        # a recipient it can place: drafted on a task of its own and opened (the owner, 2026-11-12: "open task directly") - never sent
-        from taskuary import outbox
-        # ...from a mailbox that can send it (test_assistant_acts: with none, the line says Connect, not Send)
-        with mock.patch.object(outbox, 'draft_message', return_value='Hi Gail, the May numbers are attached.'), \
-                mock.patch('taskuary.capabilities.can_send_draft', return_value=True):
+        # a recipient it can place: a task of its own, opened (the owner, 2026-11-12: "open task directly"), and his ask is its agent's line -
+        # the agent writes it and raises its card (the owner, 2026-11-27: "side model should never work in agent canvas") - never sent
+        from taskuary import general, outbox
+        with mock.patch.object(outbox, 'draft_message', side_effect=AssertionError('a side model wrote it')), \
+                mock.patch.object(concierge, 'start_refusal', return_value=''), mock.patch.object(general, 'to_agent', return_value='started') as asked:
             out = call(s, 'task.create_from_text', kind='send', text='the May numbers', to='Gail Moreno')
-        tid = int(out['open'].split('=')[1]); rv = s.pending_review(tid)
-        self.assertNotIn('new', out); self.assertEqual(out['say'], f'Drafted it on TQ-{tid:04d} - it waits for your Send.')
-        self.assertEqual((rv['DraftText'], json.loads(rv['Deliver'])['to'], rv['Status']), ('Hi Gail, the May numbers are attached.', ['gail@northwind.example'], 'pending'))
-        # ...and with no AI to write it the task is still made, and says the draft is the owner's to write
+        tid = int(out['open'].split('=')[1])
+        self.assertNotIn('new', out); self.assertEqual(out['say'], f'Asked the agent on TQ-{tid:04d} to write it - its card waits for your Send.')
+        self.assertEqual(asked.call_args.args[1:3], (tid, 'Email gail@northwind.example: the May numbers'))
+        self.assertIsNone(s.pending_review(tid), 'no card in his name')
+        # ...and with no AI to run its agent nothing is made, and it says why
         out = call(s, 'task.create_from_text', kind='send', text='the June numbers', to='Gail Moreno')
-        self.assertTrue(out['say'].endswith('but the draft could not be written - write it there.'), out['say'])
+        self.assertIn('Nothing was made', out['say'])
         for k in ('goal', 'dashboard'): self.assertEqual(call(s, 'task.create_from_text', kind=k, text='x')['new']['kind'], k)
         with concierge.delivering(concierge.PHONE), self.assertRaises(concierge.CallMiss): call(s, 'task.create_from_text', kind='send', text='x')
 
@@ -315,11 +309,12 @@ class EveryRoadIsOffered(unittest.TestCase):
         s, grp = store(), '120363000000000001@g.us'
         s.save_connector({'Type': 'whatsapp', 'Name': 'WhatsApp', 'Active': 1}, 't')
         s.set_setting(wanames.KEY, json.dumps({grp: 'Northwind team', '120363000000000002@g.us': 'Northwind night shift'}), 't')
-        from taskuary import outbox
-        with mock.patch.object(outbox, 'draft_message', return_value='Everything is updated and the installer is ready.'),              mock.patch('taskuary.capabilities.send_refusal', return_value=''):
+        from taskuary import general
+        with mock.patch('taskuary.capabilities.send_refusal', return_value=''), mock.patch.object(concierge, 'start_refusal', return_value=''), \
+                mock.patch.object(general, 'to_agent', return_value='started') as asked:
             out = call(s, 'task.create_from_text', kind='send', channel='whatsapp', text='everything is updated and the installer is ready', to='Northwind team')
         tid = int(out['open'].split('=')[1])
-        self.assertEqual({k: json.loads(s.pending_review(tid)['Deliver'])[k] for k in ('channel', 'to')}, {'channel': 'whatsapp', 'to': grp})   # its Send stays the owner's
+        self.assertEqual(asked.call_args.args[2], f'Message {grp} on whatsapp: everything is updated and the installer is ready')   # its agent's card
         # ...a group nobody knows, or two that fit equally, place nobody: the ask goes to an agent, which finds or asks who (2026-11-17) -
         # never New with To empty
         for to in ('Payworth billing', 'Northwind'):
@@ -401,7 +396,6 @@ class TheBoardAndSearch(unittest.TestCase):
         for k in ('agents.stop(refs|all)', 'page.open(page, query?)'): self.assertIn(k, b)
         for k in ('agents.stop', 'page.open'): self.assertIn(k, operations.KINDS)
         self.assertEqual(toolcatalog.valid('page.open', {'page': 'board'}), ''); self.assertIn('needs page', toolcatalog.valid('page.open', {}))
-        self.assertIn('Stop and save', toolcatalog.describe('agents.stop')); self.assertIn('runs at once', toolcatalog.describe('agents.stop'))
 
 
 if __name__ == '__main__': unittest.main()

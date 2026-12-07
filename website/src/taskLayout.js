@@ -17,7 +17,6 @@ import { isGeneralKind } from "./autostart.js";
 // agent ran or none was ever started: a plain mail or chat task with its draft, a held task.
 // ...UNTIL 2026-10-25 (the owner: "keep agent working and everything the same with full agent screen ... but keep the 2 columns for when
 // agent is not working"): only a LIVE session takes the whole width now.
-export const layoutOf = ({ sessionView = false }) => (sessionView ? "full" : "columns");
 
 // THE FOCUS (the owner, 2026-10-25: "shading for what to focus on"), which makes the stage: the agent's part once it has a Result (or its run
 // failed); the reply where it is the move ("reply"); a goal's Steps or a to-do's checklist (`list`), else the block that carries the ask
@@ -46,16 +45,12 @@ export const workPane = ({ stage, kind, hasSender, codeRun = false, result = fal
   return hasSender && !["coding", "general"].includes(kind) ? "reply" : "agent";
 };
 
-// A WRITE-UP UNDER WAY IS ONE LINE under the Result it writes up (the owner, 2026-10-29); one that FAILED is a card in the chat, with its
-// Try again, where its draft would have stood: "chat", "result" or null
-export const writeupAt = (writeup) => (!writeup ? null : writeup.state === "failed" ? "chat" : "result");
-
 // WHAT WAITS ON THE OWNER'S SEND, which makes the stage: `waits` - a reply draft, a proposal or a drafted email waiting for Send (the next
-// move); `has` - that, or a reply that went, a close, a write-up that failed, an answer given outside. An email the checklist owes with
+// move); `has` - that, or a reply that went, a close, an answer given outside. An email the checklist owes with
 // NOTHING DRAFTED for it is not a draft (the owner, 2026-11-02); the server's stage reads the same (stages.facts `drafted`)
-export const replyHolds = ({ pending = false, sent = false, proposals = 0, checklist = [], reviews = [], ended = false, outside = 0, closed = false, writeup = false } = {}) => {
+export const replyHolds = ({ pending = false, sent = false, proposals = 0, checklist = [], reviews = [], ended = false, outside = 0, closed = false } = {}) => {
   const waits = !!(pending || proposals || waitingEmails(checklist, reviews));
-  return { has: waits || !!(sent || ended || outside || closed || writeup), waits };
+  return { has: waits || !!(sent || ended || outside || closed), waits };
 };
 
 // THE ONE LINE From folds to: who it came from and how many messages ("Gail Moreno · 3 messages"), a workflow's name, or - with
@@ -73,12 +68,6 @@ export const fromLine = ({ sender = null, count = 0, workflow = null, made = "" 
 export const SECTIONS = [{ key: "from", n: 1, name: "Came from" }, { key: "agent", n: 2, name: "Agent" }];
 // ...a live CODING terminal: a general agent's own chat is a session too (mode "assistant"); a coding CLI's is a toggle in its chat (GeneralWorkspace)
 export const liveTerminal = (term) => !!term?.alive && term.mode !== "assistant";
-// WHETHER A START IS ANOTHER AGENT - a new conversation, the chat drawn afresh around it - READ ONCE, AT THE PRESS (the owner, 2026-11-23: "I hit
-// Try again on the canvas and the whole thing flickered"): Try again after a start that failed is that same press again (`again`, what the press
-// read). Read again off the page its own failure changed - a failure line in the chat, the run marked failed - a first start's retry became
-// "another agent": a fresh conversation, and the whole chat remounted under his press
-export const startsAnother = (page, again) => (typeof again === "boolean" ? again
-  : !!(page?.report || page?.transcript || page?.alive || page?.started));
 // ...A PLAIN TO-DO NO AGENT HAS TOUCHED IS ONE SECTION (the owner, 2026-11-06: the "Agent - not started" column beside a to-do): what came in,
 // the box under it - typing there starts the agent, and its chat then joins as the second section. `started`: any agent ever on it
 export const soloTodo = ({ kind, started = false } = {}) => kind === "task" && !started;
@@ -182,6 +171,21 @@ export const askInBody = (ask, body) => !!squash(ask) && squash(ask).length >= 2
 export const askIsTitle = (ask, title) => {
   const a = squash(ask).toLowerCase(), t = squash(title).replace(/(…|\.\.\.)$/, "").trim().toLowerCase();
   return !!a && (a === t || (t.length >= 24 && a.startsWith(t)) || (a.length >= 24 && t.endsWith(a)));
+};
+// WHAT THE TASK IS ABOUT, the first box of Came from (the owner, 2026-11-29: "The left box on top should say clearly what this task is about
+// with todo's ... it's just a bunch of things to look at and nothing stands out"): its ask in one sentence - one that is neither the title's
+// words nor the one message's (askIsTitle, askInBody: those are read where they stand) - else the title itself, so the box is never empty;
+// and where it stands now, the stored lines that say so (whom it waits on, what a watch waits for, the news that opened it again, the day it
+// is put away until). Stored facts only: triage only routes, and an agent's own account is in its chat
+// ...and A SENTENCE ABOUT IT, NEVER THE MAIL'S WORDS (the owner, 2026-11-30: the box led with a CFO's one-line note, her signature and a
+// confidentiality notice): a written summary, else triage's why - each only when it is not a stretch of what came in (`words`, the raw
+// bodies) - else the title. A line of `now` given as [line, short] says `short` when `line` already holds the lead: a watch's "Watching:
+// <why> - back when ..." under that same why reads "Watching - back when ..."
+const bare = (s) => squash(s).toLowerCase().replace(/[.\s]+$/, "");
+export const aboutOf = ({ title = "", summary = "", why = "", words = "", now = [] } = {}) => {
+  const lead = squash([summary, why].find((s) => squash(s) && !askIsTitle(s, title) && !askInBody(s, words) && !sameWords(s, words)) || "");
+  const said = (l) => Array.isArray(l) ? (lead && bare(l[0]).includes(bare(lead)) ? l[1] : l[0]) : l;
+  return { lead: lead || squash(title), said: !!lead, now: now.map(said).map(squash).filter(Boolean) };
 };
 
 // WHO A TASK WAITS ON (the owner, 2026-10-25): a task handed to a person opens on them - "Waiting on Ray. Due Oct 23, 2 days late."

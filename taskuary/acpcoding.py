@@ -1,6 +1,6 @@
 """A CODING SESSION OVER ACP (step 2 of docs/acp-transport.md, the owner 2026-11-06: "see the ACP CLI in action").
 
-A coding task on claude or codex, with the owner's 'Run CLI agents over ACP' on, runs as one ACP connection in the task's checkout instead
+A coding task on claude or codex runs as one ACP connection in the task's checkout instead
 of the CLI's TUI in a pty: the adapter (clis.ADAPTERS) launched by the general road's own code (agents.acp_launch, agents._acp_open), with
 the pane's argv carried over - Taskuary's MCP tools, the owner's send tools left out, the theme/hook settings - and the router's model
 and effort set as session options. The seed the pane would have had typed in is the first session/prompt.
@@ -14,12 +14,13 @@ does with the screen, this does with typed updates:
   - a prompt is a session/prompt; one that comes while a turn runs goes INTO that turn where the adapter steers (acp.steer), else it is
     queued and sent as one at the turn's end (the general road's batching); Stop is session/cancel;
   - idle past the general agent's period it closes QUIETLY (idle_out) and the next input brings it back on its own conversation (wake);
-  - a permission is gate's: Taskuary's rules first, what they hold put to the owner as buttons (permissions.ask);
+  - a permission is gate's: Taskuary's rules first, what they hold the task's one action card (shellgate.check);
   - its "screen" (the Terminal toggle, a Wall cell) is the live output of its commands - Codex streams it, Claude's comes with the
     call's result - and the agent's own words between them; nothing to show is no toggle, never a blank terminal;
   - the files it touches (a call's locations, an edit's diff) are on its card and on the blackboard while it works.
 
-An adapter that does not start puts today's pty in its place, said once (FELL_BACK). A turn that fails part-way is said, never retried."""
+An adapter that does not start runs nothing - no terminal takes its place, where no step would be asked for before it ran: the task says
+why and the way on (_not_started). A turn that fails part-way is said, never retried."""
 import os, re, threading, time, uuid
 from .say import said as _said            # a failure written to the chat is said in his words (say.py)
 from collections import deque
@@ -28,21 +29,20 @@ from loguru import logger
 
 from . import acp as acp_mod, codingchat, general
 
-FELL_BACK: set = set()            # the CLIs that did not start over ACP this process: said once in the log
 SCROLLBACK = 200_000
 HOT_S = 30                        # a file touched this recently is "under its hands" (touching)
 ECHO_SECS = 600                   # how long a steer's echo is waited for: it comes when the CLI takes the words in, after the tool at work
 # What a turn under his stop is told (_unanswered): his stop stands - only what he wrote into the stopped turn is answered
-STOPPED_ON = ('The owner stopped your turn. What follows reached you during that turn and you had not answered it. Answer it now, and go back '
-              'to the work you were stopped in only if it asks you to:')
+STOPPED_ON = 'The owner stopped your turn. What follows reached you during that turn, unanswered:'
 _SHELL = re.compile(r'^(bash|powershell|pwsh|shell|execute|terminal|local_shell|exec_command|cmd)$', re.I)
 
 
 def wanted(store, profile: dict, mode: str, task_id) -> bool:
-    """Does this coding session run over ACP: a task's session, the owner's own (a stranger's runs on argv's floor), the switch on, and a
-    CLI whose adapter we ship (claude, codex). A native-ACP CLI keeps its pty here until its coding road is checked; any other CLI has none."""
-    from . import agents, clis, origin
-    if not str(task_id or '').isdigit() or mode != 'full' or not agents.acp_on(store): return False
+    """Does this coding session run over ACP: a task's session, the owner's own (a stranger's runs on argv's floor), and a CLI whose
+    adapter we ship (claude, codex) - for those it is the only road. A native-ACP CLI keeps its pty here until its coding road is checked;
+    any other CLI has none."""
+    from . import clis, origin
+    if not str(task_id or '').isdigit() or mode != 'full': return False
     # ...and A STRANGER'S TASK NEVER, whatever mode a caller passed: its floor (the CLI's reviewer, --strict-mcp-config, its settings file and
     # hooks, a trimmed environment) is argv's, and ACP's permission answer would allow what that reviewer refuses
     try:
@@ -81,7 +81,7 @@ class ACPCoding:
     quick = False
 
     def __init__(self, store, profile: dict, argv: list, args: list, cwd: str, label: str, task_id: int, agent: str, cli: str, model: str = None,
-                 resume: str = '', rows: int = 32, cols: int = 110, mode: str = 'full', fallback=None, sid: str = None):
+                 resume: str = '', rows: int = 32, cols: int = 110, mode: str = 'full', sid: str = None):
         from . import blackboard as bb, proof, witness
         # `sid`: an idled-out session's own, brought back as the same run (wake) - its chat, its questions and its record stay one
         self.sid, self.store, self.profile, self.model, self.mode = sid or uuid.uuid4().hex[:12], store, dict(profile), model, mode
@@ -95,7 +95,7 @@ class ACPCoding:
         self.buf, self.n, self.writes, self.ended, self.last, self.wrote_at, self.calm_until = deque(), 0, 0, None, time.time(), 0., 0
         self.seeded, self.accepted, self.seeding, self.draft, self.keyed_at, self.keep_transcript = '', None, True, '', 0., True
         self.subs, self.taps, self.geom_owner, self.failover, self.signed_out, self.relogin = [], [], None, None, False, False
-        self.witness, self.ext_id, self.resumed_from, self.fallback = witness.Witness(), '', resume or '', fallback
+        self.witness, self.ext_id, self.resumed_from = witness.Witness(), '', resume or ''
         self.dirty0, self._files = bb.dirty(cwd), ([], 0.)
         try: proof.mark_start(store, task_id, cwd)
         except Exception as e: logger.debug(f'acp coding {self.sid}: no proof start - {e}')
@@ -162,6 +162,7 @@ class ACPCoding:
     def idle(self) -> float: return round(time.time() - self.last, 1)
     def phase(self) -> str: return 'working' if self.alive and self.busy else 'parked'
     def waiting(self) -> bool: return self.alive and not self.busy
+    def turn_mark(self): return self.turns if self.alive and self.in_turn else None     # the prompt at work: its count (general.turn_of)
     def status_tail(self, n=8) -> list: return []              # no chooser can be drawn: a question comes as a typed request
     def tail(self, n=3) -> list:
         from .terminal import plain
@@ -240,7 +241,7 @@ class ACPCoding:
             if isinstance(getattr(self.client, 'fresh_from', None), str): self._carry_over()
             if launch['adapter']: agents._acp_gears(self.client, prof, name, self._say)
         except Exception as e:
-            return self._fell_back(e)
+            return self._not_started(e)
         from . import terminal as term
         term.bind_ext(self, self.client.session_id)
         self.client.on_update, self.client.permit = self._update, self._permit
@@ -277,24 +278,17 @@ class ACPCoding:
         self.busy = bool(got) or self.busy
         return bool(got)
 
-    def _fell_back(self, e):
-        """The adapter did not get as far as a session: nothing ran, so today's pty takes its place - said once in the log per CLI and
-        on the task. No pty to fall back to (the start failed for a reason it shares) ends this one, said."""
-        from . import terminal as term
+    def _not_started(self, e):
+        """The adapter did not get as far as a session: nothing ran, and nothing runs in a terminal instead - there each step is only
+        reported after it ran, never asked for first. The task says why and the way on; his next line starts it again."""
+        from . import agents, terminal as term
         self.alive, self.ended, self.busy = False, time.time(), False
         if self.client: self.client.close()
         term.SESSIONS.pop(self.sid, None)
-        if self.cli not in FELL_BACK:
-            FELL_BACK.add(self.cli); logger.warning(f'acp: {self.cli} coding session did not start over ACP ({e}) - running it in its terminal')
-        if not self.fallback:
-            general.answered(self.task_id, every=True)
-            self.store.add_comment(self.task_id, 'router', 'agent', f'{self.cli} did not start over ACP ({_said(e)}).'); return self._emit_end()
-        self.store.add_comment(self.task_id, 'router', 'agent', f'{self.cli} did not start over ACP ({_said(e)}) - it runs in its terminal instead.')
-        try: self.fallback()
-        except Exception as x:
-            logger.warning(f'acp coding {self.sid}: the terminal fallback did not start either - {x}')
-            self.store.add_comment(self.task_id, 'router', 'agent', f'The terminal did not start either: {str(x)[:300]}')
-            term.release_task(self.store, self.task_id, 'terminal')
+        logger.warning(f'acp: {self.cli} coding session did not start ({e})')
+        general.answered(self.task_id, every=True)
+        self.store.add_comment(self.task_id, 'router', 'agent', agents.HELD_ONLY.format(cli=self.cli.capitalize(), why=f' ({_said(e)})'))
+        term.release_task(self.store, self.task_id, 'terminal')
         self._emit_end()
 
     def _watch(self):
@@ -313,7 +307,7 @@ class ACPCoding:
         item = (text, brief, list(shown or []), done)
         if self.steerable(): threading.Thread(target=self._steer, args=(item,), daemon=True).start(); return True
         # ...at work from here: the turn that takes it begins a beat later, and read "at rest" in between the waiting room handed it over twice
-        # ...AND ITS CLOCK STARTS HERE, from his press (line_state reads it): the press is let go once his line is handed over - which is here,
+        # ...AND ITS CLOCK STARTS HERE, from his press (general.turn_started reads it): the press is let go once his line is handed over - which is here,
         # a beat before the turn begins - and in that beat the clock read the last turn's start, then the turn's own now (a loaded machine)
         with self._qlock:
             if not self.in_turn and self._began is None: self._began = self.turn_at = general.PRESSED.get(self.task_id) or time.time()
@@ -333,7 +327,7 @@ class ACPCoding:
             # asked again (macOS at two releases: "turn 1 never started")
             self._carried = True
         if (lines := self._his(('', True, list(shown), None))):
-            self.turn_at = general.PRESSED.get(self.task_id) or self.turn_at     # ...the turn they ride runs from his press (line_state)
+            self.turn_at = general.PRESSED.get(self.task_id) or self.turn_at     # ...the turn they ride runs from his press (turn_started)
             general.answered(self.task_id, len(lines)); self.owned, self.woke, self.silent = True, False, False
 
     def _his(self, *items, **how) -> set:
@@ -454,7 +448,7 @@ class ACPCoding:
             else:
                 logger.warning(f'acp coding {self.sid}: the turn failed - {e}')
                 # ...a sentence that already says how to carry on is said as it is (acp's mid-turn death)
-                f = agents.prompt_failure(self.cli, e, sid=self.client.session_id)     # what it is, read as every road reads it
+                f = agents.prompt_failure(self.cli, e, sid=self.client.session_id, card=self.profile.get('card'))     # what it is, read as every road reads it
                 if isinstance(f, acp_mod.DiedMidTurn): e, f = f, None
                 quota = str(f) if isinstance(f, agents.RateLimited) else ''
                 if quota:
@@ -471,34 +465,24 @@ class ACPCoding:
             except Exception as e: logger.debug(f'acp coding: steps not flushed - {e}')
         self.stop_reason, self.turns = stop, self.turns + 1
         if quota and self.store and self.task_id:
-            from . import workerstate as ws
+            from . import turnend
             from .wrapup import PAUSE_MARKER
             if tail := self.transcript_text(2000).strip():
                 self.store.add_comment(self.task_id, self.agent, 'agent', f'{PAUSE_MARKER}\n{tail}')
-            ws.record(self.store, self.task_id, self.sid, 'failed', text=quota, source='acp')
+            turnend.cut(self.store, self.task_id, self.sid, 'acp', quota, failed=True)
             self.client.close()
             return self._gone()
         if ok: self._used(since, int((time.monotonic() - t0) * 1000))
         if not self.client.alive(): return self._gone()
         # ...a turn the owner STOPPED is recorded so, as a chat's stopped turn is - never as its answer (the audit, 2026-11-10)
         if stop == 'cancelled' and self.store and self.task_id:
-            from . import workerstate as ws
-            ws.record(self.store, self.task_id, self.sid, 'stopped', text=said[:4000], source='acp')
+            from . import turnend
+            turnend.cut(self.store, self.task_id, self.sid, 'acp', said)
             if again and not str(said or '').strip(): self._owed = [asked[len(STOPPED_ON):].strip()]
             return self._unanswered() or self._idle(said, turn=False)
-        # ...ITS END_TURN AND ask_owner FILED AS A CHAT'S ARE (general.read_summary, summary_ends, file_summary): its summary is the task's, its
-        # question the turn end's below (hooks: Stop) - kept and filed nowhere, its nothing_left was read by nothing
-        if ok and self.store and self.task_id:
-            try:
-                said, summ = general.read_summary(self.store, self.task_id, general.with_marks(self.task_id, said))
-                general.summary_ends(self.store, self.task_id, summ, selfclose.ask_markers(said)[1])
-                general.file_summary(self.store, self.task_id, summ)
-            except Exception as e: logger.warning(f'acp coding {self.sid}: its turn summary was not filed - {e}')     # ...its turn still ends
-        # ...and a turn that said nothing takes the chat's road (general.could_not, woke_for_silence): woken once, then its one question
-        if ok and (asked := general.could_not(self, said)) != said:
-            said = asked; self._record({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': said}})
-        self._idle(said)
-        if ok: general.woke_for_silence(self, said, self.owned)
+        # ...its end filed as every road's (turnend.file), by the Stop it says as a hook would (_event): its summary, its silence, its wake -
+        # never a wake for a turn that failed: it is said, never retried
+        self._idle(said, failed=not ok)
 
     def _unanswered(self) -> bool:
         """NOTHING HE TYPED IS DROPPED BY HIS STOP (the owner's rule; the recorded stop, 2026-11-11: two lines typed into a coding turn joined
@@ -520,14 +504,12 @@ class ACPCoding:
 
     def _begins(self, items: list, text: str) -> tuple:
         """A TURN BEGINS AS A CHAT'S DOES (general.send_prompt): the owner's lines it takes are his in the record (take_kept - the waiting room
-        took them only after the turn had begun), every card the conversation moved past is old news (proposals.move_on), and the turn is told
+        took them only after the turn had begun), and the turn is told
         the events since its cursor (events.take) - what the owner pressed, a send that failed, the cards set aside. It was told only the passed
         cards, and the facts read his new line as answered (the audit, 2026-11-10). -> (the prompt, the lines it took)."""
-        from . import proposals
         lines = self._his(*items, turn=True, sid=getattr(self, 'sid', ''))        # the turn begins: what it is told below is heard here, with his lines
         if self.store and self.task_id:
             try:
-                proposals.move_on(self.store, self.task_id)
                 # ...THE EVENTS SINCE ITS CURSOR, as a chat's agent is told them (events.take) - his lines, and the mail the waiting room
                 # passes in, are this prompt's own words
                 from . import events
@@ -553,14 +535,14 @@ class ACPCoding:
         except Exception as e: logger.debug(f'acp coding {self.sid}: what the turn used was not read - {e}'); return
         aiusage.coding_turn(self.store, self.task_id, self.sid, self.cli, self.started, ms, use)
 
-    def _idle(self, said: str = '', turn: bool = True):
+    def _idle(self, said: str = '', turn: bool = True, failed: bool = False):
         "A turn ended: the agent waits on the owner, the Board hears it, and what waited in the waiting room goes in now."
         self.busy, self.seeding, self.last = False, False, time.time()
         from . import chatlog                       # ...its last words, held back a beat as they streamed (CHUNK_S), go into the log at its end
         chatlog.flush(self.store, self.task_id)
         general.answered(self.task_id, 0)          # the turn is over: "at work" stays only for a line still kept for the next one
         if said: self.witness.note({'k': 'done', 'text': said})
-        if turn: self._event('Stop', last_assistant_message=said)
+        if turn: self._event('Stop', last_assistant_message=said, **({'taskuary_failed': True} if failed else {}))
         from . import handraise, waitroom, live
         try: live.emit('task-changed', task_id=self.task_id)
         except Exception: pass
@@ -581,10 +563,6 @@ class ACPCoding:
         if not (self.alive and self.busy): return False
         if self.client and self.in_turn:
             self.client.cancel()
-            # ...and what the turn waits on him for closes with it: never a lit Allow once over a turn he stopped (permissions.STOPPED_SAID)
-            if self.store is not None and self.task_id:
-                from . import permissions
-                permissions.set_aside(self.store, int(self.task_id), permissions.STOPPED_SAID)
         else: self.stop_next = True
         return True
 
@@ -704,6 +682,8 @@ class ACPCoding:
         "'' when this session may idle out now (idle_out), else why it stays - general.GeneralSession.idle_why's rules, for a coding session."
         if not self.alive: return 'ended'
         if self.busy or self.in_turn or self.seeding or self._q or not self.client: return 'a turn is on'
+        from . import presswait            # ...and never under a call of it held at his card (general.GeneralSession.idle_why)
+        if presswait.holds_task(self.store, self.task_id): return 'a call of it waits for his press'
         if ((now or time.time()) - self.last) < general.idle_for(): return 'not idle long enough'
         if not self.ext_id: return 'it has no conversation to resume'
         from . import workerstate as ws

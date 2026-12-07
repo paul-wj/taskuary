@@ -7,11 +7,12 @@ except the ones in PLANNED, which fail loudly so a misconfig is visible on the t
 of silently absent. Building a planned type = one ~15-line function + its REGISTRY entry, and
 taking it out of PLANNED - PRs welcome.
 """
-import contextlib, contextvars, hashlib, io, json, os, re, sqlite3, threading, time
+import contextlib, contextvars, functools, hashlib, io, json, os, re, sqlite3, threading, time
 from datetime import datetime, timedelta
 from loguru import logger
-from . import aiusage, apireads, spawn
+from . import aiusage, apireads, apiwrites, spawn
 from .timewords import ago_m, plural, span
+from . import shipped
 
 PLANNED = [
            # systems of record. Intacct is BUILT (see run_intacct); the rest are named because
@@ -91,8 +92,7 @@ def ro_sqlite(path: str):
     the spec says, and DDL autocommits - a metric spec that said DROP TABLE dropped it (audit 2026-09-02)."""
     from pathlib import Path
     p = Path(path).expanduser().resolve()
-    if is_taskuary_private(p):
-        raise RuntimeError('the Taskuary database is not a report source')
+    if is_taskuary_private(p): raise RuntimeError(NOT_A_SOURCE)
     return sqlite3.connect(f'{p.as_uri()}?mode=ro', uri=True)
 
 
@@ -104,13 +104,17 @@ def ro_sqlite(path: str):
 # rotated `taskuary.<date>.log` files sat open beside it - every one of those is on a live
 # install today, and each holds what the blocked name holds (review of #47).
 _PRIVATE_HOME = ('taskuary.db*', 'config*.toml', '*.token', 'taskuary*.log')
+NOT_A_SOURCE = "Taskuary's own files and the places sign-ins are kept are not a report source"
 
 
 def is_taskuary_private(path) -> bool:
-    """True for the install's own credential files, not for a file the owner dropped alongside them."""
+    """True for the install's own credential files, not for a file the owner dropped alongside them - and for the places sign-ins are kept
+    (floor.signin: ~/.ssh, ~/.aws, .git-credentials ...), the one list every road reads: the shell and the file tools never read them, and a
+    local_file, sqlite or database card pointed there read them as a report source (the permission audit, 2026-12-06)."""
     from fnmatch import fnmatch
     from pathlib import Path
-    from . import config
+    from . import config, floor
+    if floor.signin(path): return True
     p = Path(path).expanduser().resolve()
     root = config.home().resolve()
     if p == root: return True
@@ -130,6 +134,8 @@ CONNECTION_KEYS = frozenset({'base_url', 'site', 'account', 'gateway', 'server',
                              # a tool call carrying its own share/root would walk straight out of the
                              # folder the owner configured, which is the whole authority of those cards.
                              'share', 'root', 'port', 'hostkey', 'private_key',
+                             'vault',       # ...and an Obsidian card's folder: a call naming its own read any folder's notes as that card
+
                              '_card',       # a tracker's whole card, secret and all (trackers.connection) - only ever the saved one
                              # ...and where a keyed read's sign-in goes (apireads.json, nosql.py, 2026-11-08): a tool call naming its own token URL,
                              # tenant or connection string would carry the card's secret to an address the owner never typed
@@ -140,20 +146,23 @@ CONNECTION_KEYS = frozenset({'base_url', 'site', 'account', 'gateway', 'server',
                              'cmd', 'env',
                              # ...and a SQL Server card's other ways to say where (mssql.py, round 5): a tool call's `dsn` opened any database
                              # file on this computer - Taskuary's own, every card's secret in it - and `driver` or `auth` rewrote the string
-                             'dsn', 'driver', 'auth'})
+                             'dsn', 'driver', 'auth'}
+                            # ...and a keyed API card's address kept under a name of its own (apireads.json `host_field`: Shopify's `shop`):
+                            # a tool call naming its own shop sent the card's token to a host of the caller's choosing
+                            | {r['host_field'] for r in apireads.table().values() if r.get('host_field')})
 # ...save where one of those names is the executor's WHAT: a page reader's `url` is the page it reads (its key goes to its own provider,
 # never there) - stripped, run_system {"type": "reader", "url": ...} answered "no url to read" every time
 # ...and a QuickBooks bill's `account` is the expense account it posts to: stripped, every agent's bill answered "no expense account given"
 ASKED = {'reader': {'url'}, 'firecrawl': {'url'}, 'scrapingbee': {'url'}, 'quickbooks_bill': {'account'}, 'quickbooks_expense': {'account'}}
 # ...and the other way: where a name that is a WHAT elsewhere (a Redis or Robinhood call's `args`) is the card's own place - an MCP stdio
 # server's `args` are its command line; the tool's own arguments are `tool_args`
-PLACED = {'mcp': {'args'}}
+PLACED = {'mcp': {'args'}, 'reader': {'reader_backend'}}
 def query_only(body: dict) -> dict:
     """The body minus every connection field - what an agent may say about a tool call. `_write` goes too: whether a
     query may commit is the card's Authority (tools/run) or the owner's approval, never the caller's say-so."""
     t = str((body or {}).get('type') or '')
     keep, drop = ASKED.get(t, set()), PLACED.get(t, set())
-    return {k: v for k, v in (body or {}).items() if (k not in CONNECTION_KEYS or k in keep) and k not in drop and k != '_write'}
+    return {k: v for k, v in (body or {}).items() if (k not in CONNECTION_KEYS or k in keep) and k not in drop and k not in ('_write', '_hand')}
 
 
 def run_sqlite(cfg):
@@ -166,8 +175,9 @@ def run_sqlite(cfg):
 
 
 def run_mssql(cfg):
-    """{"server", "database", "auth", "username", "password", "driver", "query", "max_rows"} -
-    see mssql.py. Configure the connection entirely from the Connections tab."""
+    """{"query": "SELECT TOP 5 name FROM sys.tables", "max_rows": 200} - one read-only T-SQL query on the server and database the card
+    names, signed in as the card says; its rows come back. The connection ("server", "database", "auth", "username", "password",
+    "driver") is the card's, set on the Connections tab - see mssql.py."""
     from .mssql import run_report
     return run_report(cfg)
 
@@ -276,21 +286,12 @@ def agent_failed(out: str) -> tuple:
     return (m.group(1).strip() or 'the agent said the run failed'), '\n'.join(lines[:-1]).strip()
 
 
-AGENT_SYSTEM = ('You are running a SCHEDULED REPORT for a busy operator. Do exactly what the instruction '
-                'says - use your tools, read what you need to read - and then answer with the report itself: '
-                'plain text or markdown, concrete (numbers, names, dates, deltas), no preamble and no '
-                'questions back. If something the instruction asks about cannot be found, say so in the report. '
-                # THE RESULT LEADS (the owner, 2026-09-25: "don't care what happened ... main report should be the result"):
-                # a trending report opened with a table of the fetches and searches it made, and the list itself came second
-                'The result comes FIRST - what the instruction asked for, whole. How you got it (the fetches, searches and '
-                'cross-checks) goes LAST, under one short "How I got this" heading, or not at all.'
-                # THE AGENT SAYS WHEN IT FAILED (the owner, 2026-10-11: "everything should be ai"): a phrase list used to
-                # decide that an answer mentioning "rate limit" or "unable to fetch" was the story of a failed run, and a
-                # real short report about a vendor's rate limits filed as FAILED. The agent knows whether it reached its source.
-                ' If you could NOT do what the instruction asks - a tool or source was refused, unavailable or rate-limited, '
-                'so the report would be about the failure instead of the subject - end with one last line, exactly: '
-                f'{FAILED_MARK} <one sentence: what stopped you>. A report that did its job never writes that line, '
-                'even when its subject is outages, limits or errors.')
+# THE RESULT LEADS (the owner, 2026-09-25: "don't care what happened ... main report should be the result"):
+# a trending report opened with a table of the fetches and searches it made, and the list itself came second
+# THE AGENT SAYS WHEN IT FAILED (the owner, 2026-10-11: "everything should be ai"): a phrase list used to
+# decide that an answer mentioning "rate limit" or "unable to fetch" was the story of a failed run, and a
+# real short report about a vendor's rate limits filed as FAILED. The agent knows whether it reached its source.
+AGENT_SYSTEM = shipped.prompt('reports-agent', failed_mark=FAILED_MARK)
 
 
 def _outline(body: str) -> str:
@@ -856,8 +857,7 @@ def run_local_file(cfg):
     A folder lists what is in it, newest first, which answers "did today's export arrive?"."""
     import json as _json
     p = _newest(cfg['path'], cfg.get('pick'))
-    if is_taskuary_private(p):
-        raise RuntimeError('the Taskuary home is not a report source')
+    if is_taskuary_private(p): raise RuntimeError(NOT_A_SOURCE)
     lim, mine = row_limit(cfg)
     if p.is_dir():
         rows = sorted(({'name': f.name, 'bytes': f.stat().st_size,
@@ -907,15 +907,18 @@ def _research(name):
     def run(cfg):
         from . import research
         return getattr(research, f'run_{name}')(cfg)
-    run.__doc__ = f'research.run_{name} - see taskuary/research.py'
+    from . import research
+    run.__doc__ = getattr(research, f'run_{name}').__doc__          # ...its own words, which find_tools hands as its manual (docsync.tool_fields)
     return run
 
 
 def _calendar(cfg):
+    """{"days": 7} - the owner's busy times for the next N days (default 14), every calendar the cards can reach. Read-only."""
     from .calendar import run_calendar
     return run_calendar(cfg)
 
 
+TRACKERS, TRACKER_VERBS = ('jira', 'monday', 'linear'), ('item', 'projects', 'comment', 'move', 'assign', 'close')     # trackers.NAMES, VERBS
 def _lazy_tracker(t):
     def run(cfg):
         from .trackers import run as tracker
@@ -986,6 +989,8 @@ REGISTRY = {'sqlite': run_sqlite, 'mssql': run_mssql, 'database': run_database,
             **{e: _lazy('nosql', f'run_{e}') for e in ('mongodb', 'redis', 'neo4j')},       # reads only, each engine its own way (nosql.py)
             # a vendor's REST API read with a key, one row each in apireads.json; and DynamoDB's reads on its own card's keys
             **{f'{t}_read': _lazy('apireads', 'runner')(t) for t in apireads.types()},
+            # ...and the same key's writes, only where the row lists them - a write, so an agent's waits for his press (apiwrites.py)
+            **{apiwrites.rtype(t): _lazy('apiwrites', 'runner')(t) for t in apiwrites.types()},
             'dynamodb': _lazy('aws', 'run_dynamodb'),
             'obsidian_read': _lazy('obsidian', 'run'),        # an Obsidian vault: a folder of notes on this computer, read where it lies
             # treg over its hosted MCP: search the catalogue (free), then call one endpoint.
@@ -1008,6 +1013,7 @@ REGISTRY = {'sqlite': run_sqlite, 'mssql': run_mssql, 'database': run_database,
             'linkedin_post': _lazy('linkedin', 'run_linkedin_post'),
             'github_issue': _lazy('github', 'run_github_issue'),     # a new issue, on the owner's press (github.run_github_issue)
             'github_issues': _lazy('github', 'run_github_issues'), 'github_close': _lazy('github', 'run_github_close'),
+            'github_repos': _lazy('github', 'run_github_repos'),     # ...the repositories its token reaches
             # Robinhood over its hosted MCP: the manifest, the reads, and the one write.
             # The write is registered like QuickBooks' bill - PROPOSED on a card narrowed to read, run at FULL.
             'robinhood_tools': _lazy('robinhood', 'run_robinhood_tools'),
@@ -1092,9 +1098,9 @@ REGISTRY = {'sqlite': run_sqlite, 'mssql': run_mssql, 'database': run_database,
             'handbook_vote': _lazy('handbook', 'run_handbook_vote'),
             'hub_search': _lazy('hub', 'run_hub_search'), 'hub_write': _lazy('hub', 'run_hub_write'),
             'hub_vote': _lazy('hub', 'run_hub_vote'), 'hub_comment': _lazy('hub', 'run_hub_comment'),
-            # write-back to the trackers (trackers.py): comment, move, assign, close - each reaches people, so an agent's waits for a press
-            **{t: _lazy_tracker(t) for t in ('jira_comment', 'jira_move', 'jira_assign', 'jira_close', 'monday_comment', 'monday_move',
-                                             'monday_assign', 'monday_close', 'linear_comment', 'linear_move', 'linear_assign', 'linear_close')},
+            # the trackers (trackers.py): an item read, and the write-back - comment, move, assign, close - each reaching people, so an agent's
+            # waits for a press
+            **{f'{t}_{v}': _lazy_tracker(f'{t}_{v}') for t in TRACKERS for v in TRACKER_VERBS},
             # files in and files out (files.py): the network share and the SFTP server. The first
             # connectors here that can PUT a file somewhere - reads reuse run_local_file's parsers,
             # writes are proposal-gated below scope 'write' like a bill.
@@ -1127,47 +1133,30 @@ def executor_for(type_name):
         )
     return executor
 
-# Which connector CARD owns each executor type: the s3/cloudwatch types run on the aws
-# card's keys, the blob/logs types on the azure card's app - roles and creds resolve there.
-CARD_OF = {'postgresql': 'postgresql', 'mysql': 'mysql', 'clickhouse': 'clickhouse', 'snowflake': 'snowflake', 'bigquery': 'bigquery',
-           'cockroachdb': 'cockroachdb', 'oracle': 'oracle', 'duckdb': 'duckdb', 'dynamodb': 'dynamodb', 'mongodb': 'mongodb', 'redis': 'redis', 'neo4j': 'neo4j', 'obsidian_read': 'obsidian',
-           **{f'{t}_read': t for t in apireads.types()}, 
-           'treg_tools': 'treg', 'treg_search': 'treg', 'treg_call': 'treg',
-           'linkedin_me': 'linkedin', 'linkedin_post': 'linkedin', 'github_issue': 'github', 'github_issues': 'github', 'github_close': 'github',
-           'bluesky_me': 'bluesky', 'bluesky_timeline': 'bluesky', 'bluesky_post': 'bluesky',
-           'mastodon_me': 'mastodon', 'mastodon_timeline': 'mastodon', 'mastodon_post': 'mastodon', 'reddit_post': 'reddit', 'x_post': 'x',
-           's3_object': 'aws', 'cloudwatch_logs': 'aws', 'azure_blob': 'azure', 'azure_logs': 'azure', 'calendar': 'outlook',
-           'entra_users': 'azure', 'entra_groups': 'azure', 'entra_signins': 'azure', 'entra_licenses': 'azure',
-           'intacct_fields': 'intacct', 'intacct_create': 'intacct', 'intacct_update': 'intacct',
-           'sharepoint_list': 'sharepoint', 'sharepoint_file': 'sharepoint', 'sharepoint_save': 'sharepoint', 'onedrive_save': 'outlook',
-           'smb_read': 'smb_file', 'smb_write': 'smb_file', 'smb_move': 'smb_file',
-           'sftp_list': 'sftp', 'sftp_get': 'sftp', 'sftp_put': 'sftp', 'sftp_move': 'sftp',
-           'quickbooks_vendors': 'quickbooks', 'quickbooks_accounts': 'quickbooks', 'quickbooks_bill': 'quickbooks', 'quickbooks_expense': 'quickbooks',
+# WHICH CONNECTOR CARD OWNS EACH EXECUTOR TYPE - roles and creds resolve there. One rule: the card its name is (`postgresql`), else the card
+# its name begins with (`robinhood_read` on robinhood, `jira_item` on jira: robinhood's three were named for no card, and its agent's read
+# looked for a card of type robinhood_read). Only the ones named apart from their card are listed: the s3/cloudwatch types run on the aws
+# card's keys, the blob/logs and Entra types on the azure card's app.
+CARD_OF = {'s3_object': 'aws', 'cloudwatch_logs': 'aws', **{t: 'azure' for t in ('entra_users', 'entra_groups', 'entra_signins', 'entra_licenses')},
+           'calendar': 'outlook', 'onedrive_save': 'outlook', **{t: 'smb_file' for t in ('smb_read', 'smb_write', 'smb_move')},
            'zoho_monthly_invoices': 'zoho_invoice',
            **{t: 'amazon_sp' for t in ('amazon_report', 'amazon_sales_traffic', 'amazon_orders', 'amazon_inventory', 'amazon_settlement', 'amazon_marketplaces', 'amazon_business_transactions', 'amazon_invoice_pdf')},
-           **{t: 'stripe' for t in STRIPE_TYPES},
-           'teller_accounts': 'teller', 'teller_transactions': 'teller', 'teller_balances': 'teller', 'teller_spend': 'teller',
-           'simplefin_accounts': 'simplefin', 'simplefin_transactions': 'simplefin',
-           'simplefin_balances': 'simplefin', 'simplefin_spend': 'simplefin',
-           'coingecko_prices': 'coingecko', 'fx_rates': 'frankfurter',
-           'alchemy_prices': 'alchemy', 'alchemy_wallet': 'alchemy',
-           'yahoo_quotes': 'yahoo', 'yahoo_history': 'yahoo',
-           'edgar_filings': 'sec_edgar', 'edgar_facts': 'sec_edgar',
-           'td_quotes': 'twelvedata', 'td_indicator': 'twelvedata', 'av_quotes': 'alphavantage',
-           'fred_series': 'fred',
-           'finnhub_quotes': 'finnhub', 'finnhub_news': 'finnhub', 'finnhub_earnings': 'finnhub', 'finnhub_insiders': 'finnhub',
-           'polygon_bars': 'polygon', 'polygon_snapshot': 'polygon',
-           'tiingo_history': 'tiingo', 'tiingo_news': 'tiingo', 'marketstack_eod': 'marketstack', 'eodhd_eod': 'eodhd',
-           'fmp_fundamentals': 'fmp', 'fmp_ratios': 'fmp',
-           'alpaca_quotes': 'alpaca', 'alpaca_bars': 'alpaca',
-           'markets_screen': 'screen',
-           'kb_search': 'knowledge', 'kb_reindex': 'knowledge',
-           'kling_video': 'kling', 'runway_video': 'runway_image',     # Runway's video spends the same key as its pictures
-           'handbook_search': 'handbook', 'handbook_write': 'handbook', 'handbook_vote': 'handbook',
-           'hub_search': 'handbook', 'hub_write': 'handbook', 'hub_vote': 'handbook', 'hub_comment': 'handbook',
-           **{f'{t}_{v}': t for t in ('jira', 'monday', 'linear') for v in ('comment', 'move', 'assign', 'close')}}
+           'fx_rates': 'frankfurter', 'edgar_filings': 'sec_edgar', 'edgar_facts': 'sec_edgar', 'td_quotes': 'twelvedata', 'td_indicator': 'twelvedata',
+           'av_quotes': 'alphavantage', 'markets_screen': 'screen', 'kb_search': 'knowledge', 'kb_reindex': 'knowledge',
+           'runway_video': 'runway_image',     # Runway's video spends the same key as its pictures
+           **{t: 'handbook' for t in ('hub_search', 'hub_write', 'hub_vote', 'hub_comment')}}
 
-def card_of(t): return CARD_OF.get(t, t)
+@functools.cache
+def _card_types() -> frozenset:
+    from .store import DEFAULT_ROLES
+    from .connectorcatalog import cards
+    return frozenset(DEFAULT_ROLES) | {c['type'] for c in cards()}
+
+@functools.cache
+def card_of(t):
+    if not t or t in CARD_OF: return CARD_OF.get(t, t)
+    if t in (types := _card_types()): return t
+    return max((t[:i] for i, ch in enumerate(t) if ch == '_' and t[:i] in types), key=len, default=t)
 
 
 def _connector(store, typ, connector_id=None, with_secret=False):
@@ -1411,6 +1400,7 @@ CONNECTION_OF = {'mssql': mssql_connection, 'winrm': winrm_connection, 'database
                  'robinhood_order': robinhood_connection,
                  'linkedin_me': linkedin_connection, 'linkedin_post': linkedin_connection,
                  'github_issue': github_connection, 'github_issues': github_connection, 'github_close': github_connection,
+                 'github_repos': github_connection,
                  'bluesky_me': bluesky_connection, 'bluesky_timeline': bluesky_connection,
                  'bluesky_post': bluesky_connection,
                  'mastodon_me': mastodon_connection, 'mastodon_timeline': mastodon_connection,
@@ -1424,6 +1414,7 @@ CONNECTION_OF = {'mssql': mssql_connection, 'winrm': winrm_connection, 'database
                  'obsidian_read': lambda store, connector_id=None: _card(store, 'obsidian', 'api_key', connector_id),     # its vault folder
                  **{f'{t}_read': _read_card(t) for t in apireads.types()
                     if t not in apireads.BORROWED},
+                 **{apiwrites.rtype(t): _read_card(t) for t in apiwrites.types()},
                  'azure': azure_connection, 'azure_blob': azure_connection, 'azure_logs': azure_connection,
                  'entra_users': azure_connection, 'entra_groups': azure_connection,
                  'entra_signins': azure_connection, 'entra_licenses': azure_connection,
@@ -1442,12 +1433,14 @@ CONNECTION_OF = {'mssql': mssql_connection, 'winrm': winrm_connection, 'database
                  **{t: smb_connection for t in ('smb_read', 'smb_write', 'smb_move')},
                  **{t: sftp_connection for t in ('sftp_list', 'sftp_get', 'sftp_put', 'sftp_move')},
                  'markets_screen': _screen_connection,
-                 **{f'{t}_{v}': _tracker_connection(t) for t in ('jira', 'monday', 'linear') for v in ('comment', 'move', 'assign', 'close')}}
+                 **{f'{t}_{v}': _tracker_connection(t) for t in TRACKERS for v in TRACKER_VERBS}}
 
 
 # Report types whose data IS the store - they reach no further than the local database, so they
 # can neither be slow nor unreachable. Everything else dials out: a SQL box, an API, a share.
 # run_due_reports runs these FIRST for that reason, so keep the two uses of this list together.
+# What any call reads with no card: Taskuary's own certified figures (semantic.py), facts every agent is told to fetch with run_system
+OWN_RECORDS = ('metric', 'metric_check')
 STORE_BACKED = ('onedrive_save', 'taskuary', 'taskuary_data', 'dashboard', 'digest', 'evening_inbox', 'automate', 'assistant', 'agent', 'calendar', 'kb_search', 'kb_reindex',
                 'metric', 'metric_check', 'handbook_search', 'handbook_write', 'handbook_vote',
                 'hub_search', 'hub_write', 'hub_vote', 'hub_comment', 'image_generate',
@@ -1463,6 +1456,7 @@ def gate(store, cfg: dict) -> None:
     # A REPORT READS (2026-10-25): a comment or a move on a tracker reaches people, and a schedule is nobody's press
     from .trackers import TYPES
     if t in TYPES: raise RuntimeError(f'{t} writes to a tracker - it runs only as a proposal you approve on a task, never as a report source')
+    if t in map(apiwrites.rtype, apiwrites.types()): raise RuntimeError(f'{t} writes to {card_of(t)} - it runs only on your press on a task, never as a report source')
     if t in STORE_BACKED or not (c := _connector(store, card_of(t), cfg.get('connector_id'))): return
     if not c.get('Active'): raise RuntimeError(f'the {card_of(t)} connection is off - turn it on under Connections')
     from . import scopes
@@ -1479,20 +1473,11 @@ def resolve_cfg(store, cfg: dict) -> dict:
     return cfg
 
 
-AI_SYSTEM = ('You summarize scheduled report data for a busy operator. Follow the operator '
-             'instruction exactly. Be concise and concrete: numbers, names, deltas. Plain text only. '
-             'The data may be a CAPPED slice of a larger result (the headline says so, and the rows '
-             'may be cut mid-way) - never describe a capped or truncated slice as complete, and say '
-             'plainly when something the instruction asks about is not present in the rows you got.')
+AI_SYSTEM = shipped.prompt('reports-summary')
 
 # The rows come back as a spreadsheet, and as a chart only when the answer asks for one (artifacts.chart_asked): the model that
 # just read every row knows whether a picture answers the instruction, and which column is the measure.
-CHART_SYSTEM = ('\n\nA bar chart of the rows is drawn for the reader only if ONE column is a '
-                'measure worth plotting and you end your answer with a single line:\n'
-                'CHART: <value column> | <label column> | <short chart title>\n'
-                'Use the exact column names from the data. Omit the line entirely when the rows are '
-                'not worth plotting (no measure, one row, or every value the same) - a chart of '
-                'nothing is worse than no chart.')
+CHART_SYSTEM = shipped.prompt('reports-chart')
 
 
 def source_label(sub: dict, i: int) -> str:
@@ -1507,6 +1492,10 @@ def source_label(sub: dict, i: int) -> str:
 # cut copy, the work handed back with no Trust in sight. The instruction is his typed line and the report is data he set up; an outsider's
 # words inside its rows stay fenced as data by the source fence, as for any own-system read of mail.
 OWN_DATA = ('taskuary_data', 'dashboard', 'evening_inbox')
+# ...and OF THOSE, THE ONES THAT RETELL HIS OWN MAIL AND TASKS (the owner's 10-day Advisor read, 2026-11-29: the digest, the end-of-day checkup and
+# the at-a-glance dashboard were read as "parts of his work" - the Advisor pitched fixes to Taskuary and trusted a digest's "still open" over the
+# task the owner had closed). A second-hand copy of facts read first-hand elsewhere; a report on one of his systems is first-hand
+RETELLS_THE_HUB = ('digest', 'evening_inbox', 'taskuary', 'taskuary_data', 'dashboard')
 
 def own_default(t) -> bool:
     from .connectorcatalog import by_type, own_groups
@@ -1518,10 +1507,25 @@ def is_own(sub: dict) -> bool:
     if sub.get('type') in STORE_BACKED and sub.get('type') not in OWN_DATA: return False
     return own_default(sub.get('type')) if v is None or v == '' else v is True or str(v).lower() in ('1', 'true', 'on', 'yes')
 
-def built_from(cfg: dict) -> list:
+def built_from(cfg: dict, store=None) -> list:
     "[{type, label, own}] - the sources one run reads, as render_report picks them, recorded on its row so its trust is provenance."
+    if cfg.get('type') == 'assistant': return monitor_reads(cfg, store)
     subs = [s for s in (cfg.get('sources') or []) if s.get('type')] or [cfg]
     return [{'type': s.get('type') or 'rest', 'label': source_label(s, i), 'own': is_own(s)} for i, s in enumerate(subs, 1)]
+
+# A MONITOR (type 'assistant', the owner 2026-11-27: "it says no trust on own system") reads the systems written on it (`watch_sources`), the
+# saved reports it names (`watch_source_ids`) and, where it ticks one, Taskuary's blocks - everyone's mail, never his system. Its ideas carry
+# its id in their key (report:<id>:idea:...), so one raised from his own database is as trusted as that database (origin.cites)
+MAIL = {'type': 'taskuary', 'label': 'your mail and tasks', 'own': False}
+def monitor_reads(cfg: dict, store) -> list:
+    from .assistant import _ids, _inline
+    from . import assistantblocks as blk
+    def saved(i):
+        try: c = json.loads((store.get_source(i) or {}).get('ConfigJson') or 'null') if store else None
+        except (ValueError, TypeError): c = None
+        return built_from(c) if isinstance(c, dict) and c.get('type') != 'assistant' else [{'type': 'report', 'label': f'saved report {i}', 'own': False}]
+    out = (built_from({'sources': ws}) if (ws := _inline(cfg.get('watch_sources'))) else []) + [x for i in _ids(cfg.get('watch_source_ids')) for x in saved(i)]
+    return out + ([MAIL] if store is None or blk.reads_taskuary(blk.resolve(store, cfg)) else [])
 
 
 # the sources that put files on a run as they read (`_files`, render_report) - only these are handed the list, so no other
@@ -1636,7 +1640,8 @@ def judge_for(store, cfg: dict, default_llm, learned: str = ''):
     if not pick: return default_llm
     cid = pick[10:] if pick.startswith('connector:') else ''
     row = store.get_connector(int(cid)) if cid.isdigit() else None
-    if not row or row['Type'] != 'typesafe':
+    from . import decide
+    if not row or not decide.is_decision(row['Type']):
         # An ordinary brain picked for this job answers the same booleans through the same prompt.
         # It comes back wearing the judge's contract rather than as a raw brain, so `decide_for`
         # never has to guess which of the two kinds of thing it was handed.
@@ -1649,18 +1654,17 @@ def judge_for(store, cfg: dict, default_llm, learned: str = ''):
 
     def judge(state: str, ask: list, cfg_: dict):
         """None means this judge did not answer, which `decide` turns into an unjudged run."""
-        from . import jev
         full = store.get_connector(row['ConnectorId'], with_secret=True)
         # The instruction says what the decision IS and how to read the run; the criterion stays the
         # owner's own sentence, word for word, so `see the prompt` shows what is actually sent.
         # ...and for the lines that would make a task or ring the owner, what they said they do not care about (judge_memory)
         qs = {l: (f'Decide whether to {LINE_SAYS[l]}. {EVIDENCE_RULE}' + (memory_rule(learned) if l in ('triage', 'alert') else ''),
                   route_of(cfg_, l)[1]) for l in ask}
-        try: got = jev.ask(full['Secret'] or '', state, qs)
+        try: got = decide.ask_card(full, state, qs)
         except Exception as e:
             logger.warning(f'the routing judge failed, so the run reaches the owner: {e}')
             return None
-        # the probability is recorded and not thresholded twice - jev.YES already picked the line,
+        # the probability is recorded and not thresholded twice - decide.YES already picked the line,
         # and a second knob here would be the confidence gate this deliberately does not have
         logger.info('routing judge: ' + ', '.join(f'{l}={p:.2f}' for l, (_b, p) in got.items()))
         return {l: b for l, (b, _p) in got.items()}
@@ -2098,30 +2102,6 @@ def is_due(cfg: dict, last_polled, startup: bool = False) -> bool:
         from .workflows import is_workflow
         return (now >= due and last < due) or (is_workflow(cfg) and last < due - timedelta(days=1))
     return False
-
-
-def findings_target(store, msg: dict) -> dict:
-    """Where a report-born task's FINDINGS go when the agent is done, or {} for the default.
-
-    The default is the Timeline and nowhere else, deliberately: a report is not a person, it is
-    not waiting to hear anything, and mailing our own internal wrap-up back to whatever produced
-    the numbers is the exact failure TQ-0252 was (an internal note posted to a robot's inbox).
-    So when a report's task closes, the report lands on the task and stops there - unless the
-    owner has said otherwise on that report's card, which is what deliver_findings is: a channel
-    and an address they chose, for the one case where somebody genuinely does want telling."""
-    if (msg or {}).get('Channel') != 'report': return {}
-    cid = str(msg.get('ConversationId') or '')
-    sid = cid.split(':', 1)[1] if cid.startswith('report:') else ''
-    src = next((s for s in store.list_sources(active_only=False) if str(s.get('SourceId')) == sid), None)
-    if not src: return {}
-    try: cfg = json.loads(src.get('ConfigJson') or '{}')
-    except ValueError: return {}
-    d = cfg.get('deliver_findings') or {}
-    if not (isinstance(d, dict) and d.get('to')): return {}
-    from .outbound import can_reply
-    ch = d.get('channel') or 'email'
-    if not can_reply(store, ch): return {}
-    return {'channel': ch, 'to': d['to'], 'subject': f"{cfg.get('title') or src.get('Address')} - what we found"}
 
 
 LAST_RUN = 'report_last_run:'      # setting per source: what its last run did (the Reports tab shows it)
@@ -2631,15 +2611,9 @@ def read_result(head: str, body: str, failed: bool = False, found: int = None) -
 
 
 # The one rule that keeps a judge honest, said ONCE for both roads (chat judge and decision model).
-EVIDENCE_RULE = ('Judge only what the run actually came back with. If it does not say a thing, that '
-                 'thing did not happen.')
+EVIDENCE_RULE = shipped.prompt('reports-evidence')
 
-JUDGE_SYSTEM = (
-    'A scheduled report has just run. Decide where its result goes.\n\n'
-    'Answer EVERY question below, one per line, in exactly this form:\n'
-    'NAME: yes|no\n\n'
-    + EVIDENCE_RULE +
-    ' Write nothing else - no reason, no preamble, no summary, no closing line.\n\nThe questions:\n')
+JUDGE_SYSTEM = shipped.prompt('reports-judge', evidence_rule=EVIDENCE_RULE)
 
 
 def judge_prompt(cfg: dict) -> str:
@@ -2778,8 +2752,8 @@ def send_alert(store, src: dict, cfg: dict, why: str, head: str, body: str) -> d
     mid = store.add_message({
         'ExternalId': f'alert:{src["SourceId"]}:{stamp}', 'ConversationId': f'report:{src["SourceId"]}',
         'Channel': ch, 'SourceName': title, 'Subject': subj, 'FromName': 'Taskuary', 'SentAt': stamp,
-        'BodyText': text, 'Direction': 'out', 'Status': 'sent'})
-    sent = outbound.send_out(store, ch, to, subj, text)
+        'BodyText': text, 'Direction': 'out', 'Status': 'draft'})
+    sent = _sent_out(store, mid, ch, to, subj, text, 'the alert')
     store.add_route(mid, None, 'send', None, f'alert - {why}; sent to {", ".join(to) or "nobody"} on {ch}', [], 'report')
     store.audit('message', mid, 'alert_sent', 'report', 'agent', {'to': to, 'channel': ch, 'why': why})
     return {'message_id': mid, 'why': why, 'sent': sent}
@@ -2816,6 +2790,12 @@ def expire_previous_runs(store, src: dict, cfg: dict, mid: int) -> list:
             else: retired.append(r['MessageId'])
     if retired: logger.info(f"reports: {cfg.get('title') or src['Address']} superseded {len(retired)} earlier run(s)")
     return retired
+def superseded(store, mids) -> set:
+    """The runs among `mids` a newer run of their report retired (expire_previous_runs, settled by the report itself): off the rail, and
+    what search finds is the run that stands (the whole-app walk, 2026-12-02: a dashboard's old numbers in search, its new ones on the rail)."""
+    keys = [f'report:{m}' for m in mids]
+    if not keys: return set()
+    return {int(r['Key'][7:]) for r in store._rows(f"SELECT Key FROM funnel_state WHERE By='report' AND Status='done' AND Key IN ({','.join('?' * len(keys))})", keys)}
 
 
 def _deliver(store, src: dict, cfg: dict, title: str, subject: str, body: str, mid=None) -> str | None:
@@ -2911,15 +2891,20 @@ def deliver_report(store, src: dict, cfg: dict, subject: str, body: str) -> dict
                         f'outbound report waiting for you - approve on the task and it goes to {who}', [], 'report')
         store.audit('message', mid, 'outbound_drafted', 'report', 'agent', {'to': to, 'channel': d.get('channel')})
         return {'gate': 'review', 'message_id': mid, 'to': to}
-    from . import outbound
-    sent = outbound.send_out(store, d.get('channel') or 'email', to, subj, body)
-    if not isinstance(sent, dict) or not sent.get('channel'):
-        raise outbound.UncertainDelivery('the provider returned no delivery receipt for the report')
-    store.set_message_status(mid, 'sent')
+    sent = _sent_out(store, mid, d.get('channel') or 'email', to, subj, body, 'the report')
     store.add_route(mid, None, 'send', None,
                     f'sent automatically to {who} - this report is set to send without review', [], 'report')
     store.audit('message', mid, 'outbound_sent', 'report', 'agent', {'to': to, 'channel': sent.get('channel')})
     return {'gate': 'auto', 'message_id': mid, 'sent': sent}
+
+
+def _sent_out(store, mid: int, ch: str, to, subj: str, body: str, what: str) -> dict:
+    "Send the outbound line `mid` keeps as a draft; it reads sent only on the provider's receipt - a refused send leaves no 'sent' row."
+    from . import outbound
+    sent = outbound.send_out(store, ch, to, subj, body)
+    if not isinstance(sent, dict) or not sent.get('channel'): raise outbound.UncertainDelivery(f'the provider returned no delivery receipt for {what}')
+    store.set_message_status(mid, 'sent')
+    return sent
 
 
 def _own_data(src: dict) -> bool:

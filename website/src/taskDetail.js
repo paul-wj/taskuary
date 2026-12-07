@@ -1,3 +1,5 @@
+import { noteChat } from "./chatRows.js";
+import { noteStatus, statusOf } from "./railStatus.js";
 // SWAP, NEVER CLEAR (the 2026-10-19 UI walk, G8): a task view put on the table mounted empty and asked for its task only then, so
 // between the press and the answer the canvas held a bordered shell with a spinner and the row held a lone Next - 2-9 frames on
 // every Next, rail click and search pick - before the task and its buttons arrived together. The read is asked for EARLIER, where
@@ -19,27 +21,26 @@ export const prefetchTask = (api, tid) => {
   readTerms(api);
   if (fresh(e)) return e.p;
   const rec = { at: now(), data: null, p: null }, asked = rec.at;
+  // ONE READ OPENS IT (the owner, 2026-12-03: "opening a task is just loading a transcript. There should not be anything else"): its header
+  // facts, its chat as the log keeps it and its agent's state come back as one answer (server task_open) - three reads asked side by side
+  // queued on the server's store, and its chat drew only once the last of them landed. The view draws all three on its first frame and asks
+  // none of them again while this read is the newest word (openRead)
+  const all = api.get(`/api/tasks/${id}/open`).then(({ data }) => data || {});
   // ...a GOAL's steps with it: they were read only after the view mounted, and "no steps yet" stood over a goal with five (G8)
-  rec.p = api.get(`/api/tasks/${id}`).then(({ data }) => {
+  rec.p = all.then(({ task: data, conversation: conv }) => {
+    if (!data?.task) throw new Error("no task");
+    if (Array.isArray(conv?.items)) noteChat(id, conv.items);      // ...its settled cards' reviews ride on its chat (chatRows), told first
     rec.data = data; noteRead(id, data, asked);
-    if (data?.task?.DoneWhen) api.get(`/api/tasks/${id}/steps`).then(({ data: d }) => { rec.steps = d?.steps || []; }).catch(() => {});
+    if (data.task.DoneWhen) api.get(`/api/tasks/${id}/steps`).then(({ data: d }) => { rec.steps = d?.steps || []; }).catch(() => {});
     return data;
   }).catch(() => { if (held.get(id) === rec) held.delete(id); return null; });
-  // ...AND ITS CHAT WITH IT (the owner's rule: never a blank beat - seen 2026-11-11: a task opened for the first time drew its header and its
-  // box over an empty chat for a quarter of a second, while the list was read only once the view had mounted)
   // ...stamped with when it was ASKED: the chat draws whichever list was asked last, this or its own (GeneralWorkspace newerList)
-  const conv = api.get(`/api/tasks/${id}/conversation`).then(({ data }) => { if (Array.isArray(data?.items)) rec.conv = Object.assign(data, { _at: asked }); }).catch(() => {});
-  // ...AND WHAT ITS CHAT STANDS ON (recorded 2026-11-12 on every rail click, Next and Back: the task's header over a spinner for up to a
-  // second - list in hand, the chat drew nothing until its own read of the agent's state had landed)
-  // ...and a view mounted before it landed waits for it rather than its own read beside it (aheadChat; recorded 2026-11-12 on the built
-  // app: a rail row clicked straight away drew its head, then 830 ms of spinner where the chat goes - the read asked at the press had
-  // landed half-way through, and only the view's own later one was drawn)
-  // ...and once it has ANSWERED it is no longer ahead, whatever it said: a coding task has no chat read (422), and its "still on the way" held
-  // every Next onto it in the loading frame for a beat, then faded its page in (the rail walk, 2026-11-12)
-  // ...AND ITS LIST IS PART OF IT (the bug hunt, 2026-11-12: a job just made opened its head over an empty chat for a beat, then his ask faded
-  // in): the chat ahead is in hand once both have landed
-  const state = api.get(`/api/tasks/${id}/assistant`).then(({ data }) => { if (data && typeof data === "object") rec.chat = data; return rec.chat || null; }).catch(() => null);
-  rec.chatP = Promise.all([state, conv]).then(([c]) => c).finally(() => { rec.chatDone = true; });
+  // ...and once it has ANSWERED it is no longer ahead, whatever it said (aheadChat)
+  rec.chatP = all.then(({ conversation: conv, chat }) => {
+    if (Array.isArray(conv?.items)) rec.conv = Object.assign(conv, { _at: asked });
+    if (chat && typeof chat === "object") rec.chat = chat;
+    return rec.chat || null;
+  }).catch(() => null).finally(() => { rec.chatDone = true; });
   held.set(id, rec);
   return rec.p;
 };
@@ -51,6 +52,11 @@ const PAINT = 5000, painted = new Map();             // tid -> { at, rec }: a re
 const chatOf = (tid, k) => { const id = Number(tid), e = held.get(id), w = painted.get(id);
   return (fresh(e) && e[k]) || (w && now() - w.at < PAINT && w.rec[k]) || null; };
 export const heldConversation = (tid) => chatOf(tid, "conv");
+// ...AND WHILE THAT ONE READ IS THE NEWEST WORD the view asks none of it again on mount: no write has let it go (task-changed, a press here -
+// forgetTasks) and it was asked for this open, within OPEN_FRESH ms. What changes after comes as it always does: the poke, the live run's rows,
+// the slow look. `k`: "conv" or "chat"
+export const OPEN_FRESH = 4000;
+export const openRead = (tid, k) => { const e = held.get(Number(tid)); return e && now() - e.at < OPEN_FRESH && e[k] ? e[k] : null; };
 export const heldChat = (tid) => chatOf(tid, "chat");
 export const aheadChat = (tid) => { const e = held.get(Number(tid)), w = painted.get(Number(tid));
   const r = fresh(e) && e.chatP ? e : w && now() - w.at < PAINT ? w.rec : null;
@@ -81,6 +87,13 @@ export const heldSteps = (tid) => { const e = held.get(Number(tid)); return fres
 export const keepTask = (tid, data, _wait = undefined, asked = now()) => { const id = Number(tid), e = held.get(id);
   if (id && data?.task?.TaskId === id) held.set(id, { at: now(), data, p: Promise.resolve(data), steps: e?.steps, conv: e?.conv, chat: e?.chat });
   noteRead(id, data, asked); };
+// ...AND A START'S ANSWER IS THAT ONE READ (server execute_operation `open`: task_open's payload, read once the start wrote its lines): held as
+// the open read, so the chat draws every line where it stands, the turn at work under them, and asks none of it again while it is the newest word
+export const keepOpen = (o) => { const id = Number(o?.task?.task?.TaskId), at = now();
+  if (!id) return;
+  const conv = Array.isArray(o.conversation?.items) ? Object.assign(o.conversation, { _at: at }) : null, e = held.get(id);
+  held.set(id, { at, data: o.task, p: Promise.resolve(o.task), steps: e?.steps, conv, chat: o.chat && typeof o.chat === "object" ? o.chat : null, chatDone: true });
+  noteRead(id, o.task, at); };
 // ...one task's write leaves every other task's session as it was: only that task's is unknown again
 export const forgetTasks = (tid = null) => {
   const paint = (e, id) => { if (e?.chatP || e?.conv || e?.chat) painted.set(id, { at: now(), rec: e }); };
@@ -109,10 +122,20 @@ export function noteRead(tid, data, at = now()) {
   if (!id || data?.task?.TaskId !== id || (was && was.at > at)) return;
   // ...and THE TASK'S OWN RECOMMENDED MOVE rides the same read (the owner, 2026-11-09: "the agents while running should recommend actions, no
   // assistant"): the payload's `recommended` - the agent's turn and the task's facts, read by the server (rulebook.recommended)
-  const r = { at, state: data.state || null, live: !!data.session?.alive, rec: "recommended" in data ? data.recommended || null : was?.rec ?? null };
+  // ...and its State: whether anything runs for it now (State.working - the one answer the rail row's agent lane is taken back by)
+  const r = { at, state: data.state || null, status: data.State || null, working: !!data.State?.working,
+    rec: "recommended" in data ? data.recommended || null : was?.rec ?? null };
   reads.set(id, r);
-  if (!was || was.state !== r.state || was.live !== r.live) watchers.forEach((f) => f(id));
+  noteStatus(id, data.State);           // ...the task's one status, the rail row's and the header's (railStatus.statusOf)
+  if (!was || was.state !== r.state || was.working !== r.working) watchers.forEach((f) => f(id));
   recWatchers.forEach((f) => f(id, r));
+}
+// ...AND ITS CHAT'S READ CARRIES IT TOO (the recorded re-walk, 2026-12-02: the chat drew a card waiting while the rail and the header, read apart,
+// said "agent working" for 0.4 s): the status the server read with what the chat draws (chatlog.serve `State`) joins the task's one status
+// (railStatus.statusOf, newest by its `rev`), and the rows drawing it draw again where it changed
+export function noteState(tid, State) {
+  const id = Number(tid), was = statusOf(id), s = noteStatus(id, State);
+  if (s !== was && (s?.key !== was?.key || !!s?.working !== !!was?.working)) watchers.forEach((f) => f(id));
 }
 // the task's own read when it was asked after the rail's last one - else null, and the rail's row stands
 export const pageRead = (tid) => { const r = reads.get(Number(tid)); return r && r.at > pileAt ? r : null; };
@@ -121,3 +144,13 @@ export const watchReads = (f) => { watchers.add(f); return () => { watchers.dele
 // ...the newest read of a task as it was asked, and every read of one as it lands: the canvas fills its row's button from these, and asks nothing
 export const recRead = (tid) => reads.get(Number(tid)) || null;
 export const watchRecs = (f) => { recWatchers.add(f); return () => { recWatchers.delete(f); }; };
+// ...AND WHAT AN OPEN SETS GOING WAITS FOR THE TASK'S OWN READ (the owner, 2026-12-03: "opening a task is just loading a transcript"): the rail read
+// again behind a row opened (its +N read) was built on the server beside the task's own read and held it up seconds on a busy app - it goes
+// once that read has landed, or `ms` after, whichever is first
+export const afterRead = (tid, ms = 2500) => new Promise((done) => {
+  const id = Number(tid);
+  if (!id) { done(); return; }
+  let t = 0;
+  const off = watchRecs((i) => { if (i === id) { off(); clearTimeout(t); done(); } });
+  t = setTimeout(() => { off(); done(); }, ms);
+});

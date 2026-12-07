@@ -12,7 +12,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from taskuary import wrapup, selfclose, server
+from taskuary import blanks, wrapup, selfclose, server
 from taskuary.store import MemoryStore
 
 REP = {'summary': 'fixed the export', 'outcome': 'did_work', 'determination': '', 'actions': ''}
@@ -50,7 +50,7 @@ class AgentReplyTests(NoHook):
     def test_finishing_keeps_it_and_no_second_model_redrafts(self):
         s = MemoryStore(); tid, _ = task_with(s)
         wrapup.agent_reply(s, tid, OWN, 'coding')
-        with mock.patch('taskuary.responder.write_draft') as redraft:
+        with mock.patch('taskuary.responder.draft_for_review') as redraft:
             out = wrapup.finish(s, tid, REP, None, 'coding')
         redraft.assert_not_called()
         self.assertTrue(out['drafting'])
@@ -61,11 +61,10 @@ class AgentReplyTests(NoHook):
     def test_without_one_no_writer_drafts_it_and_it_waits_owed(self):
         """The owner, 2026-11-10: "no more triage creates draft. agent should be doing it" - at a run's end too."""
         s = MemoryStore(); tid, _ = task_with(s)
-        with mock.patch('taskuary.responder.write_draft', return_value='Fixed.') as redraft:
+        with mock.patch('taskuary.responder.draft_for_review', return_value='Fixed.') as redraft:
             out = wrapup.finish(s, tid, REP, None, 'coding')
         redraft.assert_not_called()
-        rv = s.get_review(out['owed'])
-        self.assertEqual((rv['Status'], rv.get('DraftText') or ''), ('pending', ''))
+        self.assertEqual((out['drafting'], s.list_reviews('pending')), (True, []))     # ...nor is an empty card put up for it (2026-11-27)
 
     def test_a_reply_that_already_went_out_is_not_put_back_on_the_table(self):
         # a resumed session saved its first session's reply again after the owner had sent it, and the sender's "Thanks!"
@@ -360,7 +359,7 @@ class SaidOnceTests(NoHook):
         s.add_comment(tid, 'owner', general.USER_TYPE, 'Fix the export and answer Dana')
         s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'Fixed. The reply to Dana is saved.')
         wrapup.agent_reply(s, tid, OWN, 'assistant')
-        with mock.patch('taskuary.responder.write_draft') as redraft:
+        with mock.patch('taskuary.responder.draft_for_review') as redraft:
             wrapup.wrap(s, tid, close=True, actor='assistant')
         redraft.assert_not_called()
         self.assertEqual(self.notes(s, tid, 'is being written'), [])
@@ -381,12 +380,12 @@ def test_a_letter_with_a_blank_left_to_fill_is_no_card():
     s = MemoryStore(); s.set_setting('owner_name', 'Alex Doyle', 't')
     tid, _ = task_with(s)
     out = wrapup.agent_reply(s, tid, 'Hi [NAME FROM ACCOUNT PAGE],\n\nYour export is fixed.', 'assistant')
-    assert out['ok'] is False and '[NAME FROM ACCOUNT PAGE]' in out['why'] and 'ask the owner' in out['why']
+    assert out['ok'] is False and '[NAME FROM ACCOUNT PAGE]' in out['why'] and 'nothing was set up' in out['why']
     assert not s.pending_review(tid, 'draft_reply', live_only=False)
-    assert wrapup.blanks('Date: [date] and {{venue}}') == ['[date]', '{{venue}}']
+    assert blanks.find('Date: [date] and {{venue}}') == ['[date]', '{{venue}}']
     # ...never what a letter may carry in brackets: a link's text, a numbered note, a ticked box, a ticket's tag
     for fine in ('See [the notes](https://northwind.example/n).', 'As agreed [1], it is done.', '- [x] exported', 'Re: [TQ-0012] export'):
-        assert wrapup.blanks(fine) == [], fine
+        assert blanks.find(fine) == [], fine
     assert wrapup.agent_reply(s, tid, 'Hi Dana, the August export is fixed [1].', 'assistant')['ok']
 
 
@@ -399,7 +398,7 @@ def test_a_letter_that_is_only_its_greeting_and_sign_off_is_no_card():
     tid, _ = task_with(s)
     for bare in ('Hi Erin,\n\nAlex Doyle', 'Hi Erin,\n\nThanks,\nAlex', 'Dear Erin,\n\nBest,\nAlex Doyle\nNorthwind', 'Hi Erin,'):
         out = wrapup.agent_reply(s, tid, bare, 'assistant')
-        assert out['ok'] is False and 'no message in it yet' in out['why'] and 'ask the owner' in out['why'], bare
+        assert out['ok'] is False and 'no message in it yet' in out['why'] and 'nothing was set up' in out['why'], bare
         assert not s.pending_review(tid, 'draft_reply', live_only=False), bare
         assert slots.draft(s, tid, bare, 'erin@northwind.example', 'Spend sheet', agent='assistant')['ok'] is False, bare
     assert wrapup.message_of(s, 'Hi Erin,\n\nFriday works.\n\nAlex Doyle') == 'Friday works.'

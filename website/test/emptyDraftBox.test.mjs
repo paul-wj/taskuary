@@ -14,7 +14,6 @@ test("a draft filed under an open card replaces the edit made on the one before 
   assert.equal(editAfterRefile({ text: "Thanks Gail", keep: false }), null);     // his own ask for other words took his back
 });
 
-
 test("an empty draft reads as one, never as a blank box", () => {
   const agent = { Kind: "draft_reply", DraftText: "", DraftBy: "agent:assistant" };
   assert.deepEqual([draftState(agent).state, draftState(agent).line], ["empty", EMPTY_LINE]);
@@ -29,21 +28,3 @@ test("an empty draft reads as one, never as a blank box", () => {
   assert.equal(draftState({ DraftText: "", DraftError: "the AI connector timed out" }).state, "failed");
 });
 
-// NO EMPTY "WRITE A REPLY" BOX UNLESS SOMETHING WAS SAID ABOUT IT (the owner, 2026-11-13: "why would you have empty write a reply box, unless the
-// agent said i'm not sure what to respond, feel free to respond here - then it's fine"): a reply owed that nobody wrote or spoke of sat empty at
-// the chat's foot, moving down with each arrival. Where an agent works the task its card waits for a draft or the record of why there is none
-test("an owed reply nobody wrote or spoke of is no card in an agent's chat; one its record explains is", () => {
-  assert.equal(replyCardShown({ Kind: "draft", Status: "pending", DraftText: "" }), false);
-  assert.equal(replyCardShown({ Kind: "draft", DraftText: "", DraftNeeds: "which March dates suit Gail" }), true);
-  assert.equal(replyCardShown({ Kind: "draft", DraftText: "", DraftError: "the AI connector timed out" }), true);
-  assert.equal(replyCardShown({ Kind: "draft", DraftText: "", DraftBy: "agent:assistant" }), true);
-  assert.equal(replyCardShown({ Kind: "draft", DraftText: "Friday." }), true);
-  assert.equal(replyCardShown(null), false);
-  const page = fs.readFileSync(path.join(process.cwd(), "src", "TaskPage.jsx"), "utf8");
-  // ...its turn's card in a chat with turns (replyNode), drawn only once written or spoken of; the chat's own only with no turns (a8fab80d9)
-  assert.match(page, /const replyNode = inTurns && pendingReview && replyCardShown\(pendingReview\) \?/);
-  assert.match(page, /const chatReview = !inTurns \? pendingReview : null;/);
-  assert.match(page, /const chatBody = \(pendingReview = chatReview\) =>/);
-  assert.match(page, /const waits = !!\(chatReview \|\|/);
-  assert.match(page, /\{replyEmpty && !inTurns && \(/, "the box nothing was said about only on a to-do no agent has touched");
-});

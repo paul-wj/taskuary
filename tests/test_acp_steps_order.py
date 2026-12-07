@@ -107,6 +107,8 @@ SHOW_ROADS = {
 def test_a_view_the_agent_showed_rides_on_its_step_to_the_page_live_and_after_a_reload(road):
     # walk 11, 2026-11-23: show answered "Shown in the owner's chat" on Codex and HIPAA AI, yet the chat's step came with no answer - 0 of 5
     # drawn, not after a reload either: the chat's row read codex-acp's rawOutput {result} as nothing, and only the old build put kept views back
+    # ...and the whole-app walk, 2026-12-02: a road that never echoed the call drew none. The call Taskuary took is the view (chatlog.shown),
+    # taken between the road's start of the call and its answer; each road's echo of it is no second one
     from taskuary import chatlog, conversation, general
     from taskuary.store import MemoryStore
     from taskuary.viewspec import MARK
@@ -117,9 +119,82 @@ def test_a_view_the_agent_showed_rides_on_its_step_to_the_page_live_and_after_a_
         st = [x for t in read(s, tid)['items'] if t['kind'] == 'turn' for x in t.get('steps') or [] if 'show' in str(x.get('name'))]
         assert len(st) == 1 and MARK in str(st[0].get('output') or ''), st
         return json.loads(st[0]['output'].split(MARK, 1)[1])
-    for u in ups: chatlog.feed(s, tid, 'sid1', road_, u)
+    chatlog.feed(s, tid, 'sid1', road_, ups[0]); chatlog.shown(s, tid, SHOWN); chatlog.feed(s, tid, 'sid1', road_, ups[1])
     assert spec(lambda s, tid: chatlog.read(s, tid, 'summary')) == SPEC, 'live, as the turn works'
     s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'The table is above.')
     assert spec(conversation.items) == SPEC, 'its answer filed'
     chatlog._FEEDS.clear()
     assert spec(conversation.items) == SPEC, 'a fresh read'
+
+
+
+# WALK 26 (2026-11-27): every agent read his skill by its name (their own logs) and every road's line said "read your skills" - the kept step
+# had dropped what the tool was called with. One reader (conversation._served) for each shape a road sends a Taskuary tool's call in
+NAMED = {'name': 'social-posts'}
+def _tc(raw, meta=None, **k): return {'sessionUpdate': 'tool_call', 'toolCallId': 'k1', 'status': 'in_progress', 'rawInput': raw, **({'_meta': meta} if meta else {}), **k}
+SKILL_ROADS = {
+    # claude-agent-acp: the input bare, the tool named beside it
+    'claude': [_tc(NAMED, {'claudeCode': {'toolName': 'mcp__taskuary__skills'}}, kind='other', title='skills')],
+    # codex-acp: {server, tool, arguments} - whole at the start, or named first and its arguments on the update that ends it, or as JSON text
+    'codex': [_tc({'server': 'taskuary', 'tool': 'skills', 'arguments': NAMED}, kind='execute', title='mcp.taskuary.skills')],
+    'codex, arguments late': [_tc({'server': 'taskuary', 'tool': 'skills', 'arguments': None}, kind='execute', title='mcp.taskuary.skills'),
+                              {'sessionUpdate': 'tool_call_update', 'toolCallId': 'k1', 'status': 'completed',
+                               'rawInput': {'server': 'taskuary', 'tool': 'skills', 'arguments': NAMED}}],
+    'codex, arguments as text': [_tc({'server': 'taskuary', 'tool': 'skills', 'arguments': json.dumps(NAMED)}, kind='execute')],
+    # the HIPAA AI card's harness: use_tool around it, the inner arguments as JSON text - and the outer ones too
+    'card': [_tc({'server': 'taskuary', 'tool': 'use_tool', 'arguments': {'name': 'skills', 'arguments': json.dumps(NAMED)}}, kind='execute')],
+    'card, arguments as text': [_tc({'server': 'taskuary', 'tool': 'use_tool', 'arguments': json.dumps({'name': 'skills', 'arguments': json.dumps(NAMED)})}, kind='execute')],
+    # the API agent's loop: its trace, the tool bare or through use_tool
+    'api': [('trace', {'type': 'tool_call', 'name': 'skills', 'detail': {'tool_call_id': 'k1', 'args': NAMED}})],
+    'api, arguments as text': [('trace', {'type': 'tool_call', 'name': 'skills', 'detail': {'tool_call_id': 'k1', 'args': json.dumps(NAMED)}})],
+    'api, use_tool': [('trace', {'type': 'tool_call', 'name': 'use_tool', 'detail': {'tool_call_id': 'k1', 'args': {'name': 'skills', 'arguments': json.dumps(NAMED)}}})],
+}
+
+
+@pytest.mark.parametrize('road', SKILL_ROADS)
+def test_the_skill_a_turn_read_is_kept_by_its_name_on_every_road(road):
+    from taskuary.conversation import acp_of_trace, acp_steps
+    ups = [x for u in SKILL_ROADS[road] for x in (acp_of_trace(u[1]) if isinstance(u, tuple) else [u])]
+    [s] = acp_steps(ups)
+    assert s['name'].split('__')[-1] == 'skills' and s['args'] == NAMED, s
+    # ...and it is on the row the page draws, which reads the line's name from it (agentSteps OWN.skills: "Read your skill 'social-posts'")
+    from taskuary.chatlog import one_step
+    assert one_step(s)['args'] == NAMED
+
+
+def test_the_skill_asked_for_by_the_tools_own_argument_is_kept_too():
+    # round 36: the tool's own `skill` (and `routine`) argument was dropped from the kept step - a call made exactly as the tool says read
+    # "Read your skills", a skill read whole said as if only the list was
+    from taskuary.conversation import acp_steps
+    from taskuary.chatlog import one_step
+    for args in ({'skill': 'social-posts'}, {'routine': 'Weekly close'}):
+        [s] = acp_steps([_tc(args, {'claudeCode': {'toolName': 'mcp__taskuary__skills'}}, kind='other', title='skills')])
+        assert one_step(s)['args'] == args, s
+
+
+@pytest.mark.parametrize('door', ['find_tools', 'Read'])
+def test_his_skill_read_by_another_door_is_the_skill_read_row(door, tmp_path, monkeypatch):
+    # round 36: find_tools by a skill's name - the door his brief names - is plumbing and drew no row at all; a Read of its SKILL.md drew
+    # "Read SKILL.md". Either way the turn said nothing of which skill it read, and could not link it
+    from taskuary import chatlog, conversation, skills
+    from taskuary.store import MemoryStore
+    monkeypatch.setenv('TASKUARY_HOME', str(tmp_path))
+    (tmp_path / 'skills' / 'vendor-payment-question').mkdir(parents=True)
+    (f := tmp_path / 'skills' / 'vendor-payment-question' / 'SKILL.md').write_text(skills.TEMPLATE, encoding='utf-8')
+    s = MemoryStore(); tid = s.create_task({'Title': 'Where is my payment', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    conversation.items(s, tid); conversation.hear(s, tid, turn=True)
+    raw, tool = ({'query': 'vendor-payment-question'}, 'mcp__taskuary__find_tools') if door == 'find_tools' else ({'file_path': str(f)}, 'Read')
+    chatlog.feed(s, tid, 'sid1', 'acp', _tc(raw, {'claudeCode': {'toolName': tool}}, kind='other' if door == 'find_tools' else 'read', title=door))
+    chatlog.flush(s, tid)
+    st = [x for t in chatlog.read(s, tid, 'everything')['items'] if t['kind'] == 'turn' for x in t.get('steps') or [] if x['k'] == 'tool']
+    assert [(x['name'].split('__')[-1], x.get('args')) for x in st] == [('skills', {'skill': 'vendor-payment-question'})], st
+    # ...and a door that read no skill of his is left as it was
+    assert skills.read_by('mcp__taskuary__find_tools', {'query': 'propose_reply'}) is None
+    assert skills.read_by('Read', {'file_path': str(tmp_path / 'notes' / 'SKILL.md')}) is None
+
+
+def test_a_cli_tool_of_its_own_keeps_only_what_its_row_says():
+    # ...and nothing else changes: a CLI's own Write is not Taskuary's tool, and its content is not kept on the step
+    from taskuary.conversation import acp_steps
+    [s] = acp_steps([_tc({'file_path': 'C:/work/menu.md', 'content': 'x' * 5000}, {'claudeCode': {'toolName': 'Write'}}, kind='edit', title='Write')])
+    assert s['name'] == 'Write' and s['args'] == {'file_path': 'C:/work/menu.md'}

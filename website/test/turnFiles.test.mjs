@@ -51,11 +51,31 @@ test("nine files one turn made are one artifact: its label, nine rows, one previ
   assert.match(html, />workbook · 20 KB</);
 });
 
-test("two show calls in one turn are two artifacts; one call's files are one", async () => {
-  const f = (name, call) => ({ ...wb(1), id: `output:${name}`, path: name, name, handed: true, call });
-  const html = (await P).draw([f("chart.png", 0), f("numbers.xlsx", 1), f("notes.xlsx", 1)]);
-  assert.equal(count(html, /class="[^"]*tq-turn-frame/g), 2, "a frame per call");
-  assert.match(html, /data-tq-file-group="2"/); assert.doesNotMatch(html, /data-tq-file-group="3"/);
+// ONE DOWNLOAD FOR EVERY FILE (the owner, 2026-12-01: "I love the ui on the export button ... We should do something like this on our
+// export/download buttons"): its own kind first, then only the kinds the server writes well from it (officefiles.export) - none in the demo
+test("the Download menu offers a file's own kind, then only what the server can write from it", async () => {
+  const { exportsOf } = await bundle(`export { exportsOf } from "./src/fileSave.js";`);
+  const kinds = (f) => exportsOf({ url: `/api/task-outputs/7/${f.name}`, ...f }).map((r) => `${r.word}${r.to ? `>${r.to}` : ""}`);
+  assert.deepEqual(kinds({ name: "notes.md" }), ["Markdown", "Word>docx", "PDF>pdf"]);
+  assert.deepEqual(kinds({ name: "plain.txt" }), ["Text", "Markdown>md", "Word>docx", "PDF>pdf"]);
+  assert.deepEqual(kinds({ name: "review.docx" }), ["Word", "Markdown>md", "PDF>pdf"]);
+  assert.deepEqual(kinds({ name: "Result", content_type: "text/markdown" }), ["Markdown", "Word>docx", "PDF>pdf"], "a session's written result");
+  assert.deepEqual(kinds({ name: "rates.csv" }), ["CSV", "Excel>xlsx"]);
+  for (const [n, w] of [["Site 1.xlsx", "Excel"], ["chart.png", "PNG"], ["summary.pdf", "PDF"], ["page.html", "Web page"], ["notes.zip", "Zip"]])
+    assert.deepEqual(kinds({ name: n }), [w], `${n} is only itself`);
+  assert.deepEqual(kinds({ name: "notes.md", url: "data:text/markdown;base64,IyBh" }), ["Markdown"], "the static demo has no server to write one");
+  assert.deepEqual(kinds({ name: "notes.md", missing: true }), ["Markdown"]);
+  const html = (await P).draw([{ ...wb(1), path: "notes.md", name: "notes.md", preview: "text", url: "/api/task-outputs/7/notes.md" }]);
+  assert.match(html, /aria-haspopup="menu"[^>]*data-tq-download=""/, "a file with other kinds opens the menu");
+  assert.doesNotMatch((await P).draw([wb(1)]), /aria-haspopup/, "one that is only itself saves at the press, no menu of one");
+});
+
+// ...one `show` call's files are what one TurnFiles draws, at that call's step (GeneralWorkspace StepFiles): one artifact - the next call its own
+test("one show call's files are one artifact", async () => {
+  const f = (name) => ({ ...wb(1), id: `output:${name}`, path: name, name });
+  const html = (await P).draw([f("chart.png"), f("numbers.xlsx"), f("notes.xlsx")]);
+  assert.equal(count(html, /class="[^"]*tq-turn-frame/g), 1, "one frame for the call");
+  assert.match(html, /data-tq-file-group="3"/);
   assert.match(html, /data-tq-turn-file="chart.png"/);
 });
 
@@ -76,7 +96,8 @@ test("picking a row shows that file in the one preview", async () => {
   const stub = { "react": "export const { useState } = globalThis.__R; export default globalThis.__R;", "react/jsx-runtime": "export const { jsx, jsxs, Fragment } = globalThis.__R;",
     "@mui/material": "export const Box = 'Box', Button = 'Button';", "./fileSave.js": "export const attUrl = (f) => f.url, useSave = () => ['', () => {}, ''];",
     "./PublishedPages.jsx": "export const CopyFile = 'CopyFile', FileDialog = 'FileDialog', Preview = 'Preview', isText = () => false;",
-    "./Artifact.jsx": "export default 'Artifact'; export const Items = 'Items';", "./theme.jsx": "export const INK = '';" };
+    "./Artifact.jsx": "export default 'Artifact'; export const Items = 'Items';", "./theme.jsx": "export const INK = '';",
+    "./ExportMenu.jsx": "export default 'ExportMenu';" };
   const { default: TurnFiles } = await bundle(`export { default } from "./src/TurnFiles.jsx";`, [{ name: "stubs", setup(b) {
     b.onResolve({ filter: /.*/ }, (a) => (a.path in stub ? { path: a.path, namespace: "stub" } : undefined));
     b.onLoad({ filter: /.*/, namespace: "stub" }, (a) => ({ contents: stub[a.path], loader: "js" })); } }]);
@@ -101,3 +122,26 @@ test("picking a row shows that file in the one preview", async () => {
 const MADE = [{ path: "Budget review.pptx", name: "Budget review.pptx", kind: "output", preview: null, url: "/api/task-outputs/5/Budget%20review.pptx" },
   { path: "Budget summary.pdf", name: "Budget summary.pdf", kind: "output", preview: "pdf", url: "/api/task-outputs/5/Budget%20summary.pdf" },
   { path: "Monthly spend.xlsx", name: "Monthly spend.xlsx", kind: "output", preview: null, url: "/api/task-outputs/5/Monthly%20spend.xlsx" }];
+
+// ...A FOLDED TEXT FILE IS AS TALL AS ITS LINES (the owner's screenshot, round 35: a 247-line diff folded to 12 lines stood in the turn's
+// fixed-height file body, a blank band between its last line and "Show all"). The lines and the press are one block that keeps its own height
+// (data-tq-natural, outside the turn's fixed body) - folded and open alike - and while it loads it holds only the folded lines' room
+test("a long text file folds to its first lines in a box of their height, the press right under them", async () => {
+  globalThis.localStorage ||= { getItem: () => null };
+  const P2 = await bundle(`import React from "react"; import { renderToStaticMarkup } from "react-dom/server.browser";
+    import { Preview, TextView } from "./src/PublishedPages.jsx";
+    const bare = (h) => h.replace(/<style[^>]*>[\\s\\S]*?<\\/style>/g, "");
+    export const view = (body) => bare(renderToStaticMarkup(<TextView body={body} />)), wait = (p) => renderToStaticMarkup(<Preview page={p} />);`);
+  const diff = ["--- a/totals.py", "+++ b/totals.py", ...Array.from({ length: 245 }, (_, i) => `${"+- "[i % 3]}line ${i}`)].join("\n");
+  const html = P2.view(diff), box = html.match(/^<div class="tq-published-textview"([^>]*)>/);
+  assert.ok(box, "one block holds the lines and the press");
+  assert.match(box[1], /data-tq-natural=""/, "its own height, never the turn's fixed body");
+  assert.match(box[1], /data-tq-text-view="folded"/);
+  assert.equal(html.match(/<pre[^>]*>([\s\S]*?)<\/pre>/)[1].split("\n").length, 13, "12 lines and the mark that more follow");
+  assert.match(html, /<\/pre><button[^>]*data-tq-text-fold=""[^>]*>Show all 247 lines<\/button><\/div>$/, "the press right under the lines, inside the block");
+  const short = P2.view("a\nb\nc");
+  assert.match(short, /data-tq-text-view="open"/); assert.doesNotMatch(short, /data-tq-text-fold/, "a short one is whole, nothing to press");
+  for (const p of [{ name: "run.log", preview: "text", url: "/x/run.log" }, { name: "fix.diff", content_type: "text/plain", url: "/x/fix.diff" }])
+    assert.match(P2.wait(p), /data-tq-natural="" data-tq-text-wait=""/, `${p.name} waits in its folded lines' room, not the fixed body`);
+  assert.doesNotMatch(P2.wait({ name: "a.csv", preview: "table", url: "/x/a.csv" }), /data-tq-text-wait/);
+});

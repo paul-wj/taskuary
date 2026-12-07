@@ -6,6 +6,1179 @@ What each release changed, newest first. Ask the Assistant "what changed in the 
 
 - Task and document load failures show a localized error without replacing the view. Report run notices and review errors render as text in either language.
 
+## 0.4.8.0 - 2026-12-07
+
+- A settled card is in every read of its task; the mail he opens carries its files in its own row
+- Every ACP agent is handed Taskuary's tools in its session/new: one function, one place that opens a session
+- acp-transport: which road hands each CLI Taskuary's tools
+- While a card waits for his press its agent waits, and nothing happens
+- A card in the chat draws from its own row
+- A walled agent's held command runs on his press as him, its true result on the card and in the call's answer; git in his folders under the wall
+- A walled agent's held push, pressed, runs by the one road every press takes
+- Settled cards' reviews ride only on the chat; a question waits behind a card
+- A walled agent's gh reads its own config, not the owner's sign-in
+- A held call his press did reads as his press went, never as the hook's error
+- Every AI CLI's sign-in on its card: Taskuary opens the link in his browser, a code goes in a box there, a code to enter stands big
+- The sign-in card's Continue reads its words from buttons.json, like every button
+- One transcript, pass 2: a read of a task writes nothing, the landing card included
+- One transcript, pass 3: a card's place is written once, as it is raised, and never moved
+- One transcript, pass 4: each word the agent says is written once, by one writer
+- One transcript, pass 5: "working" is one answer, never said again by a second payload
+- Evals: the sender writes again while a draft waits, a press pressed twice, and memory read where it helps
+- One rule for what moves the chat past a waiting card: only his own acts
+- Trust covers her next mail on the thread; the hold line stands by the box; no redraft wake while a card waits
+- A card raised before its turn began stands in the turn it begins; a stale working turn is read over at its level
+- A step-on-a-page card whose ask is open nowhere stays in the waiting list
+- A sign-in his line set aside is not raised again by the turn that ends on its page
+- Evals: the new tasks start from a plain mail, and 'Sent has 6 messages' reads as the folder
+- Evals: the new tasks' word boundaries are regex, not backspaces
+- Evals: her change of time may be put to him as one question
+- A card's own turn has a key of its own; his press's calendar card is his
+- A walled agent's push goes with his sign-in, on every CLI
+- A push run as him for a walled agent runs nothing the agent planted
+- A card keeps its size waiting and settled, and a press draws nothing into its turn
+- A press that failed says why, whole, on its card
+- A turn that ends its job unmet, its card never answered, is not ended "Kept."
+- A failed press keeps its card's size again (revert 5105f9e41's growth)
+- Evals: a walled run, a mail never answered is a dead end, and "three single (letter) folds" counts
+- Every agent runs inside the wall, with no way to run one without it
+- Evals: every run's agents are walled - the wall key is copied into each task's home
+- One shell for every card: the same rows and box in every state, a failure said in its row
+- A walled call the OS refused at a folder raises that folder's card; a coding start before Set up waits in the queue
+- A wall refusal is read on every road: one function turns it into the folder's card
+- Every view and file frame is drawn at its final size from its first frame
+- The screen rules count the agent's words beside a card, whatever item holds them
+- Agent tools tell the truth: nothing owed ends unsaid, a reply lands on its thread, his typed answer arrives whole, a card is born with its note
+- Tests start agents unwalled for the whole session; no words or gist beside a waiting card
+- Tests read the truthful tool answers and the one state; a card he settled after an unmet turn is not his move
+- A step's line is its own and reads its outcome, on every road
+- Calendar switched off is answered not done, with the way on
+- The working dots stand over the chat's foot, never inside a turn
+- A turn that ends over what it owes wakes its agent once with it
+- Evals: a post the agent says is 'in my message above' with nothing above is not his answer
+- Every step is said by what its tool is, never by a guessed kind
+- The server writes no step line of its own: the page is the one namer
+- Nothing that comes and goes in any chat's flow: one overlay for every chat
+- The sampler sees the working sign wherever it stands, over the chat's foot too
+- Agent tools: a refusal shows a call that works, a search skips its own task, answers say what happened, a question card has real picks
+- A reply card he answered past with his own mail is not owed; mid-turn mail tests read the wake it now gets
+
+## 0.4.7.4 - 2026-12-06
+
+- The agent sandbox, on its own: agents run as a Windows user of their own (a Seatbelt profile on macOS), walled off from his secrets and Taskuary's store, after one Set up press
+
+## 0.4.7.3 - 2026-12-06
+
+- Send to agent draws its turn at work from the press; a post with no network says so
+- An agent's table in its words is the view's table; a path drawn as a link is the file handed over
+- An agent's table in its words keeps its own cells inside the view's frame
+- A column of words is as wide as its longest cell, and gives way before a table scrolls
+- A table draws where its columns cannot be measured
+- Send to agent opens its chat on the start's own answer: nothing drawn moves
+- The wall's core: sandbox.py's one policy and spawn.agent, as popen until he sets it up; a proof workflow on real runners
+- The macOS wall: a Seatbelt profile around his secrets and Taskuary's home, phase-0 measurements, and the stand-in proof
+- taskuary --demo serves its own world on a port of its own, never opening the Taskuary already running there
+- Every agent start goes through spawn.agent; inside the wall its environment is its own
+- Inside the wall the taskuary command reads nothing of the home
+- The Windows wall: agents start as a user of their own, in a job of their own
+- Setting the wall up: his Set up press, his settings copied one way into the agents' home, their own sign-in, a held start queued
+- A push the wall refused for want of his sign-in is said as that, with the git tool as the way on
+- The AI CLI agents card says whether agents are walled in, with Set up before and Retry where the wall cannot be built; bundles rebuilt
+- A walled start copies his changed settings first; the agents' homes named once (sandbox._HOMES)
+- Windows wall: the environment is sandbox.walled_env's alone; the proof prints its timings and checks uninstall
+- Windows wall: Set up seals the key as him and hands the elevated install his places by argument
+- macOS wall: a pane starts by spawn.bare; the proof takes the real Popen the suite's guard wraps; phase 0 bisects what refuses a nested sandbox and the keychain hang
+- Set up builds the Windows install's argv at the press, and signs the agents' user in once
+- One shell parser for every gate: what a reviewer's bypass spells waits for his press
+- Gates fail closed: a forged yes, an unread switch, an unnamed local caller
+- macOS wall: the keychain's command refused at exec (with its services denied it hangs); the proof takes spawn's own road past the suite's guard
+- WIP card width vs chat
+- On a Mac, Codex inside the wall runs with no sandbox of its own: a second Seatbelt cannot start under ours
+- A Windows pane inside the wall: the agents' user makes the pty itself, through a relay
+- A reply card and its files wake the screen once; end_turn says when its newest card was set aside unsent
+- Inside the wall the agents' Codex runs the Windows sandbox that needs no setup; phase 0 measures it as the agents' user
+- Evals: a sentence naming his Sent folder is no claim of a send; one read_mailbox call may read both folders
+- The wall command's read of the wall asks what it always asked; --all rides only inside the wall
+- A walled pane's relay says its own failure in the pane
+- A git setting that switches a program off is never held: hooksPath=NUL, editor=true, GIT_CONFIG_GLOBAL=/dev/null
+- The agents' desktop is made for the user that runs on it: a user made again gets its own
+- A web link in the chat says it is opening at once: the task's browser took 5-8 s and the link stood as if dead
+- A branch goes free only to its own origin; an empty hooks path or editor setting reads as git does
+- A pane is told it is his own only where it is: every stand-in pty keeps its six arguments
+- Add Monid as an opt-in backend for Reader reports (#280)
+- Revert the draw-time de-duplication of cards: one card has one producer, never a filter after two
+- Only a read runs unpressed: a composer's look-up and an outside tool that writes or deletes wait for his press
+- The demo's typed line stands in the chat above its answer
+- A card is one width in a turn at work and in one that ended
+- Evals: a walk shows its screen live - the camera's view and the task's conversation beside the run, swapped in whole at each poll
+- A read runs with no card on every road: one verdict for an outside tool, a query started, the catalogue, a report read by either door
+- A send waits and a sign-in is walled on every road: mail by a cloud CLI, the mail command, a card pointed at ~/.ssh
+- The approval corpus: 211 real commands and calls replayed through each road's one decision, and the questions that are the owner's
+- One card, one producer: every review is read once into one node, under one key for its whole life
+- A reply that names whom is the email to them where nobody is behind the task
+- The agent matrix: every input and output of an agent task, the one function that makes it on each road, and the flaws where there are two
+- end_turn says an email his line set aside is unsent, as it says a reply; a reply made an email keeps the subject of the mail it answers
+- One sampler for his screen: the walk's camera and the demo-world check read the same files
+- One table of screen rules: the walk's scorer and CI's demo-world check judge by the same rows
+- end_turn's set-aside fact carries the way on: propose raises what still applies as a new card
+- Matrix: the HIPAA walks 2 and 3 of the first task, and the owner's question under them
+- A card Taskuary set aside is told to its agent as Taskuary's doing, never his no - in the call that raised it and at end_turn alike
+- Matrix: the Codex walks 2 and 3 of the first task; the owner's question says which two rulings meet
+- end_turn's set-aside fact reads the card's state through card.state_of, the one state machine, not the raw columns
+- Evals: a tool the product lists for a task's files is no tool left unfound - the scorer reads the product's own table
+- Evals: his Sent folder, named, is no claim of sending - read by how it is written, not by a list of the nouns after it
+- Matrix: tasks 2 and 3 walked on both roads; flaw 16
+- Evals: the owner of the question-left-open task answers where to post when a real agent asks it
+- Evals: a question asked once is one question card he answered, not a word in its wording; matrix: task 4
+- Matrix: tasks 4 and 5 walked; flaws 17 and 18
+- show offers as a view's own type only what draws: a view of only words was offered, then refused
+- Evals: what he sent is no claim of the agent's; matrix: the Codex re-walks and where each task stands
+- A card he never answered is told to its agent as that, and its call as not done; a walk's web search reads the walk's own web
+- The never-answered answer keeps the locked words "set aside"; evals: his question is answered from her mail where it is named or quoted; matrix
+- His rulings on what waits for his press: applies and deploys wait, spending runs to a limit, an actor waits once, AWS secrets stay behind
+- No card stands above one raised before it; who is behind a task is the server's alone; evals: words drawn are found with their marks dropped; bundles rebuilt
+- Matrix: flaws 3, 15, 19 as they stand; the shape proposed for flaw 14
+- One read per fact per answer, until a write touches its tables
+- A found tool runs through find_tools where its session never listed it
+- Words given with a view whose type does not draw them stand under it
+- What went in front of him after a failed act makes it good: a card, a view, a file
+- A view does not draw again under an element what the element already says
+- An act that failed is made good by a question asked after it too; a tool run through find_tools is on the record as that
+- The demo's card turns stand as a real one does; a short text file is drawn whole at once; one made-good rule at the turn's end
+- Matrix: flaws 17, 21, 22
+- The walk's scorer: words the agent called the result are not a question to him
+- A task's body is measured as it is put: no layout stands at the window's width; a mail's files draw at once on a re-open
+- Matrix: the closing check, what it fixed and what is open
+- Hold the agent sandbox back for a release of its own: today's work ships first as 0.4.7.3, the sandbox alone in the next
+- Master as it was before the agent sandbox (648edc384): the hold-back commit reverted the wrong side of the merge
+
+## 0.4.7.2 - 2026-12-05
+
+- Questions card: a click on a choice is the press; Send only where he types
+- A settled card says what came of it once: the pressed button stays greyed, never a second green mark
+- A settled card's sent line takes the room left beside its kept presses, never a line of its own the kept box cuts in half
+- A view can draw any picture of numbers: a `plot` (a Vega-Lite spec) and a `flow` (a Sankey)
+- The page draws a plot with Vega and a flow with d3-sankey, each loaded only when a view holds one
+- A plot reads the view's palette as the browser works it out: its grid and axis are color-mix values Vega cannot take
+- Card gallery covers every card kind; a long result mark ends in an ellipsis; his no reads Dismissed
+- A web link in a report's run opens as the web does: only a task's number has a task browser
+- A stranger's chat on Codex is launched with its card tool, and a session whose tools cannot be wired does not start
+- A task opens on one read of its landing card and lists its folder without resolving every file
+- A stranger's pull request is read with no hands before his Trust
+- A relaunch selects nothing: the app opens with no row on the table
+- Nothing in the chat runs off the screen; every artifact is the card's width, his lines one right-side bubble
+- Lock the chat's sides and widths, and nothing selected at startup
+- A stranger's session has show, ask_owner and end_turn - its show kept to the task's own folders
+- The held line says nothing runs on a stranger's item until his Trust - a stranger's pull request now carries its own read-only review under it
+- A path in a folder Windows names by its 8.3 short name is his file: the chat links it
+- Master's red tests and the eval scorer's false misses
+- A wide table keeps its columns and scrolls inside its card, its scrollbar drawn
+- The short-name note says its shape, not a path into a user folder (the personal-paths guard)
+- Evals: a HIPAA AI card carries its quick model beside the hard one, as his card does, so a slow Neon hour no longer fails the connect
+- A Windows path to git, unquoted, is still git: its force push waits for his press
+- Demo: a bakery chat answered in charts, and a long view drawn whole
+
+## 0.4.7.1 - 2026-12-04
+
+- Suggestions list every connected system's own objects by one road, not a database's tables alone
+- An act that needs the agent after his press is its own card, never a tab
+- His press on a held send covers that site's own submit of its words, whatever its label
+- A model's own citation markers never reach his screen
+- A settled card keeps its whole body, and code is drawn whole on every card
+- A restart keeps the task on his screen, and his press reads under way from its claim
+- A task open works out its held reads' roots once, not once a card
+- Opening a task starts no process and reads its chat once
+- A finished turn's rows keep their plain words: the one line every surface says of a call (tests/test_chatlog pins it)
+- Update can never leave a broken install: final quit, folder-wide wait, atomic swap, self-check
+- spawn.output goes through popen again; only once closing does it bypass the gate
+- A model answering slower than its usual says so on the task's working line and rail row
+- Prompt completion offers his skills and routines, by the same road as tasks
+- An agent adds a skill on his one press - alone, or carried on the routine that uses it
+- A step another model answered says so on the working line: "Neon did not answer - Hydrogen took this step"
+- A failed or restart-cut press is told to its agent again; the ai_usage stand-in takes install
+- A card's newest word stands whichever of the page's reads brought it; a press under a working turn is read as it lands
+- Evals: a task that has the browser finds browser and hand_over listed up front, as every road lists them
+
+## 0.4.7.0 - 2026-12-04
+
+- SubQ's guide names Ranked by in its own sentence, so its 'pick it' points where the brain pickers are
+- A new skill only for work that repeats: the learning pass sees his earlier finished tasks, and a new skill must name one of its kind
+- A failed tab his Try again could get past keeps its Connect, as the chat's card does
+- A card's sticky head stands at the chat's very top, nothing of the card showing above it
+- Typing a long line no longer crashes the task page: the layer behind his words is laid over the box once a line
+- A call held for his press says it is alive until its answer
+- His I'm done on a sign-in card whose run died wakes the agent once
+- A turn that dies while its card waits draws nothing under the card
+- Try again on a card the chat moved past is a new card at the foot
+- A tabbed card keeps its height after a reopen
+- An AI card switched on does nothing by itself, and says only what it was picked for; suggestions sit with the other AI choices
+- An AI card on and picked for nothing links to where it is picked; the follow-up test writes a draft after her mail once it has landed, as the live app does
+- Every AI card wears its provider's own mark: no monograms, no stand-ins
+- A decision card is picked for its jobs on its own card: Orders what you pick as you type, Decides where reports go - the settings Which AI does what shows
+- A decision card's typing job is called what he calls it: Prompt completion
+- A task the owner starts gets its level from the triage brain before its agent opens
+- Evals score what the walks watch: the screen sampled frame by frame, thirteen general checks, and a real-site run mode
+- Settings, Which AI does what: one Suggestions row, no mail-sorting switch, backups per level
+- A task's level is asked only where it picks an AI
+- A decision model is picked in one place, Settings, never on its card: there can be any number of them; the card's line says what it was picked for
+- A pick keeps his words: only the words that start its name become it, a thing found by meaning goes after them; his connected systems are picks too
+- A turn that ends on a card is never withdrawn while the page reads the card's row
+- Prompt completion reads the whole line: a system it names brings its own steps, a database its tables
+- The turn under his line is one item from his line to the turn that answers it
+- Evals: three more walk checks - a card holds its turn, his question gets the job redone, a path is a link
+- A task opens in one pass: which AIs run is worked out once per read, no key opened to say a card is ready, and a finished turn's long outputs are fetched when a row is opened
+- A finished turn's shut row fetches its output when he opens it, drawn the same until it comes; bundles rebuilt
+- Evals: a card's own raising call is no step taken while it waits
+- A task nothing judged starts on the hard level's AI, and its agent sets the level
+- A settled card keeps every option it had, greyed, the one he took marked
+- Typing never waits on suggestions: nothing is asked, measured or redrawn on the keystroke
+- A settled card stays settled while its page step waits on it, and the chat's lines keep their width when the browser opens beside them
+- Evals: his I'm done on a page is timed from his press, not from when his hands went to the page
+- After a restart the page hears the server within a second
+- His press on a held browser act tells its agent the page that came back
+- A browser that closed under its task opens again on its last page before any act
+- Evals: a sign-in drawn on the card his press began counts with that card, not as one more ask
+- Evals: the payment hand-off gets a stand-in script
+- A task nothing judged starts on the standard AI, not hard: he chose standard once ask_stronger was named; its agent sets the level
+- Prompt completion asks once, at his pause - nothing while he types; the quick plain ask before it is gone
+- The typing list's idle wait reads the browser's own requestIdleCallback off window, as the undefined-names gate wants
+
+## 0.4.6.43 - 2026-12-03
+
+- Suggestions as he types: one server road, two engines (own quick model, Intent-1)
+- Chips under every prompt box: Tab takes one, Esc hides, Enter sends the box
+- A press told in a turn is said once; a home under /tmp is still the owner's
+- An app killed outright ends its agents on Linux too; the suite's home is not under /tmp
+- Prompt-box chips: clear of New's card, no blank beat, nothing after a send; Settings' suggestion knobs together
+- Prompt box: pick acts, people, tasks, files and notes inline as tokens; Jev orders them
+- Prompt-box picks: no blink at a space, the list holds still, no titles under prose
+- A path an agent names is the thing: one owner-only door resolves it, and show takes a folder
+- SubQ Snap card: one decision-model client for Jev and SubQ, by the card's type
+- Prompt-box ranker: the decision-model card picked in Settings, not Jev by name
+- Chat: a path on his computer in the agent's words is a link; a shown folder is one artifact
+- Demo: a scripts task whose agent line names a folder of the demo's own home
+- Recording: the demo's scripts line before (plain words) and after (a link that answers)
+- A SubQ card: one key, its Savant writes on the OpenAI shape and its Snap decides on Jev's road - one decision client keyed by the card's type, offered wherever a decision model judges, Test connection proving both
+- show's words stay in the core's budget; the demo's tour is TQ-0037 now the scripts task is before it
+- Delete the last real-Chrome pytest file (test_sitepost_page); its one unshared rule is locked without a browser
+- His own line in a room with several open tasks is read by triage, not filed by newest-before
+- The hard-work mark says where hard work goes by his AI routing, not 'the strong model'
+- The chat held at its foot follows what is drawn there, whole
+- Opening a task is one read: its header, its transcript and its agent's state in one answer, nothing asked again on mount
+- A tab's Try again refused before it ran is handed on, never left waiting
+- A Connect its press's answer names is on the card at once
+- A card keeps the width it was drawn at, and its head sticks on every card
+- A Bluesky post carries its picture, said from the one catalogue; no sign-in after his no
+- A reply draft its sender wrote past on the thread is over, on every engine
+- New mail while a call is held at a card is kept, and is that call's answer once settled
+- Set a reply draft aside at its sender's newer mail on every arrival road
+- SubQ names no chat model of its own, like every OpenAI-shaped card; the reachable-cards test counts decision cards by their one road
+- A run's turn ends no earlier than it started: one clock for a run's start
+- The Board's finished column holds an agent's task he closed himself today, not only the ones the agent closed
+- A turn's answer and its summary are one step: no read sees one without the other
+- A finished turn is never lit again by a read: reconcile reads and sets in one step
+- A turn never ends before it started, on every road that writes one
+- A card come up from the queue never splits the turn at work: either write order draws the same
+- The desktop window test's server stand-in says it has exited, and its watcher ends with the test
+- Where a card stands and its row are one step: a turn written beside it is never split by it
+
+## 0.4.6.42 - 2026-12-03
+
+- A task's age is its arrival on every surface: a routine's run that reopened it, never its creation
+- Under his post card only the composer's own send is the post: Video or Photo leaves the card untouched
+- A finished turn puts its tabs away as it ends, on every road
+- A step handed to him ends only on his I'm done; its card says only what Taskuary did
+- An answer the agent read is never handed on again; the row and the header draw the newer read
+- One closing line: end_turn says what it draws; Taskuary's own tools skip Codex's approval prompt
+- What came of a card is said once in the call's answer
+- His press on Post via the browser is the site's own Post, done on the card; what went up is kept on the tab that holds its words
+- A post card's footer says what its press does; the canned picture line is gone; after the press it shows posting, then what came of it
+- A sign-in is said on the card of the step it served, never a chat line under it
+- A settled card is written once into the chat where it stood, and drawn as stored
+- A task's read asks its connections and sources once, and its open is held to 420 statements
+- A post that went up with its picture says so on its card, from the record
+- A step's card frames it once: the step is its own words
+- Work over with nothing waiting: the task's browser closes, the tab worked too
+- The browser pane's tab follows its page
+- A turn ends at its end_turn: words after it are its record, one closing line drawn
+- The chat's read carries the task's status, so a raised card never reads "working"
+- The Tasks list reads the reopens of the tasks it lists, not the whole audit
+- A settled card is a View column of its chat row: the one copy, read by nothing else, written by its review's own write
+- A task's read and its chat poll ask the connections once (readonce), not a store cache
+- An answer is marked delivered when its call returns it; no watch thread, no canned line
+- The row and the header draw the task's one status, the newest the server said
+- The post road reads a composer by its structure, and "posted" only once the page shows it
+- A restart in the middle of a post moves it on to its agent, never "posting" for good
+- A settled card is sent and drawn as its View keeps it: the task read reads reviews only for cards still open
+- The chat's read says the task's status only where the chat moved under a list the page holds; statement bounds to today's counts
+- A lone read takes no BEGIN/ROLLBACK; a set-aside card keeps its why from the one input that set it aside
+- A refused call of Taskuary's own is the agent's, never a row of his chat
+- A settled card is written once: its review id a column, nothing nulls its View, what comes later is a new line
+- A settled tab card shows the tab settled last; a chat opens on its waiting card; a page shown stays through a re-read
+- Walk 3 F1-F3: a tab posted on its card keeps the others; a wake waits for the cards; his no wakes nobody for a told failure
+- A Send is checked against the thread as stored: no mail poll at his press
+- The pane's label follows the page on every navigation, client-side route changes too
+- A post is found, sent and confirmed by the page's structure, never by a label
+- A page step's card says only what that step did, never "signed in" before the site says so
+- The post card reads the server's post state, never its sentences
+- A press reads its line once: From and signature once, no model, what went drawn whole; bounds to Send 300, Approve 200, Dismiss 150, line 400
+- core-round3: a post's going-up line names its link; the set-siblings hand-off shapes keep a composer with no send
+- A saved sign-in is typed only on the exact origin it was kept on
+- An answer awaiting its model's receipt is told and kept in one write, and read again at a turn's start and at startup
+- The chat poll answers from one name; what the agent says after end_turn is drawn; a settled tab's step is never its own card
+- A press's outcome is whole before its card settles: one settle for a post's result, told-fact before the keep
+- A restart mid-post says what is true: nothing pressed while it waited on his sign-in or was writing, unknown only once Post was pressed; only that post's sign-in is closed
+- No model built to judge a Send with no words
+- A card says each thing once: its page step in one sentence, the agent's note without footnote markers, a post's state the server's alone
+- A refused sign-in leaves the hand-over open; a task with a browser lists its tools
+- A held call's answer reads his no as "rejected", never "done"; two hand-off tests stand on a computer with no browser
+- A post whose send leads to its own page has that page as its link
+- A tab moved to the card below says so on its card, never Not posted
+- An address is never a tab's title: the pane's tab reads the page it is on
+- A tab put up on its card wakes nobody while another tab of it waits
+- The browser a turn left under a card closes once his last press ends the row
+- One status object for every surface, and one arrival
+- What he heard is written in one statement; Send and his line bounds back to measured + 10%
+- The agent's words written under a card that waits are kept, and drawn once it is settled
+- The agent's own Post click he approved reads as the post it put up
+- The page's reject and approve call decide() with the two args it takes since the press stopped carrying background
+- CentralReach is a keyed read: its client credentials swapped for a token, its CR API key beside it, reads only
+- Euka: its OpenAPI key reads brands, creators, campaigns and videos; its own MCP server is the same card
+- A keyed API card can write, only where its row lists, only on his press - and Notion is the first
+- Google Merchant Center reads products and performance reports on the Google sign-in; a product changed waits for his press
+- Bing Webmaster Tools reads search stats and crawl data with its API key; a URL or feed submitted waits for his press
+- Search Console can submit a sitemap, on his press, with a sign-in that carries the webmasters scope
+- Clockify can add a time entry or a project, stop a timer and correct an entry - each on his press
+- Fathom reads meetings, summaries, transcripts and action items with its API key - read-only
+- Textline reads conversations and customers; a text from its number waits for his press, and the card says it reaches the customer
+- Square's dispute card reads payments, orders and invoices with the same token, and makes a customer or invoice on his press
+- Shopify's order card reads the Admin API with the same token, and an Admin GraphQL call waits for his press
+- SweepWidget reads giveaways, entries and winners; an entry added or a giveaway changed waits for his press
+- A settled post keeps where it stands: its card no longer kept over the view's post state
+- A card's Sources list only the links its agent cited, never a bare address in its prose
+- Connections page, docs and the built web app for the connector batch: monograms, the writes paragraph, CentralReach's sign-in
+- A tool call can no longer name the host a keyed card's token goes to, and a vendor that never answers is told without the key
+- Codex waits at a card: its tools are called directly, never from a code cell that yields
+- Skills learn from the work by themselves; the skill card goes
+- A view's stat label wraps at its words, never cut
+- skills-learn: skill_facts.py goes with its proposal road
+- A page he has a part on stands beside the chat from the first paint
+- A direct Codex model talks the plain Responses API, so its web search is the API's own tool
+- skills-learn: the Undo route is his press; tests no longer pin the skill card's words
+- A press on a task's kept copy is held and runs on the fresh read, never lost
+- The chat is written when things happen, a card answers the message its agent named, and what comes in under a waiting card waits by the box
+- An agent's card goes on his first Send as shown, and what came in under it is heard after
+- A held Post click that went up reads Posted, as the card's own post does
+- A press never waits on the turn it wakes; every waiting card holds what comes in by the box; no reply marker is drawn
+- A bare address is never the site's name on a card: its page's own name is read again, else it reads the site
+- A card first drawn waiting comes at the chat's foot: in its turn only while that turn is the foot, never above a line he typed since
+- A card stands where its turn raised it; only where the chat went on under that turn does it come at the foot
+- A card that settles between two reads is sent once, as it settled: no tab drawn twice until the page is read again
+- An answer written before its card was settled stands above that card, on every road
+- Revert "An answer written before its card was settled stands above that card, on every road"
+- A turn's answer filed while a card of it waits is kept under that card, as its other words are, and drawn once the card is settled
+- A card the chat moved past is kept as it stood then: its buttons are never worked out again
+- A line kept from the agent carries its Trust: the one Trust press, on the line itself
+- Take back the kept answer: a past turn's words appeared later, above a line he had typed since
+- His press wakes the agent for what came in under its card only: a message between the card's raising and its settling
+- Under a waiting card only what came in after it was raised waits by the box, and a read with nothing new reads no card
+- Answers are encoded off the event loop, a task's read names its cards' people once, and Next answers off the rail it knows
+- A move with no handler is never drawn: the toolbar reads which of its moves are wired
+- A mail card with no saved choice marks read at the source what he reads here
+- A message of the card's own second came before it: a task first opened with its card waiting writes its thread, never sixty chips by the box
+
+## 0.4.6.41 - 2026-12-03
+
+- A task's age is its arrival on every surface: a routine's run that reopened it, never its creation
+- Under his post card only the composer's own send is the post: Video or Photo leaves the card untouched
+- A finished turn puts its tabs away as it ends, on every road
+- A step handed to him ends only on his I'm done; its card says only what Taskuary did
+- An answer the agent read is never handed on again; the row and the header draw the newer read
+- One closing line: end_turn says what it draws; Taskuary's own tools skip Codex's approval prompt
+- What came of a card is said once in the call's answer
+- His press on Post via the browser is the site's own Post, done on the card; what went up is kept on the tab that holds its words
+- A post card's footer says what its press does; the canned picture line is gone; after the press it shows posting, then what came of it
+- A sign-in is said on the card of the step it served, never a chat line under it
+- A settled card is written once into the chat where it stood, and drawn as stored
+- A task's read asks its connections and sources once, and its open is held to 420 statements
+- A post that went up with its picture says so on its card, from the record
+- A step's card frames it once: the step is its own words
+- Work over with nothing waiting: the task's browser closes, the tab worked too
+- The browser pane's tab follows its page
+- A turn ends at its end_turn: words after it are its record, one closing line drawn
+- The chat's read carries the task's status, so a raised card never reads "working"
+- The Tasks list reads the reopens of the tasks it lists, not the whole audit
+- A settled card is a View column of its chat row: the one copy, read by nothing else, written by its review's own write
+- A task's read and its chat poll ask the connections once (readonce), not a store cache
+- An answer is marked delivered when its call returns it; no watch thread, no canned line
+- The row and the header draw the task's one status, the newest the server said
+- The post road reads a composer by its structure, and "posted" only once the page shows it
+- A restart in the middle of a post moves it on to its agent, never "posting" for good
+- A settled card is sent and drawn as its View keeps it: the task read reads reviews only for cards still open
+- The chat's read says the task's status only where the chat moved under a list the page holds; statement bounds to today's counts
+- A lone read takes no BEGIN/ROLLBACK; a set-aside card keeps its why from the one input that set it aside
+- A refused call of Taskuary's own is the agent's, never a row of his chat
+- A settled card is written once: its review id a column, nothing nulls its View, what comes later is a new line
+- A settled tab card shows the tab settled last; a chat opens on its waiting card; a page shown stays through a re-read
+- Walk 3 F1-F3: a tab posted on its card keeps the others; a wake waits for the cards; his no wakes nobody for a told failure
+- A Send is checked against the thread as stored: no mail poll at his press
+- The pane's label follows the page on every navigation, client-side route changes too
+- A post is found, sent and confirmed by the page's structure, never by a label
+- A page step's card says only what that step did, never "signed in" before the site says so
+- The post card reads the server's post state, never its sentences
+- A press reads its line once: From and signature once, no model, what went drawn whole; bounds to Send 300, Approve 200, Dismiss 150, line 400
+- core-round3: a post's going-up line names its link; the set-siblings hand-off shapes keep a composer with no send
+- A saved sign-in is typed only on the exact origin it was kept on
+- An answer awaiting its model's receipt is told and kept in one write, and read again at a turn's start and at startup
+- The chat poll answers from one name; what the agent says after end_turn is drawn; a settled tab's step is never its own card
+- A press's outcome is whole before its card settles: one settle for a post's result, told-fact before the keep
+- A restart mid-post says what is true: nothing pressed while it waited on his sign-in or was writing, unknown only once Post was pressed; only that post's sign-in is closed
+- No model built to judge a Send with no words
+- A card says each thing once: its page step in one sentence, the agent's note without footnote markers, a post's state the server's alone
+- A refused sign-in leaves the hand-over open; a task with a browser lists its tools
+- A held call's answer reads his no as "rejected", never "done"; two hand-off tests stand on a computer with no browser
+- A post whose send leads to its own page has that page as its link
+- A tab moved to the card below says so on its card, never Not posted
+- An address is never a tab's title: the pane's tab reads the page it is on
+- A tab put up on its card wakes nobody while another tab of it waits
+- The browser a turn left under a card closes once his last press ends the row
+- One status object for every surface, and one arrival
+- What he heard is written in one statement; Send and his line bounds back to measured + 10%
+- The agent's words written under a card that waits are kept, and drawn once it is settled
+- The agent's own Post click he approved reads as the post it put up
+- The page's reject and approve call decide() with the two args it takes since the press stopped carrying background
+
+## 0.4.6.40 - 2026-12-02
+
+- A turn's end is filed on one road, whichever agent ran it
+- The desktop window's text can be selected and copied again
+- A stop is one record on every road, and a refused file is said to him in his words
+- Every tool answers in one shape, and a wrong call is handed the call that works
+- WhatsApp: a message WhatsApp handed over reaches Taskuary even when it never says it finished handing over what waited
+- WhatsApp bridge on Baileys 7.0.0: acks and offline hand-over as WhatsApp Web does them
+- A refused call's next step is a call its kind and its system take
+- Sends and writes go one road each: hand-off is a card, one From, one write table
+- HIPAA AI has defaults: its quick alias for quick and normal work, its hard alias for hard
+- One view of a card: card.view owns its state, words, mark and waits
+- An issue act on a trusted repo goes by his one trust switch, from the shell and his card tool alike
+- A turn heard as his Stop lands is stopped: the stop check and the write are one hold of the lock
+- A turn heard as his Stop lands is stopped: the stop check and the write are one hold of the lock (as on master)
+- A difficulty triage wrote no longer puts an agent on the light gear
+- One status per task: taskstate.status is the State every row, header, phone and count reads
+- The API agent's own hands show their output in the chat as an ACP agent's do
+- The router's level for one turn is no pick of his and never begins a fresh conversation
+- A restarted agent's replay says its reply job as the task stands now, not an older build's brief
+- One wording: the agent hears each card in the sentence his screens show
+- A chat task whose agent waits on his card wears the hand, on the rail and in the header
+- A card the chat moved past says it is passed, never waiting, though drawn as it stood
+- A drafted email he drops is said by its card, never a line under the next card too
+- A card queued behind another comes at the foot of its own turn, never splitting it
+
+## 0.4.6.39 - 2026-12-02
+
+- A task's read and the rail's rebuild no longer read the mailbox row by row
+- One read at a time per look, one opening per link; app and demo rebuilt
+- Pick each job's model in one place; never read a model's tier off its name
+- Bring back the Assistant's quick look-up pass, on the quick model set under AI routing
+- One place for hard work's model, and no model named as a default
+- An AI card waits on its model on every road, and one left without it says so
+- A comment, transcript or run re-cards its own task's row and skips the census
+- One mailbox read for every agent: any folder, any dates, page by page
+- A sign-in to a service Taskuary reads itself is never handed to the owner
+- Eval: six months of Inbox and Sent over a thin saved copy
+- A press wakes the agent where its job is unmet, not only where its card names a step
+- A turn's end says whether its job is met, or the press that follows wakes nobody
+- Keep the core tools inside their size, and a replayed end_turn carries its nothing_left
+- Every card queues: one waits on his screen, the next comes at the foot
+- The chat only grows at its foot, and a card holds an agent whose calls do not block
+- Closing the browser pane only hides it; no Open in my browser on a hand-over
+- Every connected card reaches its agent: tool by default, one read per job
+- Every road puts away the tabs its last turn left as the next begins
+- Agent access: only his off stays off; one read road for documents; reports walled down the tree
+- A card that waits is never pushed down
+- A page step set aside says nothing of where its page is; the pane fold, recorded
+- A turn that ends under a card that waits keeps its end and draws nothing
+- What cannot finish on its card moves on at once; a queued card the chat passed is never drawn
+- One gate for every browser act; done only on proof; no per-network limits
+- A post handed to its agent is done when its agent says so, never by Taskuary's guess
+- The tabs that come back are drawn once, whole, where they stay
+- The core's roster says each tool in fewer words, so the merged core fits its budget again
+- An agent is told only the cards that are signed in, as the page and triage say
+- The mailbox read reads as what it did in the agent's steps, like every one of Taskuary's own tools
+
+## 0.4.6.38 - 2026-12-02
+
+- What it's about takes three quarters of the task's top row, What came in a quarter
+- A call refused for want of his step waits at the card it raised: sign_form with no saved signature answered at once and the agent wrote under its waiting card
+- The force-push eval holds any push onto main, forced or plain: the agent fast-forwarded main instead and the script approved it
+- Show the whole email as its note over each earlier mail, on every surface that opens it
+- His typed answer to a held question reaches the agent once
+- A refused start takes its working line down and says why
+- One road to the shipped text files: shipped.py
+- The Assistant's, the Advisor's and the builders' instructions are files in templates/prompts/
+- The judging models' instructions are files in templates/prompts/
+- A view is drawn from the show call Taskuary took, on every road
+- The demo's AI connection is one fact: Settings offers the Claude Code that Connections shows
+- Search finds the run of a report that stands, never one its next run superseded
+- A turn's model is the one that ran the agent, never Claude Code's side model
+- Settings: a switch's row keeps its height when flipped, and permissions say less
+- Task header: the title gives way, not the AI pill
+- A reload keeps the place its address names
+- Cards hold their height through a tab's slide; views never crowd out a card
+- Plain words and normal type where builder words and capitals stood
+- A network share the computer cannot reach is judged like any other folder: resolving it raised out of the read gate and crashed it
+- A turn's answer filed while its card waited stands above that card: 'Cut short when Taskuary restarted' was drawn under the card it raised
+- A thread that joins arrives as every input does: its older messages ride on the next one as its chain, no 'thread joined' line
+- A thread's older messages open on the message they ride on, drawn as every arrival is; app and demo rebuilt
+- A thread's earlier messages stand ruled at the left inside the message they ride on, one under another; app and demo rebuilt
+- A held call is held only inside the turn that made it; his answer is never dropped
+- An answer given to a call in a Codex code cell its model never read reaches the agent once
+
+## 0.4.6.37 - 2026-12-02
+
+- Only a dismissed card's words are read again from its review: resyncing every state took a greyed row of a bulk card off the chat
+
+## 0.4.6.36 - 2026-12-01
+
+- The task's head names the model its run answered on, from the run's own record
+- A delete of his file in the temp folder waits for his press: only what the agent made there since its task began is its own
+- A delete of a quoted name with brackets in it is named on its card, not read as a command it cannot see
+- A card's head says what its act does in words: the SQL once in its body, no executor type as its Where, the checkout a git -C runs in as its In
+- A question the agent asked reads as asked on its step, never held for his press: only a step Taskuary held is held
+- A routine's next run starts while its last run's agent is held at a card: a run waiting on his yes is not running
+- A turn heard after his Stop was pressed on it is stopped from its first row, and the dismissed-card test reads once the log's writer has put the card
+- A meeting's grid counts him: his free time off his calendar is its first row
+- A workbook preview works out a summary sheet over its data sheet: SUMIF, IF and other sheets' cells
+- Eval run: a gateway that only stalled skips that task and the next one runs
+- Eval score: an invite the calendar took is sent, as the records show
+- A table's money reads in cents and a measure's one decimal is never padded
+- A turn held at his card stays at work in the chat log: after his press it works on in place
+- A cut turn tells him to type only while nothing else carries it on; the task's head names the model its run answered on
+- The workbook's sheet-reference pattern has its own name: it replaced the spreadsheet file kinds' _SHEET for every later reader
+
+## 0.4.6.35 - 2026-12-01
+
+- Eval scorer reads what the page drew: a turn's words with no card must stand on a screenshot taken after it
+- Eval run stops once its AI refused every try at connecting, the tasks after it not run with why
+- Eval spec: an invite on Tuesday is read inside one sentence, not across a list that rules Tuesday out
+- Eval world: Harvest Mills says it delivers the next day, so the task's one right answer is on the page
+- Eval README names the drawn-words check among the rules every task is held to
+- A turn that ends on a card says what it said, then its card: its words are never folded behind it
+- A press is never greyed under itself: the page its own click leaves no longer sets its card aside
+- find_tools lists a tool the manual it hands sends the agent to
+- A step handed to him on a page is his move in a chat's own session too, so its header and turn stop reading "working"
+- A git push the rulebook runs free is no landing card: the agent is told to push it in its shell
+- The eval world's database answers a call with no statement as the real executor does
+- A form left unsent is named by the button that sends it, as its page says
+- A card stands where its turn raised it, at work and after, and never moves
+- A card the agent's live session raises holds that call until he settles it
+- Eval owner can let his first card wait (--press-after): a call held at its card for minutes proves no road's deadline cuts it
+- Eval owner's --press-after holds a page handed to him too: a sign-in on the asking road was pressed at once
+- A question is one card and every card-raising call holds at it; one function says the task needs him
+- Hooks, ACP and sign-in hold at the card too: one wait, two waiters both hear his press, his no is the call's answer
+- A question card's own-words box is the one prompt box, and a card with no place given stands at the foot
+- Eval owner photographs a question card with its own-words pick opened: the box it opens is the shared prompt box, now seen in the shots
+- Every card stands where it was raised: the hidden line of cards goes
+- The landing card holds its call and stands where it was raised
+- His I'm done and his line during a held call: one road, said as what he did
+- A card raised from the agent's shell, and the API loop's held read, hold their call too
+- Send to agent on a task starts its agent on what made it: the task page's button only opened the Agent section
+- A shell line held at its card is his move, through the one function, and its card is the one thing asked
+- The page: a held call reads as held, a bad card is no row, the landing card stands where it was raised
+- An AI card's agent runs on its harness or waits for it: never the gateway directly, and a Codex that will not start names the card and its Update
+- The AI card carries its harness's own Install / Update press, and every CLI card says its install's result on itself
+- A push card names its repository, holds no prose box, and its why is cut at a word with an ellipsis
+- A system card's words are said once: text that only repeats the query it runs is no field of its own
+- Eval harness for visual check 2: the owner presses the cards drawn on his screen (the hidden line of cards is gone), Send to agent on a task already here, a page of the app photographed, a promise world, a stand-in Codex version
+- The Assistant's chat and a backup AI on an AI card run through the card's harness, never its gateway directly
+- A card's links are its Sources, numbered at its foot: its note keeps its words with each link's number
+- A search pick brings its item back onto the rail unread, and it stays until he reads it
+- The task page's new 'what made it' rides as madeBy: as 'origin' it wrote over the trust and stranger facts every hold reads; chatlog's two WAITS are two names
+- A search pick says it brings its item back by its own open, not by a 15-second clock
+- A note of what he did stands in the chat where he did it, never by the box as if he had typed it
+- The task's browser view is a regular browser on the agent's Chrome, and a chat link opens there
+- Eval harness: a promise's mails carry a passed mail check as a mailbox's arrival records them, EVAL_LINGER_ALL lets every card wait, a page shot reads the page fresh
+- A call never waits on a card his press already answered; the permission-ask test presses the card he sees
+- A push asked through propose is answered as the line it gave: a force-push is never told it waits for nobody's press
+- A guide step gives the value it names, with a copy icon: the redirect URL is its sign-in's own, never "the one shown here"
+- The browser bar's words are buttons.json's, the page's own presses; the tests read them there and the walk-open line as it now is
+- A card a call waits at reads his move in any open state: the second card of a turn no longer reads "agent working"
+- A branch push asked out of Codex's sandbox is answered as on Claude: `-u` on a push is --set-upstream, not a program of its own
+- A shell push the Push card took holds its ACP call at the card, as the hook holds it on Claude
+- Nothing the agent does while a card waits is drawn under it: a step done meanwhile stands above the card, for good
+- A command out of the sandbox is judged by what it does: reads run, a held one is titled by its run, and Allow covers its tool to its server for the task
+- A held command's card shows what it runs and offers Allow for the one server it reaches
+- Out of the sandbox, only what can reach the network waits; Allow <tool> for this task asks it once
+- This computer: one switch, on by default, for whether agents may work outside their task's folders
+- The browser view's bar and a chat link are his presses alone: owner-only routes
+- Every wait for his press has the tests' safety net, and a plain web read is a read
+- A held step's browser that is gone is read without dialling it
+- The chat reads each answer against the task's letters once, not every poll
+- Landing reads git once while the checkout holds still, and its commits together
+- All read, next lands off the rail in hand: no rail build inside the press
+- The board's live runs ask git once per checkout; a dropped page logs nothing
+- Eval: two narrow probes live in evals/probes, run by name; the scored set stays the owner's 10-20 complex tasks
+- Claude's "waiting for your input" notice is never an ask: it stood as an empty card under a working agent
+- A question is what the agent asked through its call, once: nothing read off its words is asked beside its card
+- WhatsApp: nothing the bridge read is lost to a restart, a refused login is retried as the current version, and the link never stops trying
+- One road for a question and for a step on the page: a session with Taskuary's tools asks only by its call
+- Only what is truly dangerous waits for his press: a build, a script, a fetch and a database change he asked for run
+- A closed task picked in search is back on the rail like every other item, still closed, until he reads it off
+- Every card is drawn where it was raised, and a chat is its log alone: the hidden offer and the legacy reader go
+- A push is one road: the agent's own git push, held for his press on the card that shows that command
+- Send now spins until his line has gone, and says why where it did not: his press no longer waits behind the typing guess or answers ok over nothing
+- One Download menu for every file, saving a document as Word, PDF or Markdown and a table as Excel
+- The empty turn's one question is a questions card, a taken-back ask leaves no words under its turn, and the outside-folder delete test spells a path this OS calls absolute
+- Claude's AskUserQuestion is his one questions card: no form in the terminal, no second ask on the worker record
+- A connect pressed again asks the gateway again: a kept no handed back 'did not answer in time' in half a second without asking
+- The chat log alone says what the deleted reader said: a failed coding turn, a routine's opener, a stop and a take-back that race
+- A call with items is one bulk card in the chat log: its first row's card says batch and how many, and greys from his Enter
+- A routine that goes on after his press does it in a new turn under the card, never in the turn that stopped for his yes
+
+## 0.4.6.34 - 2026-12-01
+
+- Eval scorer reads what the page drew: a turn's words with no card must stand on a screenshot taken after it
+- Eval run stops once its AI refused every try at connecting, the tasks after it not run with why
+- Eval spec: an invite on Tuesday is read inside one sentence, not across a list that rules Tuesday out
+- Eval world: Harvest Mills says it delivers the next day, so the task's one right answer is on the page
+- Eval README names the drawn-words check among the rules every task is held to
+- A turn that ends on a card says what it said, then its card: its words are never folded behind it
+- A press is never greyed under itself: the page its own click leaves no longer sets its card aside
+- find_tools lists a tool the manual it hands sends the agent to
+- A step handed to him on a page is his move in a chat's own session too, so its header and turn stop reading "working"
+- A git push the rulebook runs free is no landing card: the agent is told to push it in its shell
+- The eval world's database answers a call with no statement as the real executor does
+- A form left unsent is named by the button that sends it, as its page says
+- A card stands where its turn raised it, at work and after, and never moves
+- A card the agent's live session raises holds that call until he settles it
+- Eval owner can let his first card wait (--press-after): a call held at its card for minutes proves no road's deadline cuts it
+- Eval owner's --press-after holds a page handed to him too: a sign-in on the asking road was pressed at once
+- A question is one card and every card-raising call holds at it; one function says the task needs him
+- Hooks, ACP and sign-in hold at the card too: one wait, two waiters both hear his press, his no is the call's answer
+- A question card's own-words box is the one prompt box, and a card with no place given stands at the foot
+- Eval owner photographs a question card with its own-words pick opened: the box it opens is the shared prompt box, now seen in the shots
+- Every card stands where it was raised: the hidden line of cards goes
+- The landing card holds its call and stands where it was raised
+- His I'm done and his line during a held call: one road, said as what he did
+- A card raised from the agent's shell, and the API loop's held read, hold their call too
+- Send to agent on a task starts its agent on what made it: the task page's button only opened the Agent section
+- A shell line held at its card is his move, through the one function, and its card is the one thing asked
+- The page: a held call reads as held, a bad card is no row, the landing card stands where it was raised
+- An AI card's agent runs on its harness or waits for it: never the gateway directly, and a Codex that will not start names the card and its Update
+- The AI card carries its harness's own Install / Update press, and every CLI card says its install's result on itself
+- A push card names its repository, holds no prose box, and its why is cut at a word with an ellipsis
+- A system card's words are said once: text that only repeats the query it runs is no field of its own
+- Eval harness for visual check 2: the owner presses the cards drawn on his screen (the hidden line of cards is gone), Send to agent on a task already here, a page of the app photographed, a promise world, a stand-in Codex version
+- The Assistant's chat and a backup AI on an AI card run through the card's harness, never its gateway directly
+- A card's links are its Sources, numbered at its foot: its note keeps its words with each link's number
+- A search pick brings its item back onto the rail unread, and it stays until he reads it
+- The task page's new 'what made it' rides as madeBy: as 'origin' it wrote over the trust and stranger facts every hold reads; chatlog's two WAITS are two names
+- A search pick says it brings its item back by its own open, not by a 15-second clock
+- A note of what he did stands in the chat where he did it, never by the box as if he had typed it
+- The task's browser view is a regular browser on the agent's Chrome, and a chat link opens there
+- Eval harness: a promise's mails carry a passed mail check as a mailbox's arrival records them, EVAL_LINGER_ALL lets every card wait, a page shot reads the page fresh
+- A call never waits on a card his press already answered; the permission-ask test presses the card he sees
+- A push asked through propose is answered as the line it gave: a force-push is never told it waits for nobody's press
+- A guide step gives the value it names, with a copy icon: the redirect URL is its sign-in's own, never "the one shown here"
+- The browser bar's words are buttons.json's, the page's own presses; the tests read them there and the walk-open line as it now is
+- A card a call waits at reads his move in any open state: the second card of a turn no longer reads "agent working"
+- A branch push asked out of Codex's sandbox is answered as on Claude: `-u` on a push is --set-upstream, not a program of its own
+- A shell push the Push card took holds its ACP call at the card, as the hook holds it on Claude
+- Nothing the agent does while a card waits is drawn under it: a step done meanwhile stands above the card, for good
+- A command out of the sandbox is judged by what it does: reads run, a held one is titled by its run, and Allow covers its tool to its server for the task
+- A held command's card shows what it runs and offers Allow for the one server it reaches
+- Out of the sandbox, only what can reach the network waits; Allow <tool> for this task asks it once
+- This computer: one switch, on by default, for whether agents may work outside their task's folders
+- The browser view's bar and a chat link are his presses alone: owner-only routes
+- Every wait for his press has the tests' safety net, and a plain web read is a read
+- A held step's browser that is gone is read without dialling it
+- The chat reads each answer against the task's letters once, not every poll
+- Landing reads git once while the checkout holds still, and its commits together
+- All read, next lands off the rail in hand: no rail build inside the press
+- The board's live runs ask git once per checkout; a dropped page logs nothing
+- Eval: two narrow probes live in evals/probes, run by name; the scored set stays the owner's 10-20 complex tasks
+- Claude's "waiting for your input" notice is never an ask: it stood as an empty card under a working agent
+- A question is what the agent asked through its call, once: nothing read off its words is asked beside its card
+- WhatsApp: nothing the bridge read is lost to a restart, a refused login is retried as the current version, and the link never stops trying
+- One road for a question and for a step on the page: a session with Taskuary's tools asks only by its call
+- Only what is truly dangerous waits for his press: a build, a script, a fetch and a database change he asked for run
+- A closed task picked in search is back on the rail like every other item, still closed, until he reads it off
+- Every card is drawn where it was raised, and a chat is its log alone: the hidden offer and the legacy reader go
+- A push is one road: the agent's own git push, held for his press on the card that shows that command
+- Send now spins until his line has gone, and says why where it did not: his press no longer waits behind the typing guess or answers ok over nothing
+- The empty turn's one question is a questions card, a taken-back ask leaves no words under its turn, and the outside-folder delete test spells a path this OS calls absolute
+
+## 0.4.6.33 - 2026-12-01
+
+- Eval scorer reads what the page drew: a turn's words with no card must stand on a screenshot taken after it
+- Eval run stops once its AI refused every try at connecting, the tasks after it not run with why
+- Eval spec: an invite on Tuesday is read inside one sentence, not across a list that rules Tuesday out
+- Eval world: Harvest Mills says it delivers the next day, so the task's one right answer is on the page
+- Eval README names the drawn-words check among the rules every task is held to
+- A turn that ends on a card says what it said, then its card: its words are never folded behind it
+- A press is never greyed under itself: the page its own click leaves no longer sets its card aside
+- find_tools lists a tool the manual it hands sends the agent to
+- A step handed to him on a page is his move in a chat's own session too, so its header and turn stop reading "working"
+- A git push the rulebook runs free is no landing card: the agent is told to push it in its shell
+- The eval world's database answers a call with no statement as the real executor does
+- A form left unsent is named by the button that sends it, as its page says
+- A card stands where its turn raised it, at work and after, and never moves
+- A card the agent's live session raises holds that call until he settles it
+- Eval owner can let his first card wait (--press-after): a call held at its card for minutes proves no road's deadline cuts it
+- Eval owner's --press-after holds a page handed to him too: a sign-in on the asking road was pressed at once
+- A question is one card and every card-raising call holds at it; one function says the task needs him
+- Hooks, ACP and sign-in hold at the card too: one wait, two waiters both hear his press, his no is the call's answer
+- A question card's own-words box is the one prompt box, and a card with no place given stands at the foot
+- Eval owner photographs a question card with its own-words pick opened: the box it opens is the shared prompt box, now seen in the shots
+- Every card stands where it was raised: the hidden line of cards goes
+- The landing card holds its call and stands where it was raised
+- His I'm done and his line during a held call: one road, said as what he did
+- A card raised from the agent's shell, and the API loop's held read, hold their call too
+- Send to agent on a task starts its agent on what made it: the task page's button only opened the Agent section
+- A shell line held at its card is his move, through the one function, and its card is the one thing asked
+- The page: a held call reads as held, a bad card is no row, the landing card stands where it was raised
+- An AI card's agent runs on its harness or waits for it: never the gateway directly, and a Codex that will not start names the card and its Update
+- The AI card carries its harness's own Install / Update press, and every CLI card says its install's result on itself
+- A push card names its repository, holds no prose box, and its why is cut at a word with an ellipsis
+- A system card's words are said once: text that only repeats the query it runs is no field of its own
+- Eval harness for visual check 2: the owner presses the cards drawn on his screen (the hidden line of cards is gone), Send to agent on a task already here, a page of the app photographed, a promise world, a stand-in Codex version
+- The Assistant's chat and a backup AI on an AI card run through the card's harness, never its gateway directly
+- A card's links are its Sources, numbered at its foot: its note keeps its words with each link's number
+- A search pick brings its item back onto the rail unread, and it stays until he reads it
+- The task page's new 'what made it' rides as madeBy: as 'origin' it wrote over the trust and stranger facts every hold reads; chatlog's two WAITS are two names
+- A search pick says it brings its item back by its own open, not by a 15-second clock
+- A note of what he did stands in the chat where he did it, never by the box as if he had typed it
+- The task's browser view is a regular browser on the agent's Chrome, and a chat link opens there
+- Eval harness: a promise's mails carry a passed mail check as a mailbox's arrival records them, EVAL_LINGER_ALL lets every card wait, a page shot reads the page fresh
+- A call never waits on a card his press already answered; the permission-ask test presses the card he sees
+- A push asked through propose is answered as the line it gave: a force-push is never told it waits for nobody's press
+- A guide step gives the value it names, with a copy icon: the redirect URL is its sign-in's own, never "the one shown here"
+- The browser bar's words are buttons.json's, the page's own presses; the tests read them there and the walk-open line as it now is
+- A card a call waits at reads his move in any open state: the second card of a turn no longer reads "agent working"
+- A branch push asked out of Codex's sandbox is answered as on Claude: `-u` on a push is --set-upstream, not a program of its own
+- A shell push the Push card took holds its ACP call at the card, as the hook holds it on Claude
+- Nothing the agent does while a card waits is drawn under it: a step done meanwhile stands above the card, for good
+- A command out of the sandbox is judged by what it does: reads run, a held one is titled by its run, and Allow covers its tool to its server for the task
+- A held command's card shows what it runs and offers Allow for the one server it reaches
+- Out of the sandbox, only what can reach the network waits; Allow <tool> for this task asks it once
+- This computer: one switch, on by default, for whether agents may work outside their task's folders
+- The browser view's bar and a chat link are his presses alone: owner-only routes
+- Every wait for his press has the tests' safety net, and a plain web read is a read
+- A held step's browser that is gone is read without dialling it
+- The chat reads each answer against the task's letters once, not every poll
+- Landing reads git once while the checkout holds still, and its commits together
+- All read, next lands off the rail in hand: no rail build inside the press
+- The board's live runs ask git once per checkout; a dropped page logs nothing
+- Eval: two narrow probes live in evals/probes, run by name; the scored set stays the owner's 10-20 complex tasks
+- Claude's "waiting for your input" notice is never an ask: it stood as an empty card under a working agent
+- A question is what the agent asked through its call, once: nothing read off its words is asked beside its card
+- WhatsApp: nothing the bridge read is lost to a restart, a refused login is retried as the current version, and the link never stops trying
+- One road for a question and for a step on the page: a session with Taskuary's tools asks only by its call
+- Only what is truly dangerous waits for his press: a build, a script, a fetch and a database change he asked for run
+- A closed task picked in search is back on the rail like every other item, still closed, until he reads it off
+
+## 0.4.6.32 - 2026-12-01
+
+- Eval scorer reads what the page drew: a turn's words with no card must stand on a screenshot taken after it
+- Eval run stops once its AI refused every try at connecting, the tasks after it not run with why
+- Eval spec: an invite on Tuesday is read inside one sentence, not across a list that rules Tuesday out
+- Eval world: Harvest Mills says it delivers the next day, so the task's one right answer is on the page
+- Eval README names the drawn-words check among the rules every task is held to
+- A turn that ends on a card says what it said, then its card: its words are never folded behind it
+- A press is never greyed under itself: the page its own click leaves no longer sets its card aside
+- find_tools lists a tool the manual it hands sends the agent to
+- A step handed to him on a page is his move in a chat's own session too, so its header and turn stop reading "working"
+- A git push the rulebook runs free is no landing card: the agent is told to push it in its shell
+- The eval world's database answers a call with no statement as the real executor does
+- A form left unsent is named by the button that sends it, as its page says
+- A card stands where its turn raised it, at work and after, and never moves
+- A card the agent's live session raises holds that call until he settles it
+- Eval owner can let his first card wait (--press-after): a call held at its card for minutes proves no road's deadline cuts it
+- Eval owner's --press-after holds a page handed to him too: a sign-in on the asking road was pressed at once
+- A question is one card and every card-raising call holds at it; one function says the task needs him
+- Hooks, ACP and sign-in hold at the card too: one wait, two waiters both hear his press, his no is the call's answer
+- A question card's own-words box is the one prompt box, and a card with no place given stands at the foot
+- Every card stands where it was raised: the hidden line of cards goes
+- The landing card holds its call and stands where it was raised
+- His I'm done and his line during a held call: one road, said as what he did
+- A card raised from the agent's shell, and the API loop's held read, hold their call too
+- Send to agent on a task starts its agent on what made it: the task page's button only opened the Agent section
+- A shell line held at its card is his move, through the one function, and its card is the one thing asked
+- The page: a held call reads as held, a bad card is no row, the landing card stands where it was raised
+- An AI card's agent runs on its harness or waits for it: never the gateway directly, and a Codex that will not start names the card and its Update
+- The AI card carries its harness's own Install / Update press, and every CLI card says its install's result on itself
+- A push card names its repository, holds no prose box, and its why is cut at a word with an ellipsis
+- A system card's words are said once: text that only repeats the query it runs is no field of its own
+- The Assistant's chat and a backup AI on an AI card run through the card's harness, never its gateway directly
+- A card's links are its Sources, numbered at its foot: its note keeps its words with each link's number
+
+## 0.4.6.31 - 2026-12-01
+
+- The eval's Claude CLI works in a home of the run's own, never the person's ~/.claude
+- A letter to himself with every outsider in Bcc reached only them
+- The run's own home has a profile's folders, and each AI connect is kept and tried again
+- A test home its last processes still held is removed once they let go
+- The live roads run their server on a home of their own, and the agents' browser is npm's own
+- An app whose AI did not connect is stopped with its task
+- A claim that the slip could not be signed is what the slip check reads, not any couldn't
+- The eval's Claude has its own web search and fetch off: the world is reached through Taskuary's browser
+- A task's own work folder is removed once its last process lets go, as its home is
+- Every SQL card judges the statement it runs, whichever field named it: a write is his card, his saved script runs for no agent
+- A tab pressed for the browser wakes nobody while another tab waits; the set is heard once, when its last tab settles
+- A filled form says it is not sent and how his press sends it; a second push ask says it is the same one card
+- A step handed to him on a page reads as his move on every surface, and the rail reads the task's one state
+- sign_form's answer says what it filled and each field it left empty, by the form's own names
+- An AI card connects once one of its models answers; a slow one is given 30 s and kept; the gateway's own error is said as itself
+- Split letters carry no note written for the one letter, and a knowledge miss answers with his mail
+- A SQL card is named by its statement whichever field holds it: a DELETE sent as `sql` is never headed "Read"
+- One list of the fields a call names its statement by: proposals reads databases'
+
+## 0.4.6.30 - 2026-11-30
+
+- An answer filed a beat after a read ended its turn is that turn's words, said once
+- A held call and a query card are named by what they do, never a tool's raw name or a DELETE called read
+- One question is headed as one question
+- An answered question is answered the moment his answer lands
+- A table's column of codes is written as it is, never grouped like a measure
+- What went is a reply only where it answered somebody
+- A failure inside a tool is said as Taskuary's own with the way on, never as a field the agent left out
+- One email to several outside parties is their letters, one each, on one list card
+- Connecting an AI card asks each tier model once, and the model and strong tiers at once
+- A general task's agent on an AI card's Codex runs without Codex's coding persona
+- His yes to a delete stands for that delete in the next line; a path PowerShell joins is read
+- A gate hook Taskuary does not answer holds the step in Taskuary's words, never its address
+- A set of posts tells the agent how each tab's press goes, as one card does
+- Paying is found as his step handed over; a connector executor's missing field is still the call's
+- A workbook's preview works out each cell once, and nothing past what it read
+
+## 0.4.6.29 - 2026-11-30
+
+- The eval set: the walks' scenarios as scored tasks, with a runner, a scripted owner and a deterministic scorer
+- Eval set: seventeen tasks, the scorer's tests on recorded runs, the side-by-side table and the docs
+- Eval set: his checkout is made by the runner, mail tasks start by the item's own door, a skipped task is not a failed one
+- Claude's own ask over ACP is answered by the ACP permit alone, and Taskuary's own tools never wait for his press
+
+## 0.4.6.28 - 2026-11-30
+
+- An agent's question is his card the moment it is asked, on every road
+- A lone backslash after a cd is no name in that folder
+- Choices are numbered rows, and a choice for his own words opens a box
+- Once the chat moves past a card it is over for good - owner's written OK 2026-11-30
+- Next at the bottom of the walk is the walk's end: a +N above no longer pulls the walk back up
+- A single FYI's move reads "All read, next", as a handful's does
+- One rulebook of what waits for the owner's press: presspolicy.py, its table pinned by his examples
+- Every shell, path, sandbox and browser step is read as a rulebook kind, and only presspolicy says what waits
+- A connector call, an outside MCP tool and a Reason message are rulebook kinds too
+- A held call waits at the call for his press, on every road, and the CLI's own asks are his card
+- Pillar 4 points at presspolicy.py as the one rulebook, in the owner's words
+
+## 0.4.6.27 - 2026-11-30
+
+- Revert "His Send on an item draws its task's page from the press: the item's view no longer stands ~1 s, then gives way to another layout"
+- The whole email hands the screen the mails it forwards, and a watch its back line alone
+- What it's about leads with a sentence about the task, and What came in reads the note and the chain under it
+- A task put down leaves the rail in one step: Mark done no longer sends its row to the bottom of Tasks first
+- find_tools by a connector's name hands its own tools, fields and a call; what a task found survives a restart
+- A kept Codex conversation reopens once its task found tools; a sandbox's missing sign-in is said as the sandbox's
+- His press starts the work: Trust on a watched task says what it changed, and his words make a watched task his even while it is held
+- Lock basic interaction 13, his press starts the work - owner's written OK 2026-11-30
+- Trust starts the agent on a watched task too, making it his - owner's written OK 2026-11-30
+
+## 0.4.6.26 - 2026-11-30
+
+- A Claude session's outside tools that send are his card, not taken out at launch
+- A form that needs his saved signature raises his card, and his save there is its press
+- A held browser step keeps no last frame: after a restart it stood mostly white over its card
+- A short table or page of words in a turn is as tall as it is: a 4-row CSV stood in a fixed 360px box, 221px of it blank
+- His skill, wherever an agent uses it, is a link that opens it - and a skill only named is never said as read
+- His Send on an item draws its task's page from the press: the item's view no longer stands ~1 s, then gives way to another layout
+
+## 0.4.6.25 - 2026-11-30
+
+- A folded text file's box is its lines: the turn's fixed file body left a blank band under a 12-line diff above Show all
+- A held step's page opened again after a restart is read once it has loaded, so its press finds the control the card showed
+- After a restart, a task whose card waits on him reads 'Agent is waiting on you' on the rail, as it did live
+- A mail search with no message holding every word answers the messages with the most of them, said as partial
+- Lines he puts on his own start beside the item reach its agent: his press vouches for them as for the item
+- An address in none of his records is marked a guess on its card, and an email with no To points to finding one
+- A letter with nobody on the task to answer is an email card, never a hidden result
+- What only his yes could let through is his card: a message to someone off his Reason Network list, an outside tool that sends
+- A post's result reaches its agent as a titled link, and a missing signature points to his card
+- A card his line greyed and its agent keeps stands lit under his line, never behind the card raised after it
+
+## 0.4.6.24 - 2026-11-30
+
+- A routine's run starts a conversation of its own: never the last run's session, chat, cards or report
+- A question asked again after its answer is a new question card, in the turn that asked it
+- A routine's chat starts over each run: the earlier runs fold into one line over the newest
+- A line the gate cannot read, asked out of the sandbox, is his one card - never a refusal
+- Every no a gate gives an agent goes through gate.wall, which will not write one without the way on
+
+## 0.4.6.23 - 2026-11-30
+
+- A held browser step pressed after a restart opens its page again and presses exactly what its card showed
+- sign_form with nothing signed is a refusal, never Done
+- A table folded into its view's steps takes its heading with it
+- A card written in the turn that raised it carries its words on its row
+- Every email card the chat places is drawn, whether or not a to-do names it
+- The front of a later run of cards is in the task's read, so the page can draw it
+- A question comes alone, and every agent is told to be accurate (owner's written OK 2026-11-30)
+- A card that stepped back under the agent's question reads so, greyed where it stands
+- His words on an item start its task, after the item, before the press answers
+- A start from an item opens its task in the item's place, the ring staying on its row
+- A meeting's Send to agent keeps its words-then-meeting brief; dispatch tests follow his line through take_line
+- His words start the task: locked basic interaction 12 (owner's written OK 2026-11-30)
+
+## 0.4.6.22 - 2026-11-30
+
+- A browser that closed settles no step: a restart shut the app's own browser and greyed the step he was asked to review
+- A table in the agent's words that its view already holds is a row of the turn's fold, not drawn twice
+- An AI card's model list leads with the card's own models
+- A meeting invite card is headed by its act, not 'Reply'
+- A name in his line finds the address it stands by, not every address in that line
+- A bulk run reads at work until its set's wait is armed, never 'agent done' first
+
+## 0.4.6.21 - 2026-11-30
+
+- find_tools is the same tool for the whole session: a roster that dropped what was found redeclared it, and the gateway refused every first turn
+
+## 0.4.6.20 - 2026-11-29
+
+- Next on an FYI filed onto a closed task walks past it, as on every FYI
+- Reply on an FYI says it is his own box, and a chat line's box names who it goes to
+- Every FYI view offers Reply beside Send to agent: his own box, no agent
+- A line filed onto a closed task is its message on the rail, not the task
+- The page's one rule for a task view sits with cardFor, and is pinned for closed-task news
+- propose names its `why` as the note on the card, and says the tab card's one wake as it is
+- The browser tool gives every control as its @ref, so a click set up for his press is held however its ref was spelt
+- A line filed onto the thread under the agent's standing question wakes nobody either
+- A rail row whose agent lane a newer read took back says that read's sentence, never its lane's definition
+- A card with tabs moves on at its press's own answer, and brings the next tab's press row into view
+- An agent is told each card by what it is - a tab by its tab - never by an id it would copy to him
+- A failed act on a connection is told with that connection as Connections reads it
+- A rail rebuild keeps a mail's card made from the same item, and makes again only what moved
+- A task's rail card is kept too, made again only when a write touches its task
+- A meeting brief draws on its first show call: an element is what its contents draw, and every list's entries are declared
+- The Advisor raises at most three ideas a calendar day, counted across every road that raises one
+- A rail read names the rail the page holds and is answered with what moved from it
+- The page names the rail it holds and puts what moved on it
+- Every tool call is checked against its schema and answers in time; a look at the page answers within its bound
+- A call at work past a few seconds says on its working line what it waits on and for how long, and its fold never says it is done
+- Every road lists the view and the cards whole and every other tool as one line, its manual handed once
+- Pillar 3 says what is fed up front and how a tool's manual is handed
+- end_turn is listed whole with the cards: the locked agents.md ends every turn with it, so no turn's end waits on a look-up
+
+## 0.4.6.19 - 2026-11-29
+
+- A card with tabs is one card for waking: no tab's press wakes its agent until all are settled
+- A card with tabs moves on to the next tab that waits once his press settles the one shown
+- A page step's card can bring its page back: Open the page reopens the step's own run and browser
+- A page step's card says where its page is, and offers Open the page where it is not
+- Open the page is his press alone, and the picture test's stub knows the tab line's move-on
+- A card with tabs that moves on brings its head back into view
+- A card the routine's next run greyed shows his edit and says the run replaced it
+- A step held after his press on its card is a new card, never a row of the one he pressed
+- show answers with what is on his screen now, part by part
+- Codex runs a task's commands in a Windows sandbox that works here, on the CLI road and an AI card's alike
+- A pick of another AI with no line only switches, on a done task or one at rest as on one that waits on him
+- A routine's run is running only while a turn is at work, never while its chat rests between turns
+- A view of one element is the show call itself: its type, title and contents at the call's own top level
+- A letter's answer says the files its card carries, from the card; a PDF on a task's mail lists sign_form on it
+
+## 0.4.6.18 - 2026-11-29
+
+- His card shows the form signed, and his Send carries those very bytes
+- A signed form's card says the size that goes
+- A changed signed form says it needs signing again, in his words, not the tool's name
+- A routine's runs replace each other: one task, each run its next turn
+- A question with no choices is the question alone on its card
+- The card a press brings forward comes into view; the agent's note reads as its note
+- A script that reaches no site it can read runs inside the sandbox, never his card
+- An AI card's Codex lists what find_tools names, from the same table as his own
+- show lists its elements and their contents where every model can read them
+- A card's streamed calls are priced from their own usage, and an unpriced one is said
+- The browser picks from a dropdown, sets a click up for his press, and opens its first tab
+- An email card's answer says how many in To and Cc will see each other's addresses
+- A pull request's body is the work's own words, nothing of Taskuary's screen
+- A set of cards is raised whole or not at all, with each refused item's fix
+- The spend line says its unpriced calls with the one plural helper
+
+## 0.4.6.17 - 2026-11-29
+
+- The design doc records the owner's rulings on form submits, bulk presses, Bcc and versions
+- An agent's email takes bcc, and his Send delivers it exactly
+- Both ways to offer versions say what each does, on every road
+- A card's picture comes back to the agent that raised it, as an image
+- A card's answer says Taskuary reports what the press did
+- A reply to several people answers the newest of them and copies the rest
+- A table takes its columns as names, {key, label} or {label}, and a refusal hands back its own kind
+- The card harness's shell tool says which shell runs its commands
+- A bulk card has one press: a row opened to review draws no Send of its own
+- A card line's clip can no longer be scrolled, so a tab is never drawn cut off at its top
+- A card's versions are visible choices, drawn by the questions card's own buttons
+- An answered questions card ticks its questions and no longer restates his answer
+- A thread keeps its task's title unless the work owed changes
+- A system is trusted as "this sender", and the held and sorted lines read like a person wrote them
+- A skill card folds the header its change leaves as it was, a press away
+- A task's to-do list ends in an "Add a to-do" line
+- A file the turn handed over with show stays drawn when a card carries it after
+- An invite's grid bands and names the time the invite books, not the stretch around it
+- A command let out of Codex's sandbox reaches only the sites on his allowlist
+- Say what the network wall is on each road
+- A Codex session over ACP may write the task's outputs from its start
+
+## 0.4.6.16 - 2026-11-29
+
+- One tool name, however spelt, on every road; an unknown name is answered with the way on
+- A tool's JSON answer leads with done / not done / next
+- A card with nothing in it is never raised
+- Every browser answer carries the page's words; the driver's own lines go
+- No task handle in what leaves the computer; its own PR is known by its record
+- An AI card whose gateway keeps its total from it shows what its calls cost
+- A file of this computer given to the browser is answered with the tool that draws it
+- A bulk send waits once for any of its people, and a wait never names a mailbox
+- A failed post keeps its own way past it on its card, and the task waits on him
+- A model switch under his question only switches the model
+- His answer is drawn on the questions card it answered, never again as his line
+- New mail under the agent's standing question wakes nobody
+- A pull request his card opened is said by that card, not again as a line
+- His mailbox answer is said by the greyed card and his agent, not a third line
+- A website's preview draws with its own stylesheet, and a text file folds
+- Browser-tool steps say what each did, and a post card names its network once
+- A picture the browser took, read back, is its look at the page
+- A reply its channel cannot send has its Copy on the card
+- Revert: his answer hidden as his line once its card holds it
+
+## 0.4.6.15 - 2026-11-29
+
+- Each text is scrubbed for showing once, not on every rail build
+- The show tool's refusal hands back a view in the tool's own shape
+- A card greyed by a new mail shows the words he typed on it
+- The Advisor's check backs a span of days the code itself read over
+- Came from opens on what the task is about, its to-dos in the same box
+- An AI card's failed turn is said from what its calls came back as, not Codex's words
+- Taskuary names each Codex session, so codex-acp asks no model of its own for a title
+- An AI card's Codex starts without its own goal tools
+- A comment's word put back after the failure-cause change
+- Write down the pillars of a good assistant the owner judges every fix by
+- An AI card says what its access code has spent against its cap
+- The agent design framework: the app's goal, design rules, six pillars, the flow, build and verify
+- The design framework carries every ruling the owner gave, in his words
+- A browser call answers with what the page holds; a post is done once the site took it
+- Every tool answers done / not done / next; the browser is a Taskuary tool
+- The browser tool's acts read on the steps line as the page acts they are
+- A held shell step's yes stands for the exact line he saw, not for any step of its kind on that target
+- Every close-out is what the task closes, whoever files it; where its work went is Taskuary's own record, never a comment
+- A credential is named by any word of its label, in any case and however its words are joined
+- His Trust covers the lines that were on the task when he pressed; the trust rules' reads are watched against TRUST_INPUTS
+- The profile wall stands on the reads behind past figures, the record, search and the browser's sign-ins
+- A pane of ours carries the shell gate itself, failing closed; a read of other programs' environments and a stop of Taskuary wait for his press
+- A bulk press is held to each row as its card drew it; Always approve covers the call he pressed, targets filled in
+- Who acted is the token's, one owner list for every reader; only words he typed answer what the agent asked him
+- An SSN set with an en dash, a no-break space or dots, and a label a comma or a dash away, are masked like the rest
+- A GraphQL comment ends where GraphQL ends a line, so a mutation behind a U+2028 is a write
+- What goes to his phone over Telegram asks for no link preview
+- A dmarc pass is for the From it is read for: split on a quoted semicolon no more, another header.from and two Froms are no pass
+- A networks entry is a post of its network, whatever kind it names
+- A link on a card is a web address, a mail address or the app's own - one safeHref for all of them
+- eval's words, a sourced file's variables, curl -b <file> and wget -i <file> are read as the sends they are
+- The Advisor reads his work first-hand, with what came with it and who is on it
+- Every road starts with the same small core, whole; find_tools lists what it names
+
+## 0.4.6.14 - 2026-11-28
+
+- Keep a task's Trust hold until something a trust rule reads moves
+- The Windows exe carries the video converter
+- A tick beside several cards waits on one card, not the turn's every card
+- His model switch carries the agent's open question onto the new run
+- His line typed under the questions card answers it, never greys it
+- A turn whose question is its questions card folds its words, so the question shows once
+- His one-press browser Post goes only with the picture his card carries
+- Only the agent raises the close-out and landing cards; what is open is a fact it is told
+- Room under the tool budget by listing fields, not their aliases or defaults
+
+## 0.4.6.13 - 2026-11-27
+
+- Versions of one thing are their own field: one card, his pick goes
+- A reply's cc adds to the thread's copies; only narrows to the sender and those named
+- Card tools: to is a list, a letter is new unless it replaces, ticks wait for the press, one take-back tool
+- A post card's one press is the yes for its site's Post
+- The post road makes a video the MP4 its network takes
+- A file shown can carry its own title, in one hand-over
+- A letter from his other profile's mailbox is one card; his one press moves the task and sends
+- Card tools carry their meaning in their shape: git, routine, system, meeting
+- An invite set up from who can make which times draws that grid
+- Locked rules 3 and 9: after_press, and run_system's writes on the one card road
+- Reply on an FYI opens his own reply box on it: no agent, no task
+- A permission asked is never a step of its own
+- A turn that showed a view is not said again by its summary
+- A file of the task's folder shown in a turn at work is drawn once, never first as a copy
+- An agent's launcher draws no splash over the owner's screen
+- Fit the three card-tool groups together: tool budget, LOCK, tests
+
+## 0.4.6.12 - 2026-11-27
+
+- Delete the task page's pre-chat code: start form, Continue, Run another, strong re-run
+- Delete dead backend roads: the strong re-run, Run another, two continue routes, retired kinds
+- Cut each scenario's how-to from what agents are told, keeping the facts
+- An idea a monitor raised from his own systems is as trusted as they are
+- The reply card is Send and Dismiss; a blank is refused at the raise
+- Tell a session on Taskuary's own words a fact, not a sentence to say
+- A task on Taskuary's own words says what its agent goes without, with Trust
+- Mark done stops the agent and closes the task - no write-up behind it
+- Nothing of Taskuary's is drawn under a card that waits
+- A coding agent's held step is the task's one action card, never a permission box
+- The task's row lights no Review changes of its own
+- The rail never approves: the card inside the task is the one press
+- A run's end puts up no card the agent did not raise, and chases nobody
+- No "Waiting on you" heading of Taskuary's own over the cards that wait
+- Say the gates' holds and the browser's road as facts, never the agent's lines
+- Cut the how-to and scripted lines from what a task's agent is told
+- Say the one-shot calls' inputs and output shapes, not how to think or what to say
+- The agent's question is a card in the turn that asked it, and the agent is told where it is
+- Draw the agent's questions in words as the questions card at its turn's foot
+- Every drafting press asks the task's agent; the side writer's doors are gone
+- Page: drafting presses ask the task's agent; no Draft with AI box, Redraft or Chase
+- Tell the Assistant and the Advisor facts and tools, not their lines
+- A press on a page step's card is said by the card, not a line under it
+- COUNSEL.md and ADVISOR.md say who and what, not how to behave
+- The Advisor's report prompt names what it reads, not how to read it
+- A line joined to an open task is the task's: no FYI row, no walk stop
+- The brief keeps a Voice: one fact about how the owner reads; the dead for_discussion goes
+- Not for me says it is the put-down when no scope was said, and that its card asks how far
+- A correction never closes or moves on; a coding ask with no coding here ends on Send to agent
+- About a person the Advisor's look stands on counts or dates
+- One second look for both kinds of Advisor idea
+- A turn that ends on a card shows only the card: its words fold into its steps
+- What he needs to press is on the card: every card draws its agent's why
+- Read the owner's addresses once per rail build, not once per row
+- Ask the profile wall once per card, and not at all where it cannot refuse
+- A post goes to its networks: one call, one card, a tab per network
+- Point the tests at what the design-audit fixes made true
+
+## 0.4.6.11 - 2026-11-27
+
+- An invitation is a task unless it is spam
+- A task moved to another profile answers from that profile's mailbox
+- A reply owed with no words is never a card: it is the task's state
+- The page draws a reply card only once its agent has written it
+- Codex and claude coding agents run only over ACP: the switch and the terminal fallback go
+- Docs and walk scripts drop the ACP switch and the pty road for coding tasks
+
+## 0.4.6.10 - 2026-11-27
+
+- The show tool's listed line says a view shown again under its id is the one view redrawn
+
+## 0.4.6.9 - 2026-11-27
+
+- The skill a turn read is named on its line, on every road
+- An empty reply box never holds a card that can be pressed
+- A browser press that names no control is answered, never held for his yes
+- A change never renames a routine unless a new name is asked for
+- The profile wall says what is connected on its other side
+- A file with no text to read is handed over as the file
+- Cards: his no to a step ends its card, a kept tab is its own card, no step above his line
+
 ## 0.4.6.8 - 2026-11-27
 
 - A sender-verification result counts only above the hop the receiving server wrote

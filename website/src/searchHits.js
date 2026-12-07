@@ -2,7 +2,6 @@
 // the order the kinds are listed in, the filter strip's counts and the matched words picked out of a line.
 import { t } from "./i18n.js";
 import { railStatus, rowWhy } from "./railStatus.js";
-import { arrivedAt } from "./funnelPile.js";
 import { ago, band } from "./timeWords.js";
 
 // `tone` names the colour SearchEverything.jsx draws the pill in (TONES there)
@@ -126,6 +125,6 @@ export function meta(h) {
   return [h.who, h.where && h.where !== h.who ? h.where : ""].filter(Boolean);
 }
 // ...and its age is the rail's: when it arrived, in the gutter's own short form (timeWords.band) - any other hit, when it was sent or closed
-export const hitAge = (h, now) => (h?.row ? band(arrivedAt(h.row), now) : h?.when ? ago(h.when, now) : "");
+export const hitAge = (h, now) => (h?.row ? band(h.row.arrived_at, now) : h?.when ? ago(h.when, now) : "");
 // the chat line a hit was found in (GeneralWorkspace data-tq-chat-line): the task opens scrolled to it - "" for any other hit
 export const lineOf = (h) => (/^comment-\d+$/.test(String(h?.line || "")) ? `[data-tq-chat-line="${h.line}"]` : "");

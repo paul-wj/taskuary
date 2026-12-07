@@ -22,7 +22,7 @@ def section_rows(items: list) -> list:
 
 
 # ── browsing Connections and Settings, as numbered picks ─────────────────────────────────────────────────────────
-_RANK = ('connected', 'signed_out', 'failing', 'not_signed_in', 'off')     # a type's best card speaks for it
+_RANK = ('connected', 'signed_out', 'needs_model', 'failing', 'not_signed_in', 'off')     # a type's best card speaks for it
 def _connected(store) -> dict:
     """{type: the state of its best card} - connectorcatalog.state, the one the desktop card reads: its line, lower-cased for a sentence."""
     from .connectorcatalog import state
@@ -168,7 +168,6 @@ def _settings(store, section, open_, page=0):
         v = st.get(k)
         kind = (knobs.get(k) or {}).get('type')
         if kind == 'switch': return 'on' if str(v if v is not None else '1').strip() not in ('0', 'false', 'off', '') else 'off'
-        if str(v).strip() == '*': return 'every other one set up, in order'      # backup_brains' own wildcard, said in words
         return str(v) if v not in (None, '') else '(not set)'
     # ...and a knob nobody set says where it is set: "(not set)" alone left the owner nowhere to go (F25)
     from . import words

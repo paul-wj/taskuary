@@ -139,8 +139,8 @@ class OnePress(unittest.TestCase):
     def test_a_picture_the_agent_saved_anywhere_it_may_read_rides_on_the_card_as_its_copy_in_the_folder(self):
         """His live app, 2026-11-25: a Codex chat's picture was drawn by its own image tool into ~/.codex/generated_images/<thread> and copied
         to its work folder - and a post card took only the task's folder. Where the agent saved a picture never decides whether it rides:
-        one in its work folder (by name or full path) or in its own CLI's pictures is copied into the task's folder and carried; one the read
-        gate keeps from this task is refused, and nothing is copied."""
+        one in its work folder (by name or full path) or in its own CLI's pictures is copied into the task's folder and carried, and so is one
+        anywhere else it reads (the owner, 2026-11-30 #1: any read runs); one the read gate walls off is refused, and nothing is copied."""
         import os
         from pathlib import Path
         from taskuary import agenttools
@@ -156,14 +156,20 @@ class OnePress(unittest.TestCase):
         # ...an email's attachment takes the same road
         (f,) = agenttools.attached(server.store, self.tid, [str(drawn / 'exec-1.png')])
         self.assertEqual(f['name'], 'exec-1.png')
-        # ...and a picture in a folder this task may not read - another CLI thread's, his own Documents - is no card's, and copied nowhere
+        # ...and one anywhere else it reads - another CLI thread's, his own Documents - rides too: any read runs, his folders or not (the owner,
+        # 2026-11-30 #1, presspolicy 'read')
         other = Path(os.environ['CODEX_HOME']) / 'generated_images' / 'thread-other'; other.mkdir(parents=True, exist_ok=True)
         docs = Path(os.environ['USERPROFILE']) / 'Documents'; docs.mkdir(parents=True, exist_ok=True)
         for p in (other / 'x.png', docs / 'y.png'):
-            p.write_bytes(PNG)
+            p.write_bytes(PNG + p.stem.encode())
             r = self.propose(text='Hi', image=str(p))
-            self.assertFalse((outputs.folder(self.tid) / p.name).exists(), p)
-            self.assertIn('no picture this task may read', r.text, p)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual((outputs.folder(self.tid) / p.name).read_bytes(), PNG + p.stem.encode(), p)
+        # ...but never one in Taskuary's own data, which no agent reads even with his yes (presspolicy 'own_data'): no card's, copied nowhere
+        p = config.home() / 'z.png'; p.write_bytes(PNG)
+        r = self.propose(text='Hi', image=str(p))
+        self.assertFalse((outputs.folder(self.tid) / p.name).exists(), p)
+        self.assertIn('no picture this task may read', r.text, p)
 
     def test_a_home_named_by_its_short_form_still_carries_the_picture(self):
         """A home given as C:/Users/ABCDEF~1 (an 8.3 short name, as %TEMP% often is) resolves to the long name, and one side of the
@@ -186,13 +192,33 @@ class OnePress(unittest.TestCase):
         from taskuary import agenttools
         def run(name, a): raise ValueError("gas.png is not a file in your task folder - save the picture there first")
         out = agenttools.rpc({'id': 1, 'method': 'tools/call', 'params': {'name': 'propose', 'arguments': {}}}, run)['result']
-        self.assertTrue(out['isError']); self.assertEqual(out['content'][0]['text'], 'gas.png is not a file in your task folder - save the picture there first')
+        self.assertTrue(out['isError']); self.assertTrue(out['content'][0]['text'].startswith(agenttools.NOT_DONE + 'gas.png is not a file in your task folder - save the picture there first\n' + agenttools.NEXT_STEP))
         def boom(name, a): raise RuntimeError('database is locked')
         said = agenttools.rpc({'id': 1, 'method': 'tools/call', 'params': {'name': 'tick', 'arguments': {}}}, boom)['result']['content'][0]['text']
         self.assertNotIn('Error', said); self.assertNotIn('Traceback', said)
         def need(name, a): return a['item']
         said = agenttools.rpc({'id': 1, 'method': 'tools/call', 'params': {'name': 'tick', 'arguments': {}}}, need)['result']['content'][0]['text']
-        self.assertEqual(said, agenttools.refusal('`item` was not given', 'call tick again with it'))
+        self.assertEqual(said, agenttools.refusal('`item` was not given', agenttools.call_of('tick', {}, 'item')))
+
+    def test_a_picture_past_his_spending_limit_for_the_task_is_his_card_and_one_within_it_is_drawn(self):
+        """The owner, 2026-12-06: "ask me above $X per task" - a call that spends runs while its task stays within the limit he set once."""
+        from taskuary import agenttools, images, outbound, presspolicy as pp, scopes
+        s = server.store
+        self.addCleanup(lambda: s.set_setting(pp.SPEND_LIMIT, '', 'test'))
+        drew = {'data': PNG + b'drawn', 'mime': 'image/png', 'provider': 'pictures', 'label': 'Pictures', 'model': 'm', 'prompt': 'a ledger'}
+        was = pp.spent(s, self.tid)
+        s.set_setting(pp.SPEND_LIMIT, f"{was + scopes.SPENDS['image_generate']:.2f}", 'owner')
+        with mock.patch.object(images, 'generate', return_value=drew) as made, mock.patch.object(outbound, 'connect_fix', return_value=None):
+            self.assertIn('Drew ', agenttools._call(s, self.tid, 'draw_image', {'prompt': 'a ledger'}, {}))
+            self.assertAlmostEqual(pp.spent(s, self.tid), was + scopes.SPENDS['image_generate'])
+            door = lambda tid, p: c.post('/api/agent/propose', headers=agent(tid), json={'task_id': tid, **p}).json()
+            said = agenttools._call(s, self.tid, 'draw_image', {'prompt': 'another ledger'}, {'propose': door})
+            self.assertEqual(made.call_count, 1, f'nothing more is drawn before his press: {said}')
+            [rv] = s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (self.tid,))
+            self.assertIn('you set $', rv['Reason']); self.assertEqual(json.loads(rv['DraftText'])['type'], 'image_generate')
+            proposals.execute(s, rv, 'owner')                                   # ...his press draws it, and it counts
+            self.assertEqual(made.call_count, 2)
+        self.assertAlmostEqual(pp.spent(s, self.tid), was + 2 * scopes.SPENDS['image_generate'])
 
     def test_a_picture_the_agent_drew_rides_on_its_card_by_the_handle_its_tool_gave_and_is_drawn_there_only(self):
         """Walk 23, 2026-11-25: draw_image drew the picture into the chat and answered only `shown:1`; propose refused that handle ("no picture
@@ -206,9 +232,9 @@ class OnePress(unittest.TestCase):
             said = agenttools._call(s, self.tid, 'draw_image', {'prompt': 'a four-day close'}, {})
         [made] = list(outputs.folder(self.tid).glob('image-*.png'))
         self.assertIn(str(made), said)                                                                # ...its answer says where the file is
-        self.assertEqual((outputs.pages(s, self.tid), outputs.calls(self.tid)), ([], []), 'drawn into the chat by itself: only a card or `show` draws it')
+        self.assertEqual([a for a in s.list_task_artifacts(self.tid) if a['Kind'] == 'shown'], [], 'drawn into the chat by itself: only a card or `show` draws it')
         row = json.loads(agenttools.show_files(s, self.tid, [str(made)]).partition(agenttools.FILES_MARK)[2])[0]      # ...shown, it has a handle too
-        self.assertTrue(row['path'].startswith('shown:'))
+        self.assertEqual((row['kind'], row['path']), ('output', made.name))
         for handle in (row['path'], row['name'], str(outputs.folder(self.tid) / row['name'])):
             r = self.propose(text='We close the month in four days.', image=handle)
             self.assertEqual(r.status_code, 200, f'{handle}: {r.text}')
@@ -226,10 +252,12 @@ class OnePress(unittest.TestCase):
         work = outputs.work_folder(self.tid)
         for n in ('x.png', 'linkedin.png', 'chart.png'): (work / n).write_bytes(PNG + n.encode())
         agenttools.show_files(s, self.tid, [str(work / 'x.png'), str(work / 'linkedin.png'), str(work / 'chart.png')])
-        self.assertEqual(sorted(p['name'] for p in outputs.pages(s, self.tid)), ['chart.png', 'linkedin.png', 'x.png'])
+        self.assertEqual(outputs.on_cards(s, self.tid) & {'x.png', 'linkedin.png', 'chart.png'}, set())
         for n in ('x.png', 'linkedin.png'):                        # ...two cards in a row: the second waits behind the first, drawn nowhere yet
             self.assertEqual(self.propose(text=f'We close the month in four days ({n}).', image=str(work / n)).status_code, 200)
-        self.assertEqual([p['name'] for p in outputs.pages(s, self.tid)], ['chart.png'], 'only the file handed to him on purpose stays in the chat')
+            s._exec("UPDATE review SET Status='approved' WHERE TaskId=? AND Status='pending'", (self.tid,))       # ...pressed, the next is his
+        # ...the chat draws the shown files less what a card carries (GeneralWorkspace StepFiles `skip`, taskOutputs.carried)
+        self.assertEqual(outputs.on_cards(s, self.tid) & {'x.png', 'linkedin.png', 'chart.png'}, {'x.png', 'linkedin.png'}, 'only the file handed to him on purpose stays in the chat')
 
     def test_a_video_rides_on_the_post_card_and_the_press_uploads_it_then_posts_with_it(self):
         """The owner, 2026-11-26: "we have linkedin connected, no need for browser" - asked for a post with a screen recording, the card took a
@@ -252,18 +280,32 @@ class OnePress(unittest.TestCase):
         self.assertEqual(done, {'video': 'urn:li:video:V1', 'uploadToken': 'tok', 'uploadedPartIds': ['e0', 'e1']})
         self.assertEqual(net.calls[-1][2]['content']['media']['id'], 'urn:li:video:V1')
 
+    def test_a_video_in_another_format_is_made_the_mp4_its_network_takes_and_the_card_carries_that(self):
+        """The design audit, 2026-11-27: a WebM screen recording was refused as "LinkedIn takes MP4 (H.264)", and every road then hunted for
+        ffmpeg - 3 to 6 calls, and on one a press for a shell command. The post road converts it itself, the same every time, with the ffmpeg
+        imageio-ffmpeg ships: the card carries the MP4, and the file it was made from stays as it was."""
+        import subprocess, imageio_ffmpeg
+        f = outputs.folder(self.tid)
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=duration=4:size=640x360:rate=24',
+                        '-c:v', 'libvpx', '-b:v', '1M', str(f / 'screen tour.webm')], check=True)
+        r = self.propose(text='A tour of the availability view.', image='screen tour.webm')
+        self.assertEqual(r.status_code, 200, r.text)
+        p = json.loads(server.store.get_review(r.json()['review'])['DraftText'])
+        self.assertEqual(p['image'], 'screen tour.mp4')
+        self.assertEqual((f / 'screen tour.mp4').read_bytes()[4:8], b'ftyp'); self.assertTrue((f / 'screen tour.webm').is_file())
+        self.assertEqual(linkedin.video_why(f / 'screen tour.mp4'), '')
+
     def test_a_video_its_network_cannot_take_is_answered_with_that_fact_and_no_card_is_shown(self):
-        "A WebM screen recording, one too long, and a video on a network whose card carries none: each answered with what the network takes and what the file is, nothing raised."
+        "A WebM that is no video, and one longer than LinkedIn states it takes: each answered with that and what the file is, nothing raised."
         f = outputs.folder(self.tid)
         (f / 'tour.webm').write_bytes(b'\x1aE\xdf\xa3' + b'\0' * 90000); (f / 'long.mp4').write_bytes(mp4(secs=45 * 60)); (f / 'tour.mp4').write_bytes(mp4())
         was = len(verdicts.unsent(server.store, self.tid))
         r = self.propose(text='A tour.', image='tour.webm')
         self.assertEqual(r.status_code, 422, r.text)
-        self.assertIn('LinkedIn takes MP4 (H.264) video; tour.webm is WEBM', r.json()['detail'])
-        self.assertNotIn('ffmpeg', r.text)                 # ...the fact, never a how-to: converting it is the agent's own work
+        self.assertIn('LinkedIn takes MP4 (H.264) video; tour.webm is WEBM, and it could not be made one', r.json()['detail'])
         r = self.propose(text='A tour.', image='long.mp4')
         self.assertEqual(r.status_code, 422, r.text); self.assertIn('3 seconds to 30 minutes', r.text)
-        self.assertIn('not a video', proposals.picture_why(self.tid, {'type': 'x_post', 'image': 'tour.mp4'}))
+        self.assertEqual(proposals.picture_why(self.tid, {'type': 'x_post', 'image': 'tour.mp4'}), '', 'a video on any network: no network carries none')
         self.assertEqual(len(verdicts.unsent(server.store, self.tid)), was, 'no card was shown')
 
     def test_a_picture_outside_the_task_folder_is_refused(self):

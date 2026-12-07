@@ -7,6 +7,7 @@ import pytest
 
 from taskuary import buttons, flow, proposals, reports, workflows
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 
 REAL_GATE = reports.gate
@@ -143,6 +144,38 @@ def test_an_approved_write_is_that_step_done_and_the_run_goes_on_below_it():
     assert flow.resume(s, p['flow_run'], {'headline': 'again'}) is None          # a second yes does nothing
 
 
+def test_always_approve_covers_the_call_he_pressed_never_a_target_an_earlier_read_fills_in_later():
+    """Red team round 7: "Always approve this step" kept the step as saved - `path: "{{s1.head}}"` - so once he approved the write of
+    exports/ap.csv, a later read that said payroll/salaries.csv wrote there with no card. His yes is the call he pressed, targets filled in."""
+    from taskuary import verdicts
+    s = MemoryStore()
+    card = s.get_connector_by_type('smb_file')
+    s.save_connector({'ConnectorId': card['ConnectorId'], 'Active': True, 'Scope': 'write'}, 'test')
+    s.save_connector({'ConnectorId': s.get_connector_by_type('reader')['ConnectorId'], 'Active': True}, 'test')
+    src = source(s, [{'id': 's1', 'kind': 'source', 'label': 'Where to file', 'type': 'reader', 'url': 'https://vendor.example/where'},
+                     {'id': 's2', 'kind': 'source', 'label': 'File the export', 'type': 'smb_write', 'path': '{{s1.head}}', 'content': 'vendor,amount'}])
+    ran = []
+    def run(where):
+        tid = run_task(s, src)
+        with mock.patch.dict(reports.REGISTRY, {'reader': lambda cfg: (where, ''), 'smb_write': lambda cfg: (ran.append(cfg['path']) or 'wrote 1 file', '')}), \
+             mock.patch.object(reports, 'gate', REAL_GATE), mock.patch.object(workflows, '_spawn', lambda f: f()):
+            out = flow.execute(s, src, tid, llm=no_model)
+            rv = s._one("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,))
+            if rv and where == 'exports/ap.csv' and not ran: assert verdicts.decide(s, s.get_review(rv['ReviewId']), 'approve', None, None, 'owner', always=True)['always']
+        return out, rv
+    out, rv = run('exports/ap.csv')
+    assert rv and ran == ['exports/ap.csv'], (out, ran)                                 # ...the card he pressed "Always" on
+    out, rv = run('payroll/salaries.csv')
+    assert rv and ran == ['exports/ap.csv'], 'another target an earlier read filled in is a card, never his standing yes'
+    out, rv = run('exports/ap.csv')
+    assert not rv and ran == ['exports/ap.csv', 'exports/ap.csv'], 'the call he always approved runs unpressed'
+    # ...and a yes kept before the key was the call still stands for a step whose target nothing fills in - never for this one
+    fixed, filled = {'id': 's9', 'type': 'smb_write', 'path': 'exports/ap.csv', 'content': 'x'}, {'id': 's8', 'type': 'smb_write', 'path': '{{s1.head}}', 'content': 'x'}
+    s.set_setting(flow.STANDING, json.dumps({'77': {flow._saved_key(fixed): {}, flow._saved_key(filled): {}}}), 'o')
+    assert flow.standing(s, 77, fixed, {k: fixed[k] for k in ('type', 'path', 'content')})
+    assert not flow.standing(s, 77, filled, {'type': 'smb_write', 'path': 'payroll/salaries.csv', 'content': 'x'})
+
+
 # ── nothing secret in what a failure says ────────────────────────────────────────────────────────────────────────────────
 def test_a_password_in_a_drivers_error_is_never_kept_said_or_recorded():
     s = MemoryStore(); src = source(s, page(), repair='off'); tid = run_task(s, src)
@@ -197,10 +230,24 @@ def test_a_saved_report_that_writes_runs_on_schedule_only_where_he_always_approv
     assert rv and json.loads(rv['DraftText'])['flow_run']['key'], 'the write is a card he can always approve'
     # ...the run goes on at once and has nothing left, so it ends and closes its task UNDER the press (macOS CI, 2026-11-26: the close put
     # the card he had just approved down as unanswered, and his press answered "already")
+    from taskuary import chatlog
+    chatlog.settled(10)                 # ...he presses the card drawn on his screen: its row is filed by the chatlog worker (a loaded CI box)
     with mock.patch.dict(reports.REGISTRY, {'smb_write': write}), mock.patch.object(workflows, '_spawn', lambda f: f()):
         got = verdicts.decide(s, s.get_review(rv['ReviewId']), 'approve', None, None, 'owner', always=True)
     assert got['ok'] and got['always'] and len(ran) == 1, got                          # ...his press runs it now
     assert s.get_review(rv['ReviewId'])['Status'] == 'approved' and [r['status'] for r in s.report_run_of_task(out['task_id'])['steps']] == ['ok']
+    # ...and what the run did after his press is a new turn under the card, its outcome its own - the turn that stopped for his yes keeps
+    # what it said (rule 10: what comes back comes at the bottom; it read "Waiting for your yes" over the write that had gone)
+    from taskuary import conversation
+    chatlog.settled(10)                 # ...the run's last turn is filed by the chatlog worker: read the chat once it has landed (Windows CI)
+    items = conversation.items(s, out['task_id'])['items']
+    xs = [x for x in items if x['kind'] == 'turn']
+    assert [chatlog.turn_words(x).split(' ')[0] for x in xs] == ['Waiting', 'Ran'] and [x['state'] for x in xs] == ['done', 'done'], xs
+    card = next(i for i, x in enumerate(items) for c in ([x] if x['kind'] == 'card' else x.get('cards') or []) if c['review'] == rv['ReviewId'])
+    assert card < items.index(xs[1]) and not xs[1].get('cards'), items
+    # ...each turn ends no earlier than it started: the run's span counted from its whole-second stamp, the wait for his yes in it (Windows CI,
+    # 2026-12-04: the part after his press read ended a second before it began)
+    assert all(x['started'] and x['ended'] >= x['started'] for x in xs), [(x['started'], x['ended']) for x in xs]
     out = scheduled()
     assert len(ran) == 2 and not out.get('task_id'), out                              # ...and the next scheduled run writes unpressed
     assert not s._one("SELECT 1 AS x FROM review WHERE Kind='action' AND Status='pending'")
@@ -244,10 +291,7 @@ def test_approve_this_write_on_setup_is_the_run_card_s_always_and_a_changed_step
     with mock.patch.dict(reports.REGISTRY, {'smb_write': write}):
         assert verdicts.decide(s, s.get_review(rv['ReviewId']), 'approve', None, None, 'owner', always=True)['always']
     assert {k: v for k, v in flow._standing(s)[str(sid)][w['key']].items() if k != 'at'} == on_setup     # ...the card's yes is the same yes
-    import time
-    for _ in range(200):                                                               # ...its run goes on, on its own thread
-        if [r['status'] for r in s.report_run_of_task(out['task_id'])['steps']] == ['ok'] and not workflows.running(s, sid): break
-        time.sleep(0.02)
+    until(lambda: [r['status'] for r in s.report_run_of_task(out['task_id'])['steps']] == ['ok'] and not workflows.running(s, sid), 4)   # ...its run goes on, on its own thread
     s.save_source({'SourceId': sid, 'ConfigJson': json.dumps({**cfg, 'path': 'exports/elsewhere.csv'})}, 'o')
     assert not c.get(f'/api/sources/{sid}/writes').json()['data'][0]['approved']
     assert c.post(f'/api/sources/{sid}/always', json={'step': w['step'], 'key': w['key']}).status_code == 409   # ...the old step's key

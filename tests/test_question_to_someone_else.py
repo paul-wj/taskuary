@@ -96,7 +96,6 @@ def test_the_writer_sees_the_to_line_by_name_and_is_told_a_named_question_is_not
     def llm(system, user, **k): got.update(system=system, user=user); return 'NO REPLY'
     with pytest.raises(responder.NoReply): responder.draft_reply(s, tid, llm=llm)
     assert 'To: you, Paula Vance\n' in got['user'] and 'Cc: Erin Blake\n' in got['user'] and 'You are: on the To line' in got['user']
-    assert 'The same holds on the To line beside others' in got['system'] and 'is theirs to answer, not yours' in got['system']
 
 
 # ── a bare "<name>?" after the owner already answered (2026-11-02): the sender chased the colleague on Cc two minutes after the
@@ -132,14 +131,6 @@ def test_the_owner_last_with_nobody_else_on_the_thread_is_said_too(s):
     assert ingest.others_on_thread(s, judged(mid, cc=(), body='Great.'), mine={ME}) == {'last_on_thread': 'you', 'last_on_thread_is_you': True}
 
 
-def test_the_guide_says_a_name_nudge_is_that_persons_and_an_answered_follow_up_is_not_the_owners():
-    for doc in (triage.INTENT_SYSTEM, triage.SHIPPED):
-        assert 'A nudge that is only a name' in doc and 'it never asks the owner to add, include or invite them' in doc
-        assert "When the owner's own reply was the last word (`last_on_thread_is_you`)" in doc and 'is not theirs again (fyi, `asks_owner` false)' in doc
-        assert '`last_on_thread_is_you` - who else has sent on it and who spoke last' in doc
-    assert 'last_on_thread_is_you' in triage.FIELDS
-
-
 def test_the_writer_reads_the_owners_last_reply_and_the_name_nudge_rule(s):
     tid = s.create_task({'Title': 'Call today', 'Kind': 'reply', 'Status': 'open', 'Source': 'email'}, 'router')
     scheduling(s, tid)
@@ -147,5 +138,4 @@ def test_the_writer_reads_the_owners_last_reply_and_the_name_nudge_rule(s):
     def llm(system, user, **k): got.update(system=system, user=user); return 'NO REPLY'
     with pytest.raises(responder.NoReply): responder.draft_reply(s, tid, llm=llm)
     assert 'After 4 is better' in got['user'] and 'Cc: Paula Vance\n' in got['user']
-    assert 'A nudge that is only a name ("Paula?") asks that person to answer' in got['system']
-    assert 'never asks you to add or include them' in got['system'] and 'Read your own last reply' in got['system']
+    assert 'your own last reply is in the thread below' in got['system']

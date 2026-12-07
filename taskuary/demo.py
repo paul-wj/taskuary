@@ -73,6 +73,7 @@ ALLOWED_WRITES = (
     r'^/api/tasks/\d+$',                               # ...and change it
     r'^/api/tasks/\d+/(comments|waitroom|not-a-task|assistant/(session|messages|stream|cancel|seen))$',
     r'^/api/prompt-(image|file)$',                     # a picture or a file for a prompt: saved in the demo's own home
+    r'^/api/suggest$',                                 # the box's suggestions: an answer from the demo's script, nothing written
     r'^/api/messages/\d+/(file|promote|read)$',        # the triage verdicts: the whole funnel
     r'^/api/reviews?/\d+/(hold|drop|edit)$',           # ...but never /send
     # ...and a card's verdict, judged by its VERB in the handler (refuse_verdict): the page puts a card down by the road it sends one
@@ -108,6 +109,8 @@ ALLOWED_WRITES = (
     # ...and the owner's correction of how hard a task is (the router's chip): a row in the demo's own database. Which AI does each
     # job (/api/ai/route_rules) stays refused, as adopt-brain does: a visitor changing what reads the mail is not a tour
     r'^/api/tasks/\d+/judged$',
+    # ...and a path a chat line names, looked up in the demo's own home (localpaths.home): its Open shows nothing on the visitor's computer
+    r'^/api/tasks/\d+/local-path$',
     r'^/api/messages/\d+/reply$',                      # puts a draft on the table - only approving it sends
     r'^/api/messages/\d+/follow-up$',                  # ...and a brief's Follow up: his line to the task's agent, as a typed one - nothing is sent
     r'^/api/messages/\d+/calendar$',                   # ...and a calendar answer: drafted, and an Accept's send is PLAYED (pretend_sent)
@@ -122,7 +125,7 @@ ALLOWED_WRITES = (
 )
 
 # What a confirmed proposal may run here: each writes the demo's own database and nothing else. Start (dispatch.prepare,
-# agent.*) would start a program on the host, Send (review.approve, task.clarify, task.chase) would mail someone, and
+# agent.*) would start a program on the host, Send (review.approve, task.clarify) would mail someone, and
 # reports, settings and connections reach systems - those stay refused, as before.
 LOCAL_OPS = {'task.complete', 'task.reopen', 'task.defer', 'task.watching', 'item.settle', 'message.file', 'task.not_a_task', 'message.reply',
              'preference.exclude_sender', 'preference.sender_rule', 'task.let_go', 'task.elsewhere', 'idea.act', 'memory.remember', 'memory.wrong',
@@ -159,7 +162,7 @@ REFUSALS = (
     (r'^/api/(reviews?/\d+/send|tasks/\d+/(handoff|clarify)|board/send|messages/\d+/send)', SENDS),
     # ...and Trust, whose whole effect is that an agent starts on the sender's words: it read "that would reach something real"
     # ...and a goal's step sent to an agent, which is a start like any other
-    (r'^/api/terminals(/|$)|^/api/tasks/\d+/(dispatch|code|continue|continue-session|continue-work|resume|trust|steps/[^/]+/start)$'
+    (r'^/api/terminals(/|$)|^/api/tasks/\d+/(dispatch|code|continue-work|resume|trust|steps/[^/]+/start)$'
      r'|^/api/messages/\d+/dispatch$|^/api/calendar/prepare$', STARTS),
     (r'^/api/tasks/\d+/(wrap|pause|agent/(cancel|stop))$', RECORDED),
     # ...what would ask an AI to read or plan again (a goal's Re-plan): none runs here
@@ -182,6 +185,7 @@ def refuse_op(op) -> str:
     handing it to an agent is a start."""
     if not op: return ''                                    # no such proposal: the handler's own 404 says so
     kind, p = op.get('kind'), op.get('params') or {}
+    if kind == 'idea.act' and p.get('instructions'): return STARTS        # ...his words on an idea start its agent, as on any item (server._start_on_item)
     if kind in LOCAL_OPS or (kind == 'task.create_from_message' and str(p.get('kind') or 'task').lower() == 'task'): return ''
     # ...a letter's Send is played wherever it is pressed (refuse_verdict): the rail's Send is the card's
     if kind == 'review.approve' and (st := _store()) is not None and (rv := st.get_review(int(op.get('target') or 0))):
@@ -191,7 +195,7 @@ def refuse_op(op) -> str:
     if kind == 'task.set_kind':
         from .kinds import AGENT
         return STARTS if str(p.get('kind') or '') in AGENT else ''
-    if kind in ('review.approve', 'task.clarify', 'task.chase', 'task.handoff', 'task.share', 'task.ask_agent'): return SENDS
+    if kind in ('review.approve', 'task.clarify', 'task.handoff', 'task.share', 'task.ask_agent'): return SENDS
     if kind in ('agent.stop', 'agents.stop'): return RECORDED
     if kind in ('dispatch.prepare', 'agent.continue', 'agent.answer', 'agent.tell', 'task.create_from_message', 'task.create_from_text',
                 'calendar.prepare', 'task.trust'): return STARTS
@@ -208,7 +212,7 @@ _ACTS = ((r'^/api/reviews?/(\d+)/(?:send|decide)$', 'review', 'review.approve', 
          (r'^/api/messages/(\d+)/send$', 'message', 'review.approve', 'the reply was not sent'),
          (r'^/api/tasks/(\d+)/clarify$', 'task', 'task.clarify', 'the question was not sent'),
          (r'^/api/tasks/(\d+)/handoff$', 'task', 'task.handoff', 'it was not handed over'),
-         (r'^/api/tasks/(\d+)/(?:continue|continue-session|continue-work|resume)$', 'task', 'agent.continue', 'the agent did not start again'),
+         (r'^/api/tasks/(\d+)/(?:continue-work|resume)$', 'task', 'agent.continue', 'the agent did not start again'),
          (r'^/api/tasks/(\d+)/(?:dispatch|code)$', 'task', 'dispatch.prepare', 'no agent started'),
          (r'^/api/operations/([^/]+)/execute$', 'op', None, ''))
 def refused(store, path: str, why: str) -> str:
@@ -765,6 +769,10 @@ def seed_set_ups(store, f):
     from .ingest import INVITE_JOB
     def say(tid, mins, actor, typ, body):
         cid = store.add_comment(tid, actor, typ, body); store._exec('UPDATE comment SET CreatedAt=? WHERE CommentId=?', (_at(mins), cid)); return cid
+    # A TURN WHOSE CARD WAITS HAS SAID NOTHING YET, as a real one stands (agenttools end_turn: its summary kept `held`, its words off the chat) -
+    # the screen rules' first run, 2026-12-06: two seeded turns stood with their words beside a card that waited, which no agent's turn does
+    def held(tid, mins, summ):
+        cid = say(tid, mins, 'assistant', general.ASSISTANT_TYPE, ''); say(tid, mins - .01, 'assistant', general.SUMMARY_TYPE, json.dumps({**summ, 'held': True})); return cid
     if (iv := SET_UPS.pop('invite', None)):
         t, mid, c, (who, email) = iv['task'], iv['mid'], iv['cal'], iv['who']
         free = calwrite.free_slots(store, 60, date.fromisoformat(c['start'][:10]), None, avoid=(c['start'], c['end']), events=agenda())[0]
@@ -783,18 +791,22 @@ def seed_set_ups(store, f):
         summ = {'about': f"{who} invited you to the {c['subject']}, {iv['at']}.",
                 'did': f"Checked your calendar: it {iv['clash']}. The first free hour after it is **{at}**, so I set up a new time with a short note - "
                        'or accept or decline it instead.', 'drafted': [{'review': rv}]}
-        cid = say(t, came - 2, 'assistant', general.ASSISTANT_TYPE, summ['did']); say(t, came - 2.01, 'assistant', general.SUMMARY_TYPE, json.dumps(summ))
+        cid = held(t, came - 2, summ)
         store.snap_draft(rv, cid)
     if (sh := SET_UPS.pop('share', None)):
         t = sh['task']; gail = store.list_messages(t)[0]
+        # ...his word after the dashboard was built, and the turn it started: its card, nothing said yet
+        say(t, 285.2, 'owner', general.USER_TYPE, 'Share it with Gail on Teams.')
+        summ = {'about': 'Gail asked for vendor spend as a dashboard; you asked to share it with her on Teams.', 'did': 'Set up the dashboard to share with Gail on Teams.'}
+        cid = held(t, 285.1, summ)
         rv = f.review(t, gail['MessageId'], kind='draft_reply', reason='the dashboard Gail asked for, to share with her',
                       Deliver=json.dumps({'share': {'report': sh['report'], 'title': sh['title'], 'to': 'Gail Moreno'}}),
                       draft=f"Hi Gail - vendor spend is a dashboard now, refreshed every Monday at 7:00. The last 7 days came to ${sh['last']:,.0f}; "
                             f"Alvarez Supply is the biggest vendor at {sh['alvarez']:.0%} of all spend. Top vendors and categories are on it too.")
-        store._exec('UPDATE review SET CreatedAt=? WHERE ReviewId=?', (_at(285.7), rv))
+        store._exec('UPDATE review SET CreatedAt=? WHERE ReviewId=?', (_at(285.0), rv))
         turn = next(x for x in reversed(store.list_comments(t, internal=True)) if x.get('ActorType') == general.SUMMARY_TYPE)
         store._exec('UPDATE comment SET Body=? WHERE CommentId=?', (json.dumps({**json.loads(turn['Body']), 'drafted': [{'review': rv}]}), turn['CommentId']))
-        store.snap_draft(rv, next(x for x in reversed(store.list_comments(t, internal=True)) if x.get('ActorType') == general.ASSISTANT_TYPE)['CommentId'])
+        store.snap_draft(rv, cid)
 
 
 def seed(store) -> int:
@@ -1025,6 +1037,8 @@ def seed(store) -> int:
     seed_ai_usage(store)
     seed_dashboard(store)
     made += seed_agent_day(store, f)
+    made += seed_scripts(store, f)
+    made += seed_bakery(store, f)
     made += seed_tour(store, f)
     # ...HER COLLEAGUES' MAIL IS VERIFIED, as her Outlook stamps it (channels: Exchange's own word on internal mail, mailauth): her domain is
     # hers only on that proof (senders._known), so the demo's mailbox says what a real one would
@@ -1110,6 +1124,35 @@ def _made(tid: int, name: str, data: bytes, mins: float) -> str:
     return name
 
 
+# A PATH IN THE AGENT'S WORDS IS THE THING ON HIS COMPUTER (localpaths.py): two scripts saved in a folder of the demo's own home, and the
+# agent's line that names it - drawn as a link, its click shown in his file manager. Made just before the tour, which stays the last task
+SCRIPTS = {'backup-shares.ps1': "# Copies the shared drives to the backup volume every night\nrobocopy \\\\files\\shared D:\\backup\\shared /MIR /R:2\n",
+           'check-disk.ps1': "# Says which volumes are under 15% free\nGet-Volume | Where-Object { $_.SizeRemaining / $_.Size -lt 0.15 }\n"}
+
+
+AGENT_BRIEF = ('THIS TASK CAME IN BY MAIL. Read the thread, do the work it asks, leave anything that goes out as a draft for the owner, '
+               'and end with where the owner stands: what this is about, what you did, and the next steps.')
+
+
+def seed_scripts(store, f) -> int:
+    from . import general, localpaths
+    d = localpaths.home() / 'Downloads' / 'night-scripts'; d.mkdir(parents=True, exist_ok=True)
+    for name, body in SCRIPTS.items(): (d / name).write_text(body, encoding='utf-8')
+    tid = f.task(title='Night scripts for the file server', status='in_progress', kind='general', source='email', Assignee='agent:general')
+    mid = f.message(task_id=tid, channel='email', subject='Night scripts for the file server', from_name='Ray Colton', from_email='rcolton@northwind.example',
+                    body='Could you write the two scripts we talked about - the nightly copy of the shared drives, and a check for volumes running '
+                         'low? Save them somewhere I can pick them up.', sent_at=_at(95), conversation_id='email:demo-scripts')
+    store._exec('UPDATE message SET CreatedAt=? WHERE MessageId=?', (_at(95), mid))
+    store._exec('UPDATE route SET CreatedAt=? WHERE RouteId=?', (_at(95), f.route(mid, tid, 'create', 'an ask an agent can work through')))
+    summ = {'about': 'Ray wants a nightly copy of the shared drives and a check for volumes running low.',
+            'did': 'Saved and verified both scripts in Downloads\\night-scripts. `backup-shares.ps1` mirrors the shared drives to the backup '
+                   'volume; `check-disk.ps1` lists any volume under 15% free.'}
+    for actor, typ, body, mins in ((general.BRIEF_ACTOR, general.USER_TYPE, AGENT_BRIEF, 94.5), ('assistant', general.ASSISTANT_TYPE, summ['did'], 80),
+                                   ('assistant', general.SUMMARY_TYPE, json.dumps(summ), 79.99)):
+        cid = store.add_comment(tid, actor, typ, body); store._exec('UPDATE comment SET CreatedAt=? WHERE CommentId=?', (_at(mins), cid))
+    return 1
+
+
 def seed_agent_day(store, f) -> int:
     """The general agent's finished work on six of the morning's asks. Returns how many messages it wrote."""
     from . import config, general, outputs, reports, verdicts
@@ -1135,13 +1178,11 @@ def seed_agent_day(store, f) -> int:
         if summary is not None:
             stamp('comment', 'CommentId', store.add_comment(tid, 'assistant', general.SUMMARY_TYPE, json.dumps(summary)), mins - .01)
         return cid
-    BRIEF = ('THIS TASK CAME IN BY MAIL. Read the thread, do the work it asks, leave anything that goes out as a draft for the owner, '
-             'and end with where the owner stands: what this is about, what you did, and the next steps.')
     for key, (who, email, channel, subject, body, mins) in AGENT_DAY.items():
         tid = tids[key] = f.task(title=subject, status='in_progress', kind='general', source=channel, Assignee='agent:general')
         stamp('task', 'TaskId', tid, mins)
         mail(tid, who, email, channel, subject, body, mins)
-        said(tid, mins - .5, 'brief', BRIEF)
+        said(tid, mins - .5, 'brief', AGENT_BRIEF)
 
     # 1. A LINKEDIN POST, with the chart it made: the post waits on the owner's press, as the connector's action card draws it
     t = tids['post']
@@ -1171,7 +1212,7 @@ def seed_agent_day(store, f) -> int:
     store.snap_draft(rv, c1)
     mail(t, 'Erin Blake', 'eblake@northwind.example', 'email', 'RE: September overtime by site',
          'Thanks - could you put August next to it so we can see what changed? The review is Thursday at 10.', 141, why='same')
-    said(t, 140.5, 'brief', BRIEF)
+    said(t, 140.5, 'brief', AGENT_BRIEF)
     dh, dc = tot(1) - tot(3), tot(2) - tot(4)
     ext, book = _sheet([('Site', 'August hours', 'September hours', 'Change', 'August cost', 'September cost', 'Change')]
                        + [(s, ah, h, h - ah, ac, c, c - ac) for s, h, c, ah, ac in SITES_OT]
@@ -1222,7 +1263,7 @@ def seed_agent_day(store, f) -> int:
          {'about': 'Gail would rather see vendor spend weekly, on a dashboard, than in the monthly PDF.',
           'did': f'Built **[Vendor spend, weekly](#report={sid})** on six months of AP payments, beside your reports. It refreshes Mondays at 7:00. '
                  f'The last 7 days came to **${last:,.0f}**; Alvarez Supply is the biggest vendor, **{alvarez:.0%}** of all spend. '
-                 'She asked on Teams, so it is set up to share with her there.'})
+                 'She asked on Teams.'})
 
     # 4. A RESEARCH ANSWER with its sources, and the decision it leaves with the owner
     t = tids['research']
@@ -1731,22 +1772,18 @@ def scene_opened(store, tid: int) -> bool:
 
 def _play_scene(store, tid: int):
     """Each reply as the real roads take one: the mail filed on the thread and heard with the turn it wakes (conversation.hear), the agent's
-    `show` call and the server's own checked answer as its trace (chatlog.feed), its words filed as its answer - and at the end the invite, a card."""
-    from . import calwrite, chatlog, conversation, general, live, session_artifacts, viewspec
+    `show` call and the server's own checked answer as the call Taskuary took (chatlog.shown), its words filed as its answer - and at the end the invite, a card."""
+    from . import calwrite, chatlog, conversation, general, live, turnend, viewspec
     from .testing import Factory
     f, pace, days = Factory(store), float(os.environ.get(SCENE_PACE) or SCENE_BEAT), _scene_days()
     f.actor = 'triage'
     told = lambda: live.emit(live.RUN, task_id=int(tid))
     rest = lambda secs: time.sleep(secs * pace / SCENE_BEAT)            # ...every pause keeps its share of the pace: at 0 it plays at once (the tests)
-    def show(n):
-        spec = scene_view(n); out = viewspec.shown(spec)
-        chatlog.feed(store, tid, SCENE_SID, 'trace', {'type': 'tool_call', 'name': 'mcp__taskuary__show', 'detail': {'tool_call_id': f'times-{n}', 'args': spec}})
-        chatlog.feed(store, tid, SCENE_SID, 'trace', {'type': 'tool_result', 'name': f'times-{n}', 'detail': {'tool_call_id': f'times-{n}', 'result': out}})
-        session_artifacts.view(store, tid, out.partition(viewspec.MARK)[2]); told()
+    def show(n): chatlog.shown(store, tid, viewspec.shown(scene_view(n))); told()
     words = lambda i: SCENE[i][3].format(*(d.strftime('%A') for d in days))
     def answer(i):
         if words(i): rest(.7); store.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, words(i))
-        elif (t := chatlog.open_turn(store, tid)): chatlog.flush(store, tid); chatlog.update(store, tid, t['Key'], state='done', ended=time.time())      # ...a turn that only drew
+        elif (t := chatlog.open_turn(store, tid)): chatlog.flush(store, tid); turnend.close_row(store, tid, t['Key'], 'done')      # ...a turn that only drew
         store._poke('task-changed', task_id=int(tid))
     try:
         rest(3.2)                           # ...the thread's first mail read, then the agent's turn begins on it by itself (conversation.hear)
@@ -1760,9 +1797,163 @@ def _play_scene(store, tid: int):
             rest(.9); chatlog.feed(store, tid, SCENE_SID, 'trace', {'type': 'prompt'}); chatlog.at_work(store, tid, SCENE_SID); told()
             rest(.9); show(i + 1)
             if i == len(SCENE) - 1:
-                rest(2.2)                   # ...the view as it now stands has its beat before the invite and the last words come under it
+                # ...the view as it now stands has its beat, then the invite: no words of the agent stand beside a card that waits - its last
+                # words, filed after it, are kept under it until he settles it (chatlog.waits_from)
+                rest(2.2)
                 d, a, b = SCENE_SLOT
                 calwrite.meeting(store, tid, [_scene_addr(w) for w, *_ in SCENE], SCENE_ABOUT, 60, start=f'{days[d]} {a}', end=f'{days[d]} {b}',
                                  note='One hour on the new product ideas - bring one each.')
             answer(i)
     except Exception as e: logger.warning(f'demo: the scene stopped - {e}')
+
+
+# ── A CHAT OF PICTURES (the owner, 2026-12-05: "a fake chat with cool charts an agent would make"): the owner asks how the bakery's autumn
+# quarter went, and its agent answers in three turns of few words and the views a real agent hands `show` - a plot (Vega-Lite), a flow (a
+# Sankey), tiles and a table - each checked by the server's own road (viewspec.shown) and drawn where its turn showed it (chatlog.shown).
+# Every figure below is invented and adds up: the weeks, the months and the flow all come to the same quarter.
+BAKERY = 'Bakery - how did the autumn quarter go?'
+BK_WEEKS = ('2026-08-31', '2026-09-07', '2026-09-14', '2026-09-21', '2026-09-28', '2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26',
+            '2026-11-02', '2026-11-09', '2026-11-16', '2026-11-23')
+BK_NOW = (16400, 16900, 16200, 16700, 16500, 16800, 12900, 17100, 17400, 18200, 20000, 21000, 22400)        # 228,500 - this autumn, a week each
+BK_LAST = (15600, 15900, 15400, 15800, 15700, 15900, 15600, 15500, 15800, 15900, 16100, 16000, 16200)       # 205,400 - the same weeks last year
+BK_LINES = ('Bread', 'Pastries', 'Cakes', 'Coffee & drinks', 'Sandwiches')
+BK_MONTHS = {'Sep': (18200, 16900, 12400, 14100, 10200), 'Oct': (17600, 16300, 11800, 14600, 10100), 'Nov': (19900, 20700, 18600, 15300, 11800)}
+BK_IN = {'Café counter': 96400, 'Wholesale': 71200, 'Catering': 38600, 'Online pre-orders': 22300}
+BK_OUT = {'Ingredients': 72900, 'Staff': 68400, 'Rent & utilities': 21600, 'Packaging & delivery': 12800, 'Equipment & repairs': 7300}
+BK_ORDERS = 11210                                                                                            # café counter orders: $96,400 at $8.60
+BK_PRODUCTS = (('Sourdough loaf', 'Bread', 31200, 64), ('Seeded rye', 'Bread', 9800, 52), ('Croissant', 'Pastries', 23500, 49),
+               ('Cinnamon bun', 'Pastries', 14300, 67), ('Macarons', 'Pastries', 4100, 17), ('Celebration cake', 'Cakes', 27900, 41),
+               ('Pumpkin loaf', 'Cakes', 6200, 63), ('Flat white', 'Coffee & drinks', 21400, 78), ('Ham & cheese', 'Sandwiches', 12600, 34))
+BK_EVENTS = (('Autumn quarter', 'Croissant price +30¢', '2026-09-01', '2026-09-03'), ('Autumn quarter', 'Deck oven down', '2026-10-12', '2026-10-15'),
+             ('Autumn quarter', 'Riverside wholesale', '2026-11-02', '2027-01-31'), ('Autumn quarter', 'Holiday cake orders', '2026-11-09', '2026-12-24'),
+             ('Coming', 'Butter +9% from supplier', '2026-12-01', '2026-12-04'), ('Coming', 'Closed for the holidays', '2026-12-25', '2026-12-28'),
+             ('Coming', 'January lull', '2027-01-04', '2027-02-06'), ('Coming', 'Oven service', '2027-01-12', '2027-01-14'),
+             ('Coming', 'Riverside renewal due', '2027-01-29', '2027-02-01'))
+BK_ASKS = ('How did the bakery\'s autumn quarter go, September to November? Where does the money come from and go, and what should I watch next quarter?',
+           'When are we busiest at the counter, and which products actually earn their keep?',
+           'What should I keep an eye on over the winter?')
+
+
+def _bk_orders() -> list:
+    "Café orders by weekday and opening hour, the quarter's 11,210 spread the way a counter's day runs: a breakfast and a lunch peak, Saturday's morning the busiest."
+    days, hours = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'), range(7, 19)
+    day = (1.0, .92, .95, 1.0, 1.15, 1.6, 1.25)
+    hour = {7: .9, 8: 1.5, 9: 1.3, 10: 1.0, 11: .9, 12: 1.4, 13: 1.2, 14: .7, 15: .65, 16: .6, 17: .45, 18: .25}
+    sat = {9: 1.45, 10: 1.55, 11: 1.3}                    # ...Saturday's late breakfast is its own peak
+    w = [(d, h, day[i] * hour[h] * (sat.get(h, .85) if d == 'Sat' else 1)) for i, d in enumerate(days) for h in hours]
+    k = BK_ORDERS / sum(x for *_, x in w)
+    rows = [{'day': d, 'hour': f'{h % 12 or 12}{"am" if h < 12 else "pm"}', 'orders': round(x * k)} for d, h, x in w]
+    rows[0]['orders'] += BK_ORDERS - sum(r['orders'] for r in rows)       # ...the rounding left on Monday's first hour, so they add up
+    return rows
+
+
+def _bk_day(d: str) -> dict:
+    "A day as Vega-Lite's DateTime, in UTC as the rows' days are read."
+    y, m, n = map(int, d.split('-')); return {'year': y, 'month': m, 'date': n, 'utc': True}
+
+
+def bakery_views() -> list:
+    "The views the agent shows, turn by turn: [[view, ...] per turn]."
+    lines = {'scale': {'domain': list(BK_LINES)}, 'legend': {'title': None}}
+    x_week = {'field': 'week', 'type': 'temporal', 'title': None, 'timeUnit': 'utcyearmonthdate', 'axis': {'format': '%b %d', 'values': [_bk_day(w) for w in BK_WEEKS[::2]]}}
+    money = {'format': '$~s'}
+    utc = lambda f: {'field': f, 'type': 'temporal', 'timeUnit': 'utcyearmonthdate'}      # ...a day as written, never shifted by his time zone
+    rev, cost = sum(BK_IN.values()), sum(BK_OUT.values())
+    weekly = {'height': 210, 'data': {'values': [{'week': w, 'now': a, 'last': b} for w, a, b in zip(BK_WEEKS, BK_NOW, BK_LAST)]},
+              'layer': [
+                  {'mark': {'type': 'area', 'opacity': .18, 'interpolate': 'monotone'},
+                   'encoding': {'x': x_week, 'y': {'field': 'now', 'type': 'quantitative', 'title': None, 'scale': {'zero': False, 'domain': [12000, 26000]}, 'axis': money},
+                                'y2': {'field': 'last'}}},
+                  {'mark': {'type': 'line', 'interpolate': 'monotone', 'strokeDash': [4, 3], 'opacity': .7}, 'encoding': {'x': x_week, 'y': {'field': 'last', 'type': 'quantitative'}}},
+                  {'mark': {'type': 'line', 'interpolate': 'monotone', 'point': True},
+                   'encoding': {'x': x_week, 'y': {'field': 'now', 'type': 'quantitative'},
+                                'tooltip': [{**utc('week'), 'title': 'Week of', 'format': '%b %d'},
+                                            {'field': 'now', 'type': 'quantitative', 'title': 'This year', 'format': '$,'},
+                                            {'field': 'last', 'type': 'quantitative', 'title': 'Last year', 'format': '$,'}]}},
+                  {'data': {'values': [{'week': BK_WEEKS[-1], 'y': BK_NOW[-1], 'say': 'This year'}, {'week': BK_WEEKS[-1], 'y': BK_LAST[-1], 'say': 'Last year'}]},
+                   'mark': {'type': 'text', 'align': 'right', 'dy': -10, 'fontWeight': 600}, 'encoding': {'x': utc('week'), 'y': {'field': 'y', 'type': 'quantitative'}, 'text': {'field': 'say'}}},
+                  {'data': {'values': [{'week': '2026-10-12', 'say': 'Deck oven down 3 days'}, {'week': '2026-11-02', 'say': 'Riverside wholesale'}]},
+                   'layer': [{'mark': {'type': 'rule', 'strokeDash': [2, 2]}, 'encoding': {'x': utc('week')}},
+                             {'mark': {'type': 'text', 'align': 'left', 'dx': 4, 'baseline': 'top', 'fontSize': 11},
+                              'encoding': {'x': utc('week'), 'y': {'value': 2}, 'text': {'field': 'say'}}}]}]}
+    stacked = {'height': 210, 'data': {'values': [{'month': m, 'line': l, 'revenue': v} for m, vs in BK_MONTHS.items() for l, v in zip(BK_LINES, vs)]},
+               'mark': {'type': 'bar', 'width': {'band': .62}},
+               'encoding': {'x': {'field': 'month', 'type': 'ordinal', 'sort': list(BK_MONTHS), 'title': None, 'axis': {'labelAngle': 0}},
+                            'y': {'field': 'revenue', 'type': 'quantitative', 'title': None, 'axis': money, 'stack': 'zero'},
+                            'color': {'field': 'line', 'type': 'nominal', **lines},
+                            'tooltip': [{'field': 'month'}, {'field': 'line', 'title': 'Product line'}, {'field': 'revenue', 'type': 'quantitative', 'format': '$,'}]}}
+    flow = ([{'source': s, 'target': 'Revenue', 'value': v} for s, v in BK_IN.items()] + [{'source': 'Revenue', 'target': c, 'value': v} for c, v in BK_OUT.items()]
+            + [{'source': 'Revenue', 'target': 'Profit', 'value': rev - cost}])
+    days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+    heat = {'height': 200, 'data': {'values': _bk_orders()}, 'mark': {'type': 'rect', 'cornerRadius': 2},
+            'encoding': {'x': {'field': 'hour', 'type': 'ordinal', 'sort': None, 'title': None, 'axis': {'labelAngle': 0}},
+                         'y': {'field': 'day', 'type': 'ordinal', 'sort': days, 'title': None},
+                         'opacity': {'field': 'orders', 'type': 'quantitative', 'scale': {'range': [.08, 1]}, 'legend': None},
+                         'tooltip': [{'field': 'day'}, {'field': 'hour'}, {'field': 'orders', 'type': 'quantitative', 'title': 'Orders', 'format': ','}]}}
+    avg = round(sum(r * m for *_, r, m in BK_PRODUCTS) / sum(r for *_, r, _ in BK_PRODUCTS))
+    enc = {'x': {'field': 'revenue', 'type': 'quantitative', 'title': 'Revenue this quarter', 'axis': money, 'scale': {'domain': [0, 40000]}},
+           'y': {'field': 'margin', 'type': 'quantitative', 'title': 'Gross margin %', 'scale': {'domain': [0, 90]}}}
+    scatter = {'height': 230, 'data': {'values': [{'product': p, 'line': l, 'revenue': r, 'margin': m} for p, l, r, m in BK_PRODUCTS]},
+               'layer': [
+                   {'data': {'values': [{'margin': avg, 'say': f'Average {avg}%'}]}, 'layer': [
+                       {'mark': {'type': 'rule', 'strokeDash': [3, 3]}, 'encoding': {'y': {'field': 'margin', 'type': 'quantitative'}}},
+                       {'mark': {'type': 'text', 'align': 'right', 'dy': 12, 'fontSize': 10}, 'encoding': {'x': {'value': 'width'}, 'y': {'field': 'margin', 'type': 'quantitative'}, 'text': {'field': 'say'}}}]},
+                   {'mark': {'type': 'circle', 'size': 110, 'opacity': .9},
+                    'encoding': {**enc, 'color': {'field': 'line', 'type': 'nominal', **lines},
+                                 'tooltip': [{'field': 'product'}, {'field': 'revenue', 'type': 'quantitative', 'format': '$,'}, {'field': 'margin', 'type': 'quantitative', 'title': 'Margin %'}]}},
+                   {'mark': {'type': 'text', 'align': 'left', 'dx': 8, 'fontSize': 11}, 'encoding': {**enc, 'text': {'field': 'product'}}}]}
+    timeline = {'height': 220, 'data': {'values': [{'when': w, 'what': e, 'from': a, 'to': b} for w, e, a, b in BK_EVENTS]},
+                'layer': [
+                    {'mark': {'type': 'bar', 'cornerRadius': 3, 'height': 12},
+                     'encoding': {'y': {'field': 'what', 'type': 'nominal', 'sort': None, 'title': None},
+                                  'x': {**utc('from'), 'title': None, 'axis': {'format': '%b', 'values': [_bk_day(f'{y}-{m:02}-01') for y, m in ((2026, 9), (2026, 10), (2026, 11), (2026, 12), (2027, 1), (2027, 2))]}, 'scale': {'domain': [_bk_day('2026-09-01'), _bk_day('2027-02-28')]}},
+                                  'x2': {'field': 'to', 'timeUnit': 'utcyearmonthdate'}, 'color': {'field': 'when', 'type': 'nominal', 'legend': {'title': None}},
+                                  'tooltip': [{'field': 'what', 'title': 'What'}, {**utc('from'), 'title': 'From', 'format': '%b %d'},
+                                              {**utc('to'), 'title': 'To', 'format': '%b %d'}]}},
+                    {'data': {'values': [{'day': '2026-12-05', 'say': 'Today'}]}, 'layer': [
+                        {'mark': {'type': 'rule', 'strokeDash': [2, 2]}, 'encoding': {'x': utc('day')}},
+                        {'mark': {'type': 'text', 'align': 'left', 'dx': 4, 'baseline': 'bottom', 'fontSize': 10},
+                         'encoding': {'x': utc('day'), 'y': {'value': 'height'}, 'text': {'field': 'say'}}}]}]}
+    one = lambda t, props: {'root': 'a', 'elements': {'a': {'type': t, 'props': props}}}
+    return [
+        [one('stats', {'title': 'Autumn quarter at a glance', 'items': [
+            {'label': 'Revenue', 'value': rev, 'format': 'currency', 'trend': {'dir': 'up', 'text': '+11.2% on last year'}},
+            {'label': 'Profit', 'value': rev - cost, 'format': 'currency', 'note': f'{(rev - cost) / rev:.1%} margin', 'trend': {'dir': 'up', 'text': '+26% on last year'}},
+            {'label': 'Counter orders', 'value': BK_ORDERS, 'format': 'number', 'trend': {'dir': 'up', 'text': '+6% on last year'}},
+            {'label': 'Average ticket', 'value': 8.6, 'format': 'currency', 'trend': {'dir': 'up', 'text': '+$0.15'}}]}),
+         one('plot', {'title': 'Weekly revenue, this year against last', 'spec': weekly}),
+         one('plot', {'title': 'Revenue by product line, per month', 'spec': stacked}),
+         one('flow', {'title': 'Where the quarter\'s money came from and went', 'rows': flow, 'format': 'currency'})],
+        [one('plot', {'title': 'Counter orders by day and hour', 'spec': heat}),
+         one('plot', {'title': 'Which products earn their keep', 'spec': scatter})],
+        [one('plot', {'title': 'The autumn quarter, and what is coming', 'spec': timeline}),
+         one('table', {'title': 'To watch, December to February', 'columns': ['Watch', 'When', 'Act if', 'Then'], 'rows': [
+             ['Butter +9%', 'From Dec 1', 'Margin under 18%', 'Pastries +20¢'],
+             ['Saturday 9-11 rush', 'Every Saturday', 'Queue over 6 min', 'Add a third on till'],
+             ['Macarons', 'January menu', 'Margin under 20%', 'Reprice or drop'],
+             ['Riverside renewal', 'Due Jan 31', 'No reply by Jan 15', 'Call their kitchen']]})]]
+
+
+BK_SAID = (('Read the till exports, the wholesale invoices and the ledger for September to November, set against the same weeks last year.',
+            'Even without the holiday cake orders, November ran well ahead of last year - the Riverside order is the part that keeps going after December.'),
+           ('From the till log, every counter order since September 1.',
+            'Saturday\'s late-morning peak is one person short. Macarons are the only product that is both small and thin - almond flour is most of it.'),
+           ('', 'The butter rise is the one to act on first: it lands before the holiday orders are collected.'))
+
+
+def seed_bakery(store, f) -> int:
+    """The bakery chat: three of the owner's questions and the agent's turns, each a said line, its views and its last words, written by the roads a
+    live turn takes (his line filed, the turn at work, its steps, `show`'s checked answer, its answer filed). Made just before the tour, which stays the last task."""
+    from . import chatlog, general, viewspec
+    import uuid
+    tid = f.task(title=BAKERY, status='in_progress', kind='general', source='own', Assignee='agent:general',
+                 Summary='How the bakery did from September to November, where its money comes from and goes, and what to watch next.')
+    sid = uuid.uuid4().hex[:12]
+    for i, (ask, views, (first, last)) in enumerate(zip(BK_ASKS, bakery_views(), BK_SAID)):
+        store.add_comment(tid, 'owner', general.USER_TYPE, ask)
+        chatlog.put(store, tid, 'turn', f't:{sid}:{i}', {'started': time.time(), 'sid': sid}, state='working', src=f'sid:{sid}')
+        if first: chatlog.step(store, tid, sid, f'said{i}', {'k': 'said', 'text': first}, state='completed')
+        for v in views: chatlog.shown(store, tid, viewspec.shown(v))
+        store.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, last)
+    for kind in ('working', 'finished'): store.add_worker_event({'TaskId': tid, 'Sid': sid, 'Kind': kind, 'Source': 'demo', 'EventId': f'demo-{sid}-{kind}'})
+    return 3

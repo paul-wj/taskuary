@@ -40,7 +40,7 @@ class OpenQuestionAtWrap(unittest.TestCase):
     def tearDown(self): wrapup.REFRESH = self._prev
 
     def finish(self, s, tid):
-        with mock.patch('taskuary.responder.write_draft', return_value='draft') as wd:
+        with mock.patch('taskuary.responder.draft_for_review', return_value='draft') as wd:
             out = wrapup.finish(s, tid, {'summary': NOTE}, None, 'assistant', keep_open=True)
         return out, wd
 
@@ -55,6 +55,7 @@ class OpenQuestionAtWrap(unittest.TestCase):
     def test_finished_work_still_raises_the_reply_as_before(self):
         s = MemoryStore(); tid, mid = vendor_task(s)
         ev(s, tid, 'working'); ev(s, tid, 'turn_end', 'Retried from the allowed host - it connects and the files came through.')
+        s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'Status': 'pending', 'Origin': 'triage', 'Reason': 'needs a reply'})
         out, wd = self.finish(s, tid)
         wd.assert_not_called(); self.assertTrue(out['drafting'])         # the reply owed, its agent's to write (2026-11-10)
         self.assertTrue(s.list_reviews('pending')[0]['Reason'].startswith('the agent finished without writing the reply'))
@@ -63,6 +64,7 @@ class OpenQuestionAtWrap(unittest.TestCase):
         "The overnight run, 2026-11-03: Stop and save mid-turn left a draft saying 'the agent finished the work'."
         s = MemoryStore(); tid, mid = vendor_task(s)
         ev(s, tid, 'working'); ev(s, tid, 'stopped', 'the agent stopped in the middle of its turn')
+        s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'Status': 'pending', 'Origin': 'triage', 'Reason': 'needs a reply'})
         self.finish(s, tid)
         self.assertTrue(s.list_reviews('pending')[0]['Reason'].startswith('you stopped the agent'))
 
@@ -83,7 +85,7 @@ class OpenQuestionAtWrap(unittest.TestCase):
         s.add_comment(tid, 'owner', general.USER_TYPE, 'Payworth says it is fixed - retry the login.')
         s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, NOTE)
         ev(s, tid, 'turn_end', NOTE); ev(s, tid, 'input_needed', ASK, rid='q1')
-        with mock.patch('taskuary.responder.write_draft') as wd:
+        with mock.patch('taskuary.responder.draft_for_review') as wd:
             out = wrapup.wrap(s, tid, close=False, actor='owner')
         wd.assert_not_called(); self.assertFalse(out['drafting'])
         general.report_note(s, tid)                                    # the session's own close, after: the same answer, not a second note
@@ -106,3 +108,49 @@ class OpenQuestionAtWrap(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_a_reply_his_line_set_aside_unsent_is_what_end_turn_says_is_open():
+    """The HIPAA walk, 2026-12-06: he asked "why did you say Friday?" under the waiting reply to Gail; his line set the card aside, the agent
+    answered him and ended its turn as done - nothing waited and the reply never went. end_turn's answer now says the card was set aside."""
+    from taskuary import agenttools, proposals
+    s = MemoryStore(); tid, mid = vendor_task(s)
+    rid = s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'Status': 'pending', 'Origin': 'agent', 'Reason': 'needs a reply',
+                        'DraftText': 'Yes, Friday at 10 works.'})
+    assert 'never answered' not in agenttools.left_open(s, tid)
+    s.decide_review(rid, 'superseded', None, 'taskuary', note=proposals.SET_ASIDE)
+    said = agenttools.left_open(s, tid)
+    assert 'never answered' in said and 'support@vendor.example' in said
+    # ...and an email card alike (the Codex walk, same day: the card his line set aside was an email, and end_turn answered only "Kept.")
+    eid = s.add_review({'TaskId': tid, 'Kind': 'slot', 'Status': 'pending', 'Origin': 'agent', 'Reason': 'an email', 'DraftText': 'Yes, Friday at 10 works.',
+                        'Deliver': '{"to": ["gail@northwind.example"]}'})
+    assert 'never answered' not in agenttools.left_open(s, tid)
+    s.decide_review(eid, 'superseded', None, 'taskuary', note=proposals.SET_ASIDE)
+    assert 'never answered' in agenttools.left_open(s, tid)
+    # ...with the way on, as every answer an agent gets (the HIPAA walk after it: told the fact alone, it asked him in words what to draft)
+    assert 'Next: propose' in agenttools.left_open(s, tid)
+    # ...and whose decision it was: Taskuary's rule, never his no (three walks: each agent reported the set-aside as his choice and stopped)
+    assert 'neither pressed nor dismissed' in agenttools.left_open(s, tid)
+    # ...told in the call that raised the card too, by the same function (the held propose answered only "greyed - the chat moved past")
+    import json
+    got = json.loads(agenttools.came(s, [eid], 'He wrote: why?'))
+    # ...and its call did not go: no ok, no done - his line is what happened meanwhile, never what came of the card
+    assert got['ok'] is False and 'done' not in got and 'never answered' in got['not_done'] and got['meanwhile'] == 'He wrote: why?'
+
+
+def test_a_turn_that_ends_its_job_unmet_with_its_card_never_answered_is_not_ended_kept():
+    """Five walks on three brains, 2026-12-06: he asked "why did you say Friday?" under the reply to Gail, the agent answered him, said its job
+    was not met (nothing_left: false) and stopped - told the card was never answered, it was still answered "Kept." and the reply never went.
+    Such an end is kept, and the call fails with what is owed and the way on; a job it says is met, or a card that stands, ends as before."""
+    import pytest
+    from taskuary import agenttools, proposals
+    s = MemoryStore(); tid, mid = vendor_task(s)
+    rid = s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'Status': 'pending', 'Origin': 'agent', 'Reason': 'needs a reply',
+                        'DraftText': 'Yes, Friday at 10 works.'})
+    s.decide_review(rid, 'superseded', None, 'taskuary', note=proposals.SET_ASIDE)
+    with pytest.raises(ValueError, match='never answered[^$]*Next: propose'):
+        agenttools.call(s, tid, 'end_turn', {'did': 'Told him why Friday.', 'nothing_left': False}, {})
+    assert agenttools.call(s, tid, 'end_turn', {'did': 'He chose not to reply.', 'nothing_left': True}, {}).removeprefix(agenttools.DONE).startswith('Kept')
+    # ...and once the agent put it in front of him again, its end is kept as any end under a card that waits
+    s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'Status': 'pending', 'Origin': 'agent', 'Reason': 'needs a reply', 'DraftText': 'Yes, Friday at 10.'})
+    assert 'never answered' not in agenttools.call(s, tid, 'end_turn', {'did': 'Raised the reply again.', 'nothing_left': False}, {})

@@ -34,8 +34,8 @@ export function describe(p) {
     const repo = p.params?.kind === "coding" ? (!p.params?.repo ? "not clear from the words - you pick it when it starts"
       : p.clear === false ? `${p.params.repo} - a best guess, say which if it is another` : p.params.repo) : "";
     // a title that is only the brief cut short says nothing the brief does not: show the brief, once
-    const cut = !t || x.startsWith(t.replace(/[\s.…]+$/, ""));
-    return { title: p.label || p.kind, target: cut ? x : t, detail: cut ? "" : x,
+    const cut = !title || x.startsWith(title.replace(/[\s.…]+$/, ""));
+    return { title: p.label || p.kind, target: cut ? x : title, detail: cut ? "" : x,
              params: repo ? [["repository", repo]] : [], confirm: p.label || "Confirm", cancel: "Cancel", preview: false };
   }
   // A REPORT reads the way the report builder does: its name, the prompt as a section of its own, then the settings -
@@ -54,7 +54,10 @@ export function describe(p) {
 // a hand-off to an agent (PW-135): when it STARTS, the walk moves on once and the delegated task stays in
 // Unread as Working - nothing is settled; a repository still to choose is a decision the card asks for
 // ...and a task STARTED from the owner's own words: the same hand-off, with no message behind it (2026-10-01)
-export const isHandoff = (p) => ["task.create_from_message", "task.create_from_text"].includes(p.kind) && ["coding", "general"].includes(p.params?.kind);
+// ...AN ADVISOR IDEA SENT TO AN AGENT IS ONE TOO (the owner, 2026-11-30: "the selected task on the canvas went to next advisor idea instead of
+// sticking with the task i typed into"): read as a settle, its start walked on to the next item instead of opening the task it made
+export const isHandoff = (p) => (["task.create_from_message", "task.create_from_text"].includes(p.kind) && ["coding", "general"].includes(p.params?.kind))
+  || (p.kind === "idea.act" && p.params?.verb === "agent");
 
 export function afterExecute(p, res) {
   const label = p.label || p.title || p.kind;
@@ -64,7 +67,7 @@ export function afterExecute(p, res) {
   // ...a close-out whose merge landed but whose reply did not is done, and NOT settled: the reply still waits on you
   if (res?.status === "done") return { receipt: res.receipt || `Done - ${label}.`,
     ...(!res.receipt ? { receipt_i18n: { source: "Done - {label}.", values: { label } } } : {}),
-    settle: !!p.settles && !res.outcome?.reply_error, status: "done", handoff: isHandoff(p) && !!(res.outcome?.started || res.outcome?.chat || (p.kind === "task.create_from_text" && res.outcome?.taskId)),
+    settle: !!p.settles && !res.outcome?.reply_error, status: "done", handoff: isHandoff(p) && !!(res.outcome?.started || res.outcome?.chat || (p.kind !== "task.create_from_message" && res.outcome?.taskId)),
     ...(res.outcome?.taskId ? { tid: res.outcome.taskId } : {}) };
   if (res?.status === "error" && res.outcome?.dispatch === "needs_repo")
     return { receipt: `Not started - ${res.error || "it needs a repository first"}. Pick one on the card and confirm again.`,
@@ -80,6 +83,10 @@ export function afterExecute(p, res) {
     ...(!res?.receipt ? { receipt_i18n: { source: "Not done - {reason}. Nothing moved.", values: { reason: res?.error || { source: "it failed", values: {} } } } } : {}),
     settle: false, status: res?.status || "error" };
 }
+
+// A START THAT DID NOT GO, IN ITS REFUSAL'S OWN WORDS (the whole-app walk, 2026-12-02: a refused start left "Waiting for the agent to start" drawn
+// at his press for minutes): '' for one that went, or one waiting on a repository picked on its card (afterExecute `repo`)
+export const notStarted = (out) => (out && out.status !== "done" && !out.repo ? out.receipt || "It did not start." : "");
 
 // What the page does after a confirmed proposal: move the walk on, settle the item on the table first,
 // offer Next, or just reload the rail. The server has ALREADY settled for a settle proposal and for a
@@ -127,12 +134,3 @@ export const isLive = (p) => !!p && p.version != null && (p.status || "proposed"
 export function afterCancel(p) { return { receipt: `Cancelled - nothing changed; ${p.ref || "it"} is where it was.`,
   receipt_i18n: { source: "Cancelled - nothing changed; {ref} is where it was.", values: { ref: p.ref || { source: "it", values: {} } } }, status: "cancelled" }; }
 
-// The owner said yes IN WORDS. The server (concierge.confirm_open) had already run the operation by the
-// time the answer came back, so there is no button left to press and no second execute to do - the card
-// in the chat only has to stop saying "proposed". Without this the page reported a failure over a success
-// ("that needs a confirmation card and none came back") and the walk stopped on work already done.
-export function markExecuted(msgs, executed) {
-  if (!executed?.id) return msgs;
-  return (msgs || []).map((m) => (m.proposal?.id === executed.id
-    ? { ...m, proposal: { ...m.proposal, status: executed.status || "done" } } : m));
-}

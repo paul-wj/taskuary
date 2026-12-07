@@ -8,7 +8,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from taskuary import agenttools, server, verdicts
+from taskuary import agenttools, card, server, verdicts
 from taskuary.store import MemoryStore
 from test_agent_toolbox import hdr
 from test_own_ask_no_reply import own_task
@@ -28,8 +28,11 @@ def waiting(s, tid): return [(r['Kind'], r['ReviewId']) for r in s._rows("SELECT
 def test_a_new_email_replaces_the_old_one_in_the_same_call():
     s = MemoryStore(); tid = own_task(s, 'general')
     with mock.patch.object(server, 'store', s):
+        # ...offered on the owner's own ask: found by its name through the one door (find_tools), then listed for the task
+        c.post(f'/api/mcp?task={tid}', headers=hdr(tid), json={'jsonrpc': '2.0', 'id': 0, 'method': 'tools/call',
+                                                              'params': {'name': 'find_tools', 'arguments': {'query': 'withdraw_draft'}}})
         assert 'withdraw_draft' in {t['name'] for t in c.post(f'/api/mcp?task={tid}', headers=hdr(tid), json={
-            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}).json()['result']['tools']}       # offered on the owner's own ask
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}).json()['result']['tools']}
         paula = json.loads(call(tid, 'propose_email', to='paula@northwind.example', subject='The tools table', text='Hi Paula - the table.')[0])
         gail = json.loads(call(tid, 'propose_email', to='gail@northwind.example', subject='The tools table', text='Hi Gail - the table.',
                                replaces=str(paula['review_id']))[0])
@@ -108,7 +111,8 @@ def test_a_reply_nobody_has_written_is_nothing_set_up():
     assert verdicts.unsent(s, tid) == [] and f'Card rv{rid} ' not in events.take(s, tid)[0]
     s.update_review_draft(rid, 'Yes, Tuesday works.', None)
     assert [x['rid'] for x in verdicts.unsent(s, tid)] == [rid]
-    assert f'Card rv{rid} (the reply to erin@northwind.example (Erin Blake)): up for his press: "Yes, Tuesday works."' in events.take(s, tid)[0]
+    told = events.take(s, tid)[0]
+    assert f'Card rv{rid} (the reply to erin@northwind.example (Erin Blake)): {card.view(s, s.get_review(rid))["words"]}' in told and 'Its words: "Yes, Tuesday works."' in told, told
 
 
 def test_an_email_waiting_is_told_to_the_agent_with_its_words():
@@ -120,4 +124,6 @@ def test_an_email_waiting_is_told_to_the_agent_with_its_words():
         call(tid, 'propose_email', to='paula@northwind.example', subject='October report', text='Hi Paula, here is the October report.')
     s.add_comment(tid, 'owner', general.USER_TYPE, 'make it shorter')
     from taskuary import events
-    assert '(the email to paula@northwind.example): up for his press: "Hi Paula, here is the October report."' in events.take(s, tid, fresh=True)[0]
+    rid = s._one('SELECT MAX(ReviewId) AS r FROM review')['r']
+    told = events.take(s, tid, fresh=True)[0]
+    assert f'(the email to paula@northwind.example): {card.view(s, s.get_review(rid))["words"]}' in told and 'Its words: "Hi Paula, here is the October report."' in told, told

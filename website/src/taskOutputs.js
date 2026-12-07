@@ -43,6 +43,8 @@ export const outputOf = (raw, tid) => { const o = parseOutput(raw); return o && 
 const PREVIEW = { xlsx: "sheet", xlsm: "sheet", csv: "table", pdf: "pdf", png: "picture", jpg: "picture", jpeg: "picture", gif: "picture",
   webp: "picture", md: "text", txt: "text", json: "text", log: "text", tsv: "text", svg: "page", html: "page", htm: "page", docx: "document", pptx: "document",
   mp4: "video", m4v: "video", webm: "video", mov: "video", mp3: "audio", wav: "audio", m4a: "audio", ogg: "audio" };
+// ...every kind of file a turn's frame previews, by its name's ending - each in the frame matrix (test/viewBox.test.mjs)
+export const PREVIEWED = Object.keys(PREVIEW);
 const TYPES = { csv: "text/csv", md: "text/markdown", txt: "text/plain", json: "application/json", log: "text/plain", tsv: "text/plain",
   pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
   svg: "image/svg+xml", html: "text/html", htm: "text/html", mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime",
@@ -150,30 +152,6 @@ export function outputRefs(text, tid, listed) {
   return { text: out.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n").trim(), files };
 }
 
-// ONE FILE, ONE CARD: a file the answer names AND showed ([[TASKUARY-SHOW]]) is the same file twice - its output row from the path in
-// the words, and the copy the turn kept - and the owner saw two cards for one picture ("why are there 2 of them? looks broken").
-// The named row stays (Preview, Download, its size) and opens as the shown one did; the copy is drawn only when the words never named it.
-// ...and a file shown twice in one turn is drawn once, the last showing (the walk, 2026-11-18: one picture shown beside an X draft and again
-// beside a Reddit draft stood twice over the cards)
-export function shownOnce(cited, shown) {
-  const names = new Set((cited || []).map(baseName)), all = shown || [], seen = new Set(all.map((p) => p.name));
-  const last = (p, i) => all.findLastIndex((q) => q.name === p.name) === i;
-  return { isShown: (rel) => seen.has(baseName(rel)), rest: all.filter((p, i) => !names.has(p.name) && last(p, i)) };
-}
-
-// A FILE IS IN THE TURN THAT MADE IT, OR NOT IN THE CHAT (the owner, 2026-11-13: nothing is pinned at the chat's foot): one the server named no
-// turn of this list for (`by`) goes to the turn at work when it was written - begun by then, not ended more than a second before - as the
-// work card goes to its turn (landing.landingTurn). One no turn was at work for keeps `by` null: no turn owns it, and it stays in the
-// task's files (Email someone, the task's folder), never a row under the conversation
-const secs = (s) => (typeof s === "number" ? s : +new Date(String(s || "").replace(" ", "T")) / 1000);
-export const placeMade = (listed, turns) => {
-  const ts = (turns || []).map((t) => ({ key: t.answer || t.id, from: t.started ?? secs(t.at), to: t.ended })), keys = new Set(ts.map((t) => t.key));
-  const madeIn = (at) => { const s = secs(at); return Number.isFinite(s) ? ts.filter((t) => t.from <= s + 1 && (t.to == null || t.to + 1 >= s)).at(-1)?.key ?? null : null; };
-  // ...and one handed over (`after`, outputs.hand) is in the turn its maker is, placed the same way
-  const place = (r, k) => (keys.has(r[k]) ? {} : { [k]: madeIn(r.at || r.created_at) });
-  return (listed || []).map((r) => ({ ...r, ...place(r, "by"), ...(r.handed ? place(r, "after") : {}) }));
-};
-
 // ONE OF EACH THING IT MADE (the owner, 2026-10-28: "it looks like it created a million attachments. Agents should not create lists of
 // lists of attachments unless specifically asked"). The same rule as outputs.deliverables - keep the two alike: a FAMILY is one name with
 // its version marks off (v2, _final, (1), a timestamp) and only its newest is listed, the rest `earlier` on it. Never dropped: reachable.
@@ -205,36 +183,6 @@ export const forTurn = (listed, versions, id) => {
   return [...out, ...[...mine.values()].filter((v) => !out.includes(v))];
 };
 
-// WHAT A TURN HANDS OVER, IN THE TURN (the owner, 2026-11-05: "the post and images are as artifacts separate not inline???"): the files its words
-// or its summary name - each thing once, the newest of a family, whatever its kind - less `skip` (what a card carries: `carried`). A FILE IT ONLY
-// MADE IS NOT DRAWN (the owner's live task, 2026-11-25: "it should work through what it needs and action cards, not a bunch of artifacts"): a
-// script's charts and a drafts file stood beside the cards that carried them - what it made is in the task's files; what it handed over with
-// `show` (`after`, outputs.hand) is drawn here, several as one artifact. A FILE ANOTHER TURN MADE IS DRAWN THERE, never under every answer that
-// names it (the walk, 2026-11-18): `by`
-export const turnFiles = ({ listed = [], id, words = "", did = "", tid, skip = [] } = {}) => {
-  const no = new Set([...(skip || [])].map(baseName)), by = new Map();
-  for (const r of (listed || []).filter((x) => x?.after != null && x.after === id)) by.set(r.path, r);      // ...what it handed over (show)
-  // ...named by its path, or by its name alone in a code span (`tools.md`) - in the listing's order
-  const said = `${words || ""}\n${did || ""}`, refs = outputRefs(said, tid, listed).files;
-  const named = new Set([...refs, ...(listed || []).filter((r) => r?.path && said.includes(`\`${baseName(r.path)}\``)).map((r) => r.path)]);
-  for (const rel of [...(listed || []).map((r) => r?.path).filter((p) => named.has(p)), ...refs]) {
-    const r = by.has(rel) ? null : outputRow(tid, rel, listed);
-    if (r && (r.by == null || r.by === id)) by.set(rel, r);
-  }
-  // ...a named file's earlier versions this turn made ride on it, as its history
-  const fams = new Set([...by.values()].map((r) => family(r.name || r.path)));
-  for (const r of listed || []) if (r?.by === id && fams.has(family(r.name || r.path)) && !by.has(r.path)) by.set(r.path, r);
-  return deliverables([...by.values()].filter((r) => !no.has(baseName(r.path || r.name)) && !r.missing)).made;
-};
-
-// ...AND WHAT ONE CALL HANDED IS ONE ARTIFACT: a turn's files by the `show` call that handed each (`call`, outputs.call_of), in the order they
-// stand; the ones its words only name are one group, as they were
-export const fileGroups = (files) => {
-  const by = new Map();
-  for (const f of files || []) { const k = f.handed ? f.call ?? -1 : "named"; by.set(k, [...(by.get(k) || []), f]); }
-  return [...by.values()];
-};
-
 // ONE THING, ONE PLACE (the owner, 2026-11-23: "images that are connected to text don't make it 2 artifacts but one"): a file an item the chat
 // sets down carries - a post's picture, an email's attachments - is drawn in that item only, never again as a file or a shown page of a turn.
 // The names the chat's cards own (`rows`: their review rows); turnFiles' `skip` and the shown pages read it. A file only words name stays a file
@@ -254,6 +202,14 @@ export const mediaFit = (f) => {
   return { media: { width: `min(100%, ${own})`, height: "auto", aspectRatio: `${w} / ${h}` },
     box: { width: `min(100%, var(--tq-turn-item), max(260px, ${own}))` } };
 };
+
+// A TABLE OR A PAGE OF WORDS AT ITS OWN HEIGHT (round 36: a 4-row CSV stood in the turn's fixed 360px file body, 221px of it blank): its lines,
+// counted by the server (outputs.lines), reserve its room before it loads - a table's rows, a page's lines - never more than the turn's file body
+// (FILE_H), past which it scrolls inside, as a long one always did. null where they are not known: that one waits in the fixed body
+export const FILE_H = "min(60vh, 360px)";
+const PER_LINE = { table: 27.8, md: 17 }, EDGE = { table: 1, md: 21 };
+export const linesFit = (f, how) => { const n = Number(f?.lines);
+  return n > 0 && PER_LINE[how] ? `min(${FILE_H}, ${Math.ceil(n * PER_LINE[how] + EDGE[how])}px)` : null; };
 
 // WHAT A FILE IS, IN ONE WORD, AND WHAT A TURN'S FILES ARE TOGETHER (the owner, 2026-11-24: "it put in 9 files as cards? it should combine them"):
 // one word per kind, read off its name; the group's label a plain count - "9 workbooks" where all are one kind, "3 files" where they are not

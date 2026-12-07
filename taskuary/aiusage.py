@@ -10,7 +10,7 @@ and the other CLIs' one-shots) leaves the tokens blank - never a guess. An agent
 
 Tokens follow sessionrecord's convention: `in` is every input token, cached ones included; `cached` is how many of them were.
 """
-import contextvars, functools, time
+import contextvars, functools, statistics, time, weakref
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from loguru import logger
@@ -75,6 +75,84 @@ def who(job, caller='') -> str:
 
 TIER_WORDS = {'light': 'quick', 'standard': 'normal', 'strong': 'hard', 'fixed': 'as set', 'held': 'held'}
 RUN_JOBS = ('general', 'coding', 'quick_work')       # an agent's work: one row is a run, not one message's answer
+def is_run(r: dict) -> bool: return bool(r.get('Sid')) or (r.get('Job') in RUN_JOBS and r.get('Rule') != 'agent asked')
+
+
+def ran_model(store, tid, picks=()) -> str:
+    """THE MODEL THAT RAN this task's agent: its newest run's own record (Ran, the model that answered; else the one its route named) - what
+    every surface names it by, never the card's configured model the router stepped past (walk 38: the head read "HIPAA AI · claude-sonnet-5-5"
+    over a run whose every call went to the card's model). Only a run on one of `picks` where they are given (the AI it is on now); ''
+    before any run."""
+    try: rs = store.brain_routes(int(tid), limit=20) if str(tid or '').isdigit() else []
+    except Exception: return ''
+    return next((str(r.get('Ran') or r.get('Model')) for r in rs
+                 if is_run(r) and (r.get('Ran') or r.get('Model')) and (not picks or r.get('Pick') in picks)), '')
+
+
+
+# ── A MODEL ANSWERING SLOWER THAN ITS USUAL (the owner, 2026-12-04: a card's hard model took 45-60 s a call for a day of demand at its provider,
+# where it answers in a few; "leave it but notify users") ─────────────────────────────────────────────────────────────────────────────
+# From the route rows alone - each call's own time, from the moment it was asked until it answered (Metered) - never a model call. The task's
+# agent's newest run names its brain and model; that model's newest calls (PACE_RECENT, within PACE_WINDOW) are set against its own median over
+# the days before (PACE_USUAL). Too few calls either side says nothing. A session in a CLI's pane (Sid) keeps one time for its whole run, not a
+# time per call, so it is never weighed. One answer, read once a PACE_EVERY for every task: the status every surface draws carries it (taskstate).
+PACE_RECENT, PACE_WINDOW, PACE_USUAL, PACE_MIN_RECENT, PACE_MIN_USUAL = 10, timedelta(minutes=30), timedelta(days=7), 3, 20
+PACE_TIMES, PACE_MORE_MS, PACE_EVERY = 2.0, 5000, 20     # slow: twice its usual and 5 s a call more; the rows read again after 20 s
+_PACES = weakref.WeakKeyDictionary()
+
+
+def _paces(store) -> list:
+    got = _PACES.get(store)
+    if got and time.time() - got[0] < PACE_EVERY: return got[1]
+    since = (datetime.now() - PACE_USUAL - PACE_WINDOW).strftime('%Y-%m-%d %H:%M:%S')
+    rows = [r for r in store.brain_paces(since) if not r.get('Sid')]
+    _PACES[store] = (time.time(), rows)
+    return rows
+
+
+def _secs(ms) -> str: return f'{max(1, round(ms / 1000))} s'
+
+
+def pace(store, tid) -> str:
+    """'' or one line saying the model task `tid`'s agent runs on is not answering as it usually does, from its route rows alone: another model
+    took its step (the gateway fell back - fell_from), else it answers slower than its usual, in its own numbers: "HIPAA AI's hard model
+    (gemini-4-neon) is answering slowly right now - about 45 s a call, usually 3 s"."""
+    try: rows = _paces(store)
+    except Exception as e:
+        logger.debug(f'aiusage: the pace of the calls was not read - {e}'); return ''
+    key = lambda r: (r.get('Pick') or '', r.get('Ran') or r.get('Model') or '')
+    mine = next((r for r in rows if r.get('TaskId') == int(tid) and r.get('Job') in RUN_JOBS and key(r)[1]), None)
+    if not mine: return ''
+    if (took := fell_from(rows, mine)): return took
+    timed = [r for r in rows if key(r) == key(mine) and r.get('Ms') is not None and (r.get('Calls') or 0) > 0]
+    cut = (datetime.now() - PACE_WINDOW).strftime('%Y-%m-%d %H:%M:%S')
+    recent = []
+    for r in timed:
+        if sum(x['Calls'] for x in recent) >= PACE_RECENT or str(r.get('At') or '') < cut: break
+        recent.append(r)
+    n = sum(r['Calls'] for r in recent)
+    usual = [r['Ms'] / r['Calls'] for r in timed[len(recent):] for _ in range(r['Calls'])]
+    if n < PACE_MIN_RECENT or len(usual) < PACE_MIN_USUAL: return ''
+    now, was = sum(r['Ms'] for r in recent) / n, statistics.median(usual)
+    if now < was * PACE_TIMES or now - was < PACE_MORE_MS: return ''
+    from .brainroute import _said
+    tier = TIER_WORDS.get(mine.get('Tier'))
+    which = f"{tier} model ({key(mine)[1]})" if tier in ('quick', 'normal', 'hard') else f'model {key(mine)[1]}'
+    return f"{_said(store, key(mine)[0])}'s {which} is answering slowly right now - about {_secs(now)} a call, usually {_secs(was)}"
+
+
+def fell_from(rows: list, mine: dict) -> str:
+    """'' or the line saying another model answered route row `mine`'s newest call ("Neon did not answer - Hydrogen took this step"; the owner,
+    2026-12-04: "If it errors out, agent says so and moves on to Hydrogen"). Its row keeps the model asked for once one fell back (FellFrom) and the
+    model that answered last (Ran); the model that usually answers that ask is the one asked by name, else - an alias the gateway resolves - the
+    one that answered it last on a row that never fell back. Once the usual answers again, nothing is said."""
+    from .llm import _FAMILY, _model_id, took_line
+    asked, ran = str(mine.get('FellFrom') or ''), str(mine.get('Ran') or '')
+    if not asked or not ran: return ''
+    usual = asked if _FAMILY.search(_model_id(asked)) else next(
+        (str(r['Ran']) for r in rows if r.get('Pick') == mine.get('Pick') and r.get('Model') == mine.get('Model') and r.get('Ran') and not r.get('FellFrom')), '')
+    if not usual or _model_id(usual) == _model_id(ran): return ''
+    return took_line(usual, ran)
 
 
 def note(model: str = '', i=None, cached=None, o=None, cost=None) -> None:
@@ -126,12 +204,18 @@ def openai(j: dict, headers=None) -> None:
          _n(u, 'completion_tokens' if chat else 'output_tokens'), cost)
 
 
+READ = ('inputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'cachedReadTokens', 'cachedWriteTokens')
+def main_model(used: dict) -> str:
+    """THE MODEL THE AGENT'S TURN RAN ON, of {model: its count}: the one that read the most - the agent's own model reads the whole
+    conversation at every step, a side model (Claude Code's Haiku on a web page) only its page, and may write more than the agent did (the
+    whole-app walk, 2026-12-02: the head named Haiku over Sonnet's work). Then what it wrote. '' for none."""
+    return max(used, key=lambda k: (sum(_n(used[k], x) for x in READ), _n(used[k], 'outputTokens')), default='')
+
+
 def claude_result(j: dict) -> None:
-    """A Claude CLI's closing `result` event: the turn's usage, and the model that did the most of it (modelUsage also names the
-    small model Claude Code asks on the side)."""
+    "A Claude CLI's closing `result` event: the turn's usage, and its model (main_model - modelUsage names Claude Code's side model too)."
     if not isinstance(j, dict): return
-    mu = j.get('modelUsage') if isinstance(j.get('modelUsage'), dict) else {}
-    model = max(mu, key=lambda k: _n(mu[k], 'outputTokens'), default='')
+    model = main_model(j.get('modelUsage') if isinstance(j.get('modelUsage'), dict) else {})
     if isinstance(j.get('usage'), dict): anthropic({'usage': j['usage'], 'model': model})
     elif model: note(model)
 
@@ -152,7 +236,7 @@ def acp(r) -> dict:
     if not isinstance(r, dict): return {}
     mu = ((r.get('_meta') or {}).get('quota') or {}).get('model_usage') if isinstance(r.get('_meta'), dict) else None
     ms = [x for x in mu if isinstance(x, dict) and x.get('model')] if isinstance(mu, list) else []
-    out = {'model': max(ms, key=lambda x: _n(x.get('token_count') or {}, 'outputTokens'))['model']} if ms else {}
+    out = {'model': main_model({x['model']: x.get('token_count') or {} for x in ms})} if ms else {}
     u = r.get('usage')
     if not isinstance(u, dict) or not any(_n(u, k) for k in ('inputTokens', 'cachedReadTokens', 'cachedWriteTokens', 'outputTokens')): return out
     hit = _n(u, 'cachedReadTokens')
@@ -357,7 +441,7 @@ def row(store, r: dict, said: dict = None) -> dict:
             'model': r.get('Ran') or r.get('Model') or brain, 'tier': TIER_WORDS.get(r.get('Tier'), r.get('Tier') or ''),
             'tokens_in': i, 'cached': c, 'tokens_out': o, 'tokens': None if i is None and o is None else max(0, (i or 0) - (c or 0)) + (o or 0),
             'seconds': None if ms is None else round(ms / 1000, 1), 'calls': r.get('Calls') or (1 if ms is not None else 0), 'cost': usd, 'billing': how,
-            'run': bool(r.get('Sid')) or (r.get('Job') in RUN_JOBS and r.get('Rule') != 'agent asked'), 'outcome': r.get('Outcome') or 'ok',
+            'run': is_run(r), 'outcome': r.get('Outcome') or 'ok',
             **({'fell_back': fallback_line(r['FellFrom'], r.get('Ran'))} if r.get('FellFrom') and r.get('Ran') else {})}
 
 

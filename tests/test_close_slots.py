@@ -184,16 +184,16 @@ def test_the_agent_fills_a_slot_by_id(s):
 
 
 def test_by_recipient_and_again_rewrites_the_same_draft_and_says_so_and_new_is_a_second_letter(s):
-    """Saved to one person twice in its turn, a letter is rewritten in place (no duplicate copy - the owner) - and, the card audit 2026-11-22,
-    the agent is told it rewrote it: told nothing, it said two emails were ready. A second, different letter to them (legit, the owner
-    2026-11-13) is asked for with slot "new"."""
+    """Saved to one person twice, the same letter is the one card (no duplicate copy - the owner); a different letter to them is a second
+    card (legit, the owner 2026-11-13); only `replaces` rewrites the waiting one in place (the card-tool design, 2026-11-27)."""
     tid = typed(s, FOUR[:1])
-    a = slots.draft(s, tid, 'first', to='PAULA@northwind.example'); b = slots.draft(s, tid, 'second', to='paula@northwind.example')
-    assert a['review_id'] == b['review_id'] and s.get_review(a['review_id'])['DraftText'] == 'second'
-    assert 'rewrote' not in a and b['rewrote'] == a['review_id'] and 'slot="new"' in b['says']
-    c = slots.draft(s, tid, 'And the venue for Friday.', to='paula@northwind.example', slot='new')
-    assert c['ok'] and c['review_id'] != a['review_id'] and 'rewrote' not in c
+    a = slots.draft(s, tid, 'first', to='PAULA@northwind.example')
+    assert slots.draft(s, tid, 'first', to='paula@northwind.example')['review_id'] == a['review_id']
+    c = slots.draft(s, tid, 'And the venue for Friday.', to='paula@northwind.example')
+    assert c['ok'] and c['review_id'] != a['review_id']
     assert s.get_review(a['review_id'])['Status'] == s.get_review(c['review_id'])['Status'] == 'pending'
+    b = slots.draft(s, tid, 'second', to='paula@northwind.example', slot=slots.of_review(s.get_review(a['review_id'])), replaces=True)
+    assert a['review_id'] == b['review_id'] and s.get_review(a['review_id'])['DraftText'] == 'second'
 
 
 def test_a_chat_id_is_no_mailbox(s):
@@ -335,7 +335,6 @@ def test_triage_lists_no_recipients_for_a_message():
     # the owner, 2026-11-10: "it created reply with nothing in it" - triage's "email to <them>, to draft" stood under the agent's turn with no
     # words. Who else is written to is the agent's to judge; the owner's own typed ask is his to word
     assert 'outputs' not in triage.verdict_schema()['schema']['properties']
-    assert '"outputs"' not in triage.SHIPPED and '**outputs**' not in triage.SHIPPED
 
 
 class Inline:                     # threading.Thread, run where it is started
@@ -535,18 +534,12 @@ def test_a_slot_is_never_rewritten_into_a_reply_and_sends_the_words_shown(s):
     rid = slots.draft(s, tid, 'Tab 1 is fine.', to='paula@northwind.example')['review_id']
     later_inbound(s, tid)
     c, p = api(s)
-    with p, mock.patch('taskuary.server._refresh_chat_context', return_value={}), mock.patch('taskuary.responder.write_draft') as rewrite, \
+    with p, mock.patch('taskuary.server._refresh_chat_context', return_value={}), mock.patch('taskuary.responder.draft_for_review') as rewrite, \
          mock.patch('taskuary.outbound.send_out', return_value=SENT) as sent, mock.patch.object(outbound, 'send_block', return_value=''), \
          mock.patch('taskuary.learning.learn_from'):
         out = c.post(f'/api/reviews/{rid}/decide', json={'verb': 'approve'}).json()
     assert out.get('ok') and not rewrite.called and sent.called and s.get_review(rid)['DraftText'] == 'Tab 1 is fine.'
 
-
-def test_the_redraft_door_refuses_a_slot(s):
-    tid = typed(s, FOUR[:1]); rid = slots.draft(s, tid, 'Tab 1 is fine.', to='paula@northwind.example')['review_id']
-    c, p = api(s)
-    with p: r = c.post(f'/api/reviews/{rid}/draft', json={})
-    assert r.status_code == 422 and s.get_review(rid)['DraftText'] == 'Tab 1 is fine.'
 
 
 def test_the_last_slot_never_closes_past_a_pending_closeout(s):
@@ -728,15 +721,17 @@ def test_a_restart_keeps_every_pending_email_draft(tmp_path):
     finally: b.close()
 
 
-def test_drafts_a_restart_wrongly_retired_come_back(tmp_path):
+def test_a_draft_retired_before_a_restart_stays_retired_after_it(tmp_path):
+    """A restart once lit a retired email draft whose slot was still owed. A card that is over is never lit again, by any road (the owner,
+    2026-11-30: "You can never even relight an action card once we are past it by next turn"): its agent raises a new one at the bottom."""
     from taskuary.store import SQLiteStore
     db = str(tmp_path / 'r2.db'); a = SQLiteStore(db)
     tid = a.create_task({'Title': 'Tabs'}, 'owner'); slots.add(a, tid, FOUR[:2], 'owner')
     r1, r2 = [slots.draft(a, tid, f'email {n}', to=FOUR[n]['to'])['review_id'] for n in (0, 1)]
-    a._exec("UPDATE review SET Status='superseded' WHERE ReviewId=?", (r1,))           # what the old heal did
+    a._exec("UPDATE review SET Status='superseded' WHERE ReviewId=?", (r1,))
     a.close()
     b = SQLiteStore(db)
-    try: assert b.get_review(r1)['Status'] == 'pending'
+    try: assert [b.get_review(r)['Status'] for r in (r1, r2)] == ['superseded', 'pending']
     finally: b.close()
 
 

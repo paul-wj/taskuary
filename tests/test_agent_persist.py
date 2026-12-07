@@ -30,7 +30,7 @@ def answered(s, tid, did, on_you=()):
 
 def test_the_windows_are_large():
     # lean by default, the rest on ask (the owner, 2026-11-05): the brief stays small; answers have room
-    assert general.MAX_CONTEXT <= 40_000 and 'reads any mail in full' in general.READ_WHOLE
+    assert general.MAX_CONTEXT <= 40_000
     assert general.MAX_REPLY_TOKENS >= 8_000 and general.DOCK_REPLY_TOKENS >= 3_000
     assert general.WAIT_TURN is None
 
@@ -131,10 +131,8 @@ def test_a_one_line_turn_files_its_line_alone_and_the_agent_is_told_it_may():
     said = f"Ray thanked you.\n{selfclose.SUMMARY_OPEN}{json.dumps({'did': 'Ray thanked you.', 'about': '', 'on_you': []})}{selfclose.SUMMARY_CLOSE}"
     rest, out = selfclose.summary_marker(said)
     assert rest == 'Ray thanked you.' and out['did'] == 'Ray thanked you.' and out['about'] == '' and out['on_you'] == []
-    # ...the model judges it: the instructions say ONE line and no draft, and never hand it a list of words to match
-    from taskuary import ingest
-    assert 'ONE' in selfclose.SUMMARY_LINE and 'no draft' in selfclose.SUMMARY_LINE
-    assert 'one line of your own' in ingest.REPLAN                 # ...said once: the re-plan note no longer repeats the summary's rule
+    # ...the model judges it, never a list of words to match - and how short its turn is, is its own (no scripted "ONE line")
+    assert 'thanked' not in selfclose.SUMMARY_LINE
 
 
 # ── a refusal says why, and what to do next ─────────────────────────────────────────────────

@@ -84,7 +84,6 @@ class TheLevelReachesTriage(unittest.TestCase):
         s.save_doc('triage', 'Decide task, reply_only or fyi.', 't')
         say(s, 'm1', FIX, '2026-10-28 09:00:00', brain({}, seen))
         self.assertIn(triage.FIELDS['combine'], seen[0][0])
-        self.assertIn('How far to combine', triage.SHIPPED)
 
 
 class AJoin(unittest.TestCase):
@@ -179,9 +178,6 @@ class AnotherChatsTask(unittest.TestCase):
         self.assertTrue(line('whatsapp:120363-ops@g.us')['in_another_chat'])
         self.assertNotIn('in_another_chat', line(ROOM))
 
-    def test_the_guide_keeps_a_chats_own_answer_in_that_chat(self):
-        self.assertIn('A JOIN ACROSS CHATS IS FOR SHARED WORK ONLY', triage.SHIPPED)
-        self.assertIn('in_another_chat', triage.FIELDS['open_work'])
 
 
 class AJoinWidensTheTitle(unittest.TestCase):
@@ -197,8 +193,7 @@ class AJoinWidensTheTitle(unittest.TestCase):
         verdict = {'relationship': 'continues', 'same_problem': True, 'existing_task_id': self.tid, 'title': 'Fix the rates line rounding', **v}
         return say(self.s, 'w2', body, '2026-10-28 10:00:00', brain({body: verdict}, self.seen))[0]
 
-    def test_the_guide_and_the_schema_ask_for_it(self):
-        self.assertIn('**task_title**', triage.SHIPPED); self.assertIn('the title naming everything on it together', triage.TASK_TITLE)
+    def test_the_schema_asks_for_it_only_where_a_task_can_be_joined(self):
         self.assertIn('task_title', triage.verdict_schema(candidates=[])['schema']['properties'])
         self.assertNotIn('task_title', triage.verdict_schema()['schema']['properties'])
 
@@ -212,9 +207,22 @@ class AJoinWidensTheTitle(unittest.TestCase):
         self.assertEqual(self.join()['task_id'], self.tid)
         self.assertEqual(self.s.get_task(self.tid)['Title'], self.first)
 
-    def test_refines_still_says_the_ask_as_it_now_stands(self):
+    def test_refines_says_the_whole_ask_as_it_now_stands_never_the_lines_own_part(self):
+        # walk 28 J1: one thread retitled three times - each small change ("split software out", "include December") took the line's own
+        # title ("Split software from services in Q4 vendor spend"), and the task's subject went with it. The task's title is triage's one
+        # answer for it, `task_title`; the line's own `title` stays the line's
         self.join(refines=True, task_title='Budget app line fixes')
-        self.assertEqual(self.s.get_task(self.tid)['Title'], 'Fix the rates line rounding')
+        self.assertEqual(self.s.get_task(self.tid)['Title'], 'Budget app line fixes')
+        # ...(an older document that answers no task_title gets the line's, as before: test_separate_asks_split JoinDoesNotRetitle)
+
+    def test_a_join_whose_task_title_is_the_title_it_has_leaves_it_and_says_nothing(self):
+        self.join(refines=True, task_title=self.first)
+        self.assertEqual(self.s.get_task(self.tid)['Title'], self.first)
+        self.assertFalse(any(c['Body'].startswith(('Now about', 'Now covers')) for c in self.s.list_comments(self.tid)))
+
+    def test_the_guide_asks_for_the_title_as_it_stands_and_keeps_the_one_it_has(self):
+        self.assertIn('word for word', triage.TASK_TITLE)
+        self.assertNotIn('null otherwise, and when `refines` is true', triage.TASK_TITLE)
 
 
 if __name__ == '__main__':

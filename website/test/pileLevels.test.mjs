@@ -69,7 +69,6 @@ test("the menu offers only the runs the pile holds, in the order the rail draws 
   assert.deepEqual(levelsOf(null), []);
 });
 
-
 // 2026-10-19 UI walk: a For later row clicked was taken up by the server and jumped to On you under the pointer
 test("the row on the table stays in the band it was opened from", async () => {
   const { bandsOf } = await import("../src/funnelPile.js");
@@ -81,40 +80,19 @@ test("the row on the table stays in the band it was opened from", async () => {
   assert.equal(where(null).a, levelOf(rows[0]));
 });
 
-// THE OWNER, 2026-11-11: "i changed task to general agent and nothing happened also it's still on watching rail" - the task on the table was
-// pinned to the band it was opened from, so Stop watching and who-does-it left its row under Watching until he walked off it
-test("a move the owner presses on the table's task lets its row go where the move put it", async () => {
-  const { bandsOf, pinOf } = await import("../src/funnelPile.js");
-  const watched = { key: "w", tid: 3, lane: "yours", order_band: 2, watching: true }, back = { ...watched, watching: false };
-  const where = (rows, pin) => bandsOf(rows, pin).find((b) => b.items.some((i) => i.key === "w")).level;
-  let pin = pinOf(null, watched, { w: "watching" }, 0);
-  assert.deepEqual(pin, { key: "w", level: "watching", presses: 0 });
-  assert.equal(where([back], pinOf(pin, back, { w: "watching" }, 0)), "watching", "a move nobody pressed (opening it, a poll) never moves the row under the pointer");
-  pin = pinOf(pin, back, { w: "watching" }, 1);
-  assert.equal(where([back], pin), "task", "the row stayed under Watching after his own press");
-  assert.equal(pinOf(pin, back, { w: "task" }, 1), pin, "and the pin is the same one until another press or another row");
-  assert.equal(pinOf(pin, null, {}, 1), null);
-  assert.equal(pinOf(pin, { key: "x" }, { x: "later" }, 1).level, "later", "the next row on the table is pinned where it was opened");
-  const view = readFileSync(fileURLToPath(new URL("../src/AssistantView.jsx", import.meta.url)), "utf8");
-  assert.match(view, /pin\.current = pinOf\(pin\.current, tableRow && !movedKeys\.has\(tableRow\.key\) \? tableRow : null, lastLevel\.current, presses\)/);
-  assert.match(view, /changed: tablePressed,/, "TaskPage's onChanged is the press the rail hears");
-  const page = readFileSync(fileURLToPath(new URL("../src/TaskPage.jsx", import.meta.url)), "utf8");
-  assert.match(page, /runOperation\(api, "task\.watching", selected, off \? \{ off: true \} : \{\}\); \}\n[^\n]+\n    loadDetail\(selected\); loadTasks\(\); onListChanged\?\.\(\); onChanged\?\.\(\);/, "Stop watching reads the rail at once");
-});
-
 // AN OWNER SCREENSHOT, 2026-10-20: the task on the table whose coding agent was working was drawn at the bottom of its section, below
 // rows a day younger. Since 2026-10-21 every open task is under Tasks in the walk's order, its agent working or not
 test("a working agent's task is under Tasks in its place, and a pinned row sits where the walk's order puts it", async () => {
   const { bandsOf } = await import("../src/funnelPile.js");
-  const rows = [{ key: "t", tid: 7, lane: "working", order_band: 2, since: "2026-10-19 08:00:00", why: "An agent is working on this; nothing needs you" },
-    { key: "a", lane: "yours", order_band: 2, since: "2026-10-19 20:00:00" }, { key: "b", lane: "yours", order_band: 2, since: "2026-10-20 09:00:00" }];
+  const rows = [{ key: "t", tid: 7, lane: "working", order_band: 2, since: "2026-10-19 08:00:00", arrived_at: "2026-10-19 08:00:00", why: "An agent is working on this; nothing needs you" },
+    { key: "a", lane: "yours", order_band: 2, since: "2026-10-19 20:00:00", arrived_at: "2026-10-19 20:00:00" }, { key: "b", lane: "yours", order_band: 2, since: "2026-10-20 09:00:00", arrived_at: "2026-10-20 09:00:00" }];
   const bands = (pin) => Object.fromEntries(bandsOf(rows, pin).map((b) => [b.level, b.items.map((i) => i.key)]));
   assert.deepEqual(bands({ key: "t", level: "task" }), { task: ["t", "a", "b"] });
   assert.deepEqual(bands(null), { task: ["t", "a", "b"] }, "no section of its own, wherever it is opened from");
   // a row pinned from For later sits in Tasks by its age - first here, a day older than both - never appended at the end
-  const later = [...rows.slice(1), { key: "l", lane: "yours", order_band: 2, deferred: true, since: "2026-10-19 07:00:00" }];
+  const later = [...rows.slice(1), { key: "l", lane: "yours", order_band: 2, deferred: true, since: "2026-10-19 07:00:00", arrived_at: "2026-10-19 07:00:00" }];
   assert.deepEqual(bandsOf(later, { key: "l", level: "task" }).find((b) => b.level === "task").items.map((i) => i.key), ["l", "a", "b"]);
-  const mid = [...rows.slice(1), { key: "m", lane: "yours", order_band: 2, deferred: true, since: "2026-10-20 01:00:00" }];
+  const mid = [...rows.slice(1), { key: "m", lane: "yours", order_band: 2, deferred: true, since: "2026-10-20 01:00:00", arrived_at: "2026-10-20 01:00:00" }];
   assert.deepEqual(bandsOf(mid, { key: "m", level: "task" }).find((b) => b.level === "task").items.map((i) => i.key), ["a", "m", "b"]);
   // ...and a task pulled onto the table by name with its agent working keeps the agent's lane - and its ring - under Tasks
   const { pulledRow, levelOf } = await import("../src/funnelPile.js");

@@ -55,8 +55,32 @@ def _rows(store) -> list:
     the chat, the walk's place) emptied the pile's cache, and the next press rebuilt the whole rail for them - 0.5-0.7 s a press on a
     real home of 5,600 rows, twice a Next (2026-10-31). Spec 7.3: the walk reads the rail, it never builds it."""
     # ...and no older than the pile's own cache may be: a Later row comes due with nothing written
-    if _HAND.get('store') is store and _HAND.get('mark') is not None and time.time() - _HAND['at'] < funnel.PILE_EVERY and _mark(store) == _HAND['mark']: return list(_HAND['rows'])
+    if (hand := _in_hand(store)) is not None: return hand
     return list(funnel.pile(store)['items'])
+
+
+def _in_hand(store) -> list | None:
+    "The line a move held, while nothing that moves the rail was written since (_still) - None otherwise."
+    ok = _HAND.get('store') is store and _HAND.get('mark') is not None and time.time() - _HAND['at'] < funnel.PILE_EVERY and _still(store)
+    return list(_HAND['rows']) if ok else None
+
+
+def _current(store) -> list | None:
+    "The rail as it stands now, where that is known without a build: the line in hand, or the pile's own cache while it is warm."
+    if (hand := _in_hand(store)) is not None: return hand
+    return list(funnel.cached_pile(store)['items']) if funnel.warm(store) else None
+
+
+def _still(store) -> bool:
+    """Nothing that moves the rail written since the line in hand was held: no write at all, or only the Assistant's own chat - a badge
+    stamped, a line said on its dock task (funnel._chat_only, the pile's own reading of its cache). The badge "All read, next" wears is
+    stamped after the move held its line, and the walk's peek built the whole rail again for it: 1.4 s a press (the owner, 2026-12-01)."""
+    now, was = _mark(store), _HAND['mark']
+    if now is None or now[1] != was[1]: return False
+    if now[0] != was[0]:
+        if not funnel._chat_only(store, was[0], now[0]): return False
+        _HAND['mark'] = now
+    return True
 
 
 _HAND = {}
@@ -113,10 +137,12 @@ def kind_of(row: dict | None) -> str:
     Advisor ideas and FYI - and an agent's finished task, though it sits in Tasks (2026-11-02) - `stays` under Watching too, `none` for a
     For later row or a closed task opened by name."""
     if not row: return 'none'
-    if row.get('kind') in ('agentdone', 'fyis'): return 'reads'
+    # ...and a closed task he brought back from search (funnel.bring_back): on the rail until his read, as any item brought back
+    if row.get('kind') in ('agentdone', 'fyis') or row.get('brought'): return 'reads'
     level = lanes.level_of(row)
     # ...a CLOSED TASK opened by name is `none` whatever lane its card speaks through (a closed task's card reads as its last message, FYI):
     # taken for an FYI, Next read it - and once he had typed it open again, its agent at work, Next took it off the rail (the owner, live)
+    # ...news FILED onto a closed task is no closed task: it is its message, with no task id (processing_unread.filed_news), read by Next as FYI
     if row.get('closed') and (level == 'task' or row.get('tid')): return 'none'
     return 'stays' if level in TASKS else 'none' if level in AWAY else 'reads'
 
@@ -125,10 +151,8 @@ def _arrival(store, item: dict):
     """A task opened by name that is not on the rail is placed under Tasks by its arrival (funnelPile.pulledRow is the page's mirror)."""
     tid = item.get('tid')
     if not tid: return item.get('arrived_at')
-    t = store.get_task(int(tid)) or {}
-    msgs = store.list_messages(int(tid)) if hasattr(store, 'list_messages') else []
-    stamps = [x for x in (t.get('CreatedAt'), *(m.get('SentAt') for m in msgs[:1])) if x]
-    return min(stamps, key=lambda s: funnel._activity_time(s) or funnel.datetime.max) if stamps else item.get('arrived_at')
+    from .processing_unread import arrival
+    return arrival(store, store.get_task(int(tid)) or {'TaskId': int(tid)}, store.list_messages(int(tid))) or item.get('arrived_at')
 
 
 def _tuple(at): return tuple(at) if at is not None else None
@@ -167,15 +191,10 @@ def _lookup(store, key: str) -> dict | None:
 
 
 def _below(ln: list, place, skip=()) -> int | None:
+    """Where Next goes: the row below, and at the bottom nothing - the walk's end (rules 2 and 6). A row's +N says on the rail what landed
+    on it since he looked; it never moves the walk (spec 7.1). Next at the bottom went back up to the first row with a +N (2026-11-18), and
+    the owner's Next on his last FYI landed on the task he had open, its sender having written again (the owner, 2026-11-30)."""
     return _first((n for n, r in enumerate(ln) if funnel.order_key(r) > place and not any(_is(r, k) for k in skip)), None)
-
-
-def _down(ln: list, place, skip=()) -> int | None:
-    """Where Next goes: the row below - and at the bottom, the first row above that something landed on since the owner last saw it
-    (its +N). A reply never moves its row (rule 1), so a task the walk had passed when its sender wrote again was out of reach: Next from
-    the last task ended the walk with that mail waiting above (2026-11-18). Not a skip - it is the one row with news, like a row arrived."""
-    n = _below(ln, place, skip)
-    return n if n is not None else _first((i for i, r in enumerate(ln) if r.get('new_n') and not any(_is(r, k) for k in skip)), None)
 
 
 def _above(ln: list, place, inclusive: bool = False) -> int | None:
@@ -353,7 +372,7 @@ def start(store, actor: str = 'owner', press: str = None, llm=None) -> dict:
 
 
 def reset(store):
-    """A new chat: the old table is forgotten and nothing is put up (the Walk button starts at the top). Read stays read."""
+    """A new chat - his, or a relaunch's: the old table is forgotten and nothing is put up (the Walk button starts at the top). Read stays read."""
     with _LOCK: _write(store, _blank())
 
 
@@ -413,16 +432,12 @@ def next(store, from_key: str = None, actor: str = 'owner', press: str = None, r
         # ...what was read has left the rail: taken off the rows in hand, never the whole rail rebuilt to see it gone
         if gone: rows = [r for r in rows if r['key'] not in set(gone)]
         ln = line(rows)
-        n = _down(ln, place[1], skip=members_of(frm))
+        n = _below(ln, place[1], skip=members_of(frm))
         if n is None:
             was_end = st.get('ended') and not frm
             st.update(ended=True, on=None, members=[], first=list(place[0]), last=list(place[1]), kind='none')
             _write(store, st)
             return _remember(press, _answer(store, st, rows, {**_end(store, st, rows, actor, record=not was_end), 'read': gone}))
-        if ln[n].get('new_n') and funnel.order_key(ln[n]) <= place[1]:     # ...news above: what landed on it is seen now, as an open clears it
-            try: funnel.settle(store, ln[n]['key'], 'surfaced', actor, note=ln[n].get('sig'), read=True)
-            except Exception as e: logger.debug(f'railwalk: the +N on {ln[n]["key"]} was not cleared - {e}')
-            ln[n] = {**ln[n], 'new_n': 0}; rows = [ln[n] if r['key'] == ln[n]['key'] else r for r in rows]   # ...and so in the line held
         item = as_item(store, _batch(store, ln, n, True))
         _put(st, item, rows)
         _write(store, st)
@@ -451,22 +466,27 @@ def back(store, from_key: str = None, actor: str = 'owner', press: str = None) -
         return _remember(press, _answer(store, st, rows, _present(store, item, actor, picked=True, rows=rows)))
 
 
-def open(store, key: str, actor: str = 'owner', press: str = None, llm=None, at: str = None, record: bool = True) -> dict:
+def open(store, key: str, actor: str = 'owner', press: str = None, llm=None, at: str = None, record: bool = True, back: bool = False) -> dict:
     """A rail click, a name, a link, a section heading (its first row), the Board's open, a search hit: that row on screen at its place.
     Reads nothing (rule 4) - but a task opened clears its "+N" (Q1): what landed on it has now been seen; it stays where it is.
     `at`: the row whose place it takes - Put it on my list keeps the new task on the table, and Next and Back go on from the report's
-    place (3.5, W49). `record=False`: the row put on screen with no line in the chat - the caller words it (concierge.set_current)."""
+    place (3.5, W49). `record=False`: the row put on screen with no line in the chat - the caller words it (concierge.set_current).
+    `back`: a search hit - an item off the rail is BROUGHT BACK onto it unread (funnel.bring_back), whatever its kind, and stays there
+    through other opens and Nexts on other rows until his own read of it (the owner, 2026-12-01)."""
     with _LOCK:
         if (hit := _again(press)): return hit
         st, rows = state(store), _rows(store)
         row = find(rows, key)
+        brought = row is None and back and funnel.bring_back(store, key)
+        if brought: rows = _rows(store); row = find(rows, key)
         item = as_item(store, [row]) if row is not None else _lookup(store, key)
         if not item:
             from . import concierge
             return _remember(press, _answer(store, st, rows, concierge.missing_turn(store, key, actor)))
         # ...but not an agent's finished task: that read is its whole read, and it would leave the rail under the open (the owner, 2026-09-24:
         # "it disappears instead of staying on sidebar until next") - it stays in Tasks until Next reads it (2026-11-02)
-        if row is not None and lanes.level_of(row) in (*TASKS, *AWAY) and row.get('kind') != 'agentdone':
+        # ...nor one just brought back: it came back unread, to stay until he reads it
+        if row is not None and not brought and lanes.level_of(row) in (*TASKS, *AWAY) and row.get('kind') != 'agentdone':
             try: funnel.settle(store, row['key'], 'surfaced', actor, note=row.get('sig'), read=True)
             except Exception as e: logger.debug(f'railwalk: the +N on {key} was not cleared - {e}')
         place = place_of(store, at, st, rows) if at else place_of(store, item['key'], st, rows) if row is None else None
@@ -574,7 +594,12 @@ def leave(store, key: str, how: str, actor: str = 'owner', press: str = None, no
         st, rows = state(store), _known(store)
         item = find(rows, key)
         # ...a task or a message off the line is read from its own rows (item_for_key): next_item's keyed miss builds the whole history, 8 s
-        item = as_item(store, [item]) if item is not None else (funnel.item_for_key(store, key) or _lookup(store, key))
+        # ...and an FYI batch whose every line is on the rail as it stands now is made of them: looked up, its lines were carded off a build of
+        # the rail (0.2 s). Never off an older line: a line made a task since is that task now, and the batch's read is not its read
+        now = _current(store) if item is None and str(key).startswith('fyis:') else None
+        held = [find(now, k) for k in members_of(key)] if now is not None else []
+        item = as_item(store, [item]) if item is not None else funnel.batch_item(store, key, now) if held and all(held) \
+            else (funnel.item_for_key(store, key) or _lookup(store, key))
         if not item: raise LookupError(f'nothing to leave: {key}')
         place = place_of(store, key, st, rows)
         done = _act(store, item, how, actor, note, until)
@@ -613,6 +638,6 @@ def peek(store, actor: str = 'owner') -> dict:
         walk, ln = _walk(store, st, rows), line(rows)
         if st.get('on') or st.get('ended'):
             last = _tuple(st.get('last'))
-            n = (0 if ln else None) if last is None else _down(ln, last, skip=st.get('members') or ())
+            n = (0 if ln else None) if last is None else _below(ln, last, skip=st.get('members') or ())
         else: n = 0 if ln else None
         return {**walk, 'below': as_key(store, ln, n) if n is not None else None}

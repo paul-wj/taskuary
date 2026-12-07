@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from taskuary import funnel, terminal, processing_all, processing_unread
+from taskuary import chatlog, funnel, terminal, processing_all, processing_unread
 from taskuary import railwalk
 from taskuary.store import MemoryStore
 
@@ -31,6 +31,7 @@ def add(s, title, *, tid=None, channel='email', status='filed', sent=None):
 
 
 def both(s):
+    chatlog.settled()     # ...the chat log's card worker writes on its own time (a review's card, its task's origin): done before the census
     s.reconcile_processing_membership()
     now = datetime.now()
     snapshot = s.processing_inventory_snapshot(fixed_now=now.isoformat(), live_state=[])
@@ -492,7 +493,11 @@ def test_working_to_waiting_uses_same_root_and_never_writes_read_state(store, ag
     add(store, 'Work source', tid=tid, status='routed')
     both(store)
     worker = {'taskId': tid, 'agent': agent, 'sid': 'synthetic-worker', 'waiting': False}
-    before = list(store.cx.iterdump())
+    # ...where the task came from is stamped once, as its mail's arrival does, before the reads (the row asks the task's one state - walk 36)
+    from taskuary import origin
+    origin.hold(store, tid)
+    dump = lambda: list(store.cx.iterdump())
+    before = dump()
     working = processing_unread.build(store, live_state=[worker])['items'][0]
     waiting = processing_unread.build(store, live_state=[{**worker, 'waiting': True}])['items'][0]
     assert working['key'] == waiting['key']
@@ -501,7 +506,7 @@ def test_working_to_waiting_uses_same_root_and_never_writes_read_state(store, ag
     assert waiting['order_band'] == 2 and waiting['actionable']
     # an agent on it does not change where it came from: the row keeps its source's mark (2026-09-25)
     assert working['kind'] == 'agent' and working['channel'] == waiting['channel'] == 'email'
-    assert list(store.cx.iterdump()) == before
+    assert dump() == before
 
 
 def test_waiting_selection_ignores_idle_clock_but_retains_worker_facts(store, monkeypatch):

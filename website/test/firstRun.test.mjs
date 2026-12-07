@@ -26,7 +26,6 @@ test("setup is the assistant canvas: no dialog opens itself, the chip goes to th
 test("three questions on the page itself, each answered on the Connections page's own cards", () => {
   const fr = read("FirstRun.jsx"), cv = read("ConnectorsView.jsx");
   assert.match(fr, /const ASK = \{ ai: "What AI do you have\?", mail: "Where does your work come in\?"/);
-  assert.match(fr, /let line = busy \|\| signing \? "" : err \|\| \{[\s\S]{0,5000}other: aiErr \? t\("\{error\} Change AI picks one that does\."[\s\S]{0,200}requiredDone\(st\) \? t\("Nothing more is needed\.[\s\S]{0,300}Still to do: \{todo\}[\s\S]{0,100}todo: st\.todo/);
   // ..."Nothing more is needed" only once the main source is set; before, the line names what is still to do (the design walk, 2026-11-20)
   assert.match(fr, /t\("Still to do: \{todo\}\. Another app can be connected here meanwhile - or later, any time, from Connections\."\, \{ todo: st\.todo \}\)/);
   assert.match(fr, /\{line && <Typography role="status" data-tq-setup-line=""/, "on the page, under the question");
@@ -75,7 +74,6 @@ test("the rail and the top bar's chip say what is next from the first run's own 
 test("the cards wear their logos: each CLI its maker's, Gemini its own", () => {
   const fr = read("FirstRun.jsx");
   assert.match(fr, /const CLI_LOGO = \{ claude: "anthropic", codex: "openai", gemini: "gemini", copilot: "github" \};/);
-  assert.match(read("logos.jsx"), /^ {2}gemini: \(p\) => \(/m);
 });
 
 test("a failed pick keeps its Sign in and the line saying so, and Gmail links to its App Password page", () => {

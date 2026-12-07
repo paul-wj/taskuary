@@ -3,22 +3,36 @@
 // email, a reply, a post, a GitHub comment, a held step, sent or waiting - stand in this one raised frame (appTheme.css .tq-turn-frame).
 // `label` is what it is in plain words, over its content; `press` is the row under it - none for a thing made, the press named by what it does
 // for a thing to review. What is inside (a picture, a preview, a view's blocks, editable words) is the content's own renderer.
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { lineAt, lineStep, shownTab } from "./cardLine.js";
-import { Box, Button, Checkbox, CircularProgress, Typography } from "@mui/material";
+import { keptWidth } from "./chatLayout.js";
+import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { lineAt, lineStep, moveOn, MOVE_AFTER, shownTab, withSettled } from "./cardLine.js";
+import { Box, Button, Checkbox, CircularProgress, Popover, Typography } from "@mui/material";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
-import { PressedButton } from "./PassedCard.jsx";
+import { KeptPresses, PressedButton, keptRow, tookOf } from "./PassedCard.jsx";
+import { ASIDE_SAID } from "./cardView.js";
 import { CcRow, DraftField, ToRow } from "./ui.jsx";
 import { attUrl } from "./fileSave.js";
 import { FOCUS_RING, pressable } from "./pressable.js";
 import { MdLine } from "./md.jsx";
 import { listCap } from "./bulkCard.js";
-import { changeMarks, hasChange, lengthSaid, wordDiff } from "./textDiff.js";
+import { changeMarks, hasChange, keptHead, lengthSaid, wordDiff } from "./textDiff.js";
 import { ACCENT, ALERT_INK, BORDER, DIM, FAINT, INK, label as LABEL } from "./theme.jsx";
+import { safeHref } from "./shownPages.js";
+import { isOther, otherWords, withWords } from "./questionsCard.js";
+import { PromptBox } from "./AgentSummary.jsx";
+import { whySources } from "./reviewProposal.js";
+import { openAppLink } from "./appLinks.js";
+import { CODE, CODE_WRAP } from "./codeBox.js";
+import { CATALOGUE } from "./connectorCatalog.js";
 
-export default function Artifact({ as = "div", label = null, press = null, wide = false, className = "", sx, children, ...rest }) {
+export default function Artifact({ as = "div", label = null, press = null, wide = false, className = "", sx, frameRef = null, box = null, children, ...rest }) {
+  // ...`box`: the card this frame is what came of (a pressed card's line, a draft he said no to) - it stands at the height that card had (BOX)
+  const h = box != null && BOX.get(String(box)), w = box != null && WIDE.get(String(box));
   return (
-    <Box component={as} className={`tq-turn-frame${wide ? " tq-turn-wide" : ""}${className ? ` ${className}` : ""}`} sx={sx} {...rest}>
+    <Box ref={frameRef} component={as} className={`tq-turn-frame${wide ? " tq-turn-wide" : ""}${className ? ` ${className}` : ""}`}
+      sx={h ? { ...sx, boxSizing: "border-box", height: h, overflowY: "auto" } : sx} {...(h ? { "data-tq-kept-box": "" } : {})} {...rest}
+      {...(w ? { style: { ...rest.style, ...keptWidth(w) } } : {})}>
       {label != null && <Box data-tq-artifact-label="" sx={{ fontSize: 13.5, fontWeight: 700, color: INK, lineHeight: 1.3, overflowWrap: "anywhere" }}>{label}</Box>}
       {children}
       {press}
@@ -36,13 +50,117 @@ export default function Artifact({ as = "div", label = null, press = null, wide 
 // old: the new text whole, marked where it changes against `was`), `ask` (one of the agent's questions: a pick and a line to answer in), `facts` (what it will be once pressed, a row each: `rows` [{label, now, was?}]).
 // `press`: [{id, label, tone: p | s | q | x, run, disabled, title, spin, hidden, attrs}] - p the press named by what it does, s the others, q a
 // quiet one (Dismiss), x a no in red. `after`: {mark, label, line, link: {href, text}} - what the press did. `items`: a bulk card's rows.
-export function ReviewCard({ id = "", kind = "", state = "waiting", label: title = null, face = "", fields = [], files = null, before = null, press = [],
-  lit = "", nowrap = false, tail = null, after = null, failed = "", under = null, items = null, barRef = null, onView = null, children, ...rest }) {
+// A CARD OPENED AS A ROW OF A BULK CARD HAS NO PRESS OF ITS OWN (the owner, 2026-11-29: "bulk cards one press of course"): its words stay his to
+// edit and its tick box is his drop, but the bulk card's one press does it - so any kind drawn inside one (BulkCard.jsx) draws no press row
+export const InBulk = React.createContext(false);
+// THE AGENT'S NOTE ON A CARD (reviewProposal.cardWhy: what he needs to know to press) IS NEVER READ AS THE CARD'S OWN WORDS (the owner's live
+// routine, 2026-11-29: "Expanded LinkedIn thought piece ... Background: <links>" stood over the post in the post's own type, and read as its
+// first lines): the agent's aside - smaller, quieter, set off by a rule at its side - over the words that go
+export const CardWhy = ({ text, sx = {} }) => (!text ? null :
+  <Typography data-tq-card-why="" sx={{ fontSize: 12, lineHeight: 1.45, color: DIM, fontStyle: "italic", borderLeft: `2px solid ${BORDER}`, pl: 1, mb: 1, overflowWrap: "anywhere", ...sx }}>{text}</Typography>);
+// ...its links, numbered as the note numbers them, at the card's foot over its presses (reviewProposal.whySources)
+export const CardSources = ({ sources }) => (!sources?.length ? null :
+  <Box data-tq-card-sources="" sx={{ mt: 1, pt: 0.75, borderTop: `1px solid ${BORDER}` }}>
+    <Typography component="div" sx={{ fontSize: 11.5, fontWeight: 700, color: DIM, mb: 0.25 }}>Sources</Typography>
+    {sources.map((s) => <Typography key={s.n} component="div" sx={{ fontSize: 12, lineHeight: 1.5, color: DIM, overflowWrap: "anywhere" }}>
+      {s.n}. {safeHref(s.url) ? <a href={safeHref(s.url)} target="_blank" rel="noreferrer noopener">{s.title}</a> : s.title}</Typography>)}
+  </Box>);
+// `why`: the agent's note on the card - its words over the card, its links numbered as Sources at its foot (one road for every card)
+// A CARD KEEPS ITS BOX FOR LIFE (the owner, 2026-12-03: "All cards never change size from when they're rendered ever regardless of what you
+// press, move on etc."; 2026-12-06: "all flaws fix like this and then lock"). ONE SHELL, TWO RULES, every card of every kind:
+//  1. its rows are the same in every state - waiting, going, pressed, failed, answered, dismissed, set aside, opened again: a state changes only
+//     the words and marks inside them (the matrix, test/cardBox.test.mjs, draws each kind in each state and fails on any row that comes or goes);
+//  2. its box is the one it was drawn at while it waited, through every press, dismiss and failure - no grow at all (the rule check, 2026-12-06:
+//     a draft that could not post grew 164 -> 264 px to say why): a failure is said in the row its presses stand in, one line beside the way on
+//     (locked rule 2), its whole reason a click away (FailLine) - never a row of its own.
+// ...BY THE CARD, NOT BY WHAT DRAWS IT (BOX: card id -> the height it was drawn at): a card settled by another component, or built again, stands at
+// that height too - the every-card recording, 2026-12-03: a pressed act came back 76 px tall where it had stood 164
+const BOX = new Map();
+// ...AND ITS WIDTH FROM ITS FIRST DRAW (walk 42: the browser pane opened beside the chat and every card went from 614 px to 265, and back as it
+// closed): WIDE, card id -> the width it was drawn at, held inline UNDER its frame's cap (chatLayout.keptWidth) - never past the chat: held over
+// it, a card first drawn in a wider window ran off the screen (the owner, 2026-12-05: "this should never go off the screen"). One rule for
+// every card, waiting or settled, and for one drawn again by another component
+export const WIDE = new Map();
+export { keptWidth };
+export { BOX };
+// ...the width frame `el` of card `id` was first drawn at, held for its life
+// ...AND EVERY LINE OF THE CHAT KEEPS IT TOO (GeneralWorkspace: his line's bubble, a turn's body - both engines' eval round: the browser pane opened
+// beside the chat for a sign-in and his line above it wrapped from two lines to three, moving everything under it): the same rule, one map
+export const useKeptWidth = (el, id) => {
+  const k = String(id), [wide, setWide] = useState(() => WIDE.get(k) || 0);
+  useLayout(() => { const n = !wide && el.current?.offsetWidth; if (n) { if (id !== "") WIDE.set(k, n); setWide(n); } }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  return wide;
+};
+const useKeptBox = (waits, id, free = false) => {
+  const el = useRef(null), k = String(id), h = useRef(waits ? 0 : BOX.get(k) || 0), [kept, setKept] = useState(h.current), [touched, setTouched] = useState(false);
+  const wide = useKeptWidth(el, id);
+  waits = waits && !touched;
+  useEffect(() => { const e = el.current; if (!e || free || touched) return undefined;
+    const on = () => setTouched(true), EV = ["pointerdown", "keydown", "click"]; EV.forEach((n) => e.addEventListener(n, on, true));
+    return () => EV.forEach((n) => e.removeEventListener(n, on, true)); }, [free, touched]);
+  useLayout(() => {
+    const e = el.current;
+    if (!e || !waits) { setKept(h.current || BOX.get(k) || 0); return undefined; }
+    setKept(0);
+    const fit = () => { if (e.offsetHeight) { h.current = e.offsetHeight; if (id !== "") BOX.set(k, h.current); } }, ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    fit(); ro?.observe(e); return () => ro?.disconnect();
+  }, [waits]);
+  return [el, kept, wide];
+};
+// ...EVERY KIND OF CARD THE SHELL DRAWS, each in the matrix (test/cardBox.test.mjs) in every state: one not on this list is marked, and fails it
+export const CARD_KINDS = new Set(["email", "reply", "calendar", "questions", "action", "skill", "closeout", "bulk",
+  ...CATALOGUE.flatMap((c) => (c.actions || []).filter((a) => a.tool).map((a) => a.kind))]);
+// ...AND A CARD WITH NOTHING TO PRESS WHILE IT WAITS (a question asked in words: the box answers it) HOLDS THE ROW ITS RESULT WILL STAND IN:
+// unseen, the height of the one mark it settles with - else "✓ Answered" grew it a row, or stood cut off under the box it kept
+// ...a failure where it has no press of its own says itself in that room, at that height
+const MarkRoom = ({ failed = "" }) => <Box data-tq-mark-room="" sx={{ display: "flex", alignItems: "center", mt: 1, minWidth: 0 }}>
+  <Box aria-hidden="true" sx={{ visibility: "hidden", ...(failed ? { width: 0, overflow: "hidden" } : {}) }}><PressedButton pressed="approved" label="✓" /></Box><FailLine text={failed} /></Box>;
+// A PRESS THAT FAILED SAYS WHY IN ITS CARD'S ROW (locked rule 2: "a failed execution stays on its card, with the way past it"; the owner,
+// 2026-12-03: a card keeps its size through every failure - the rule check, 2026-12-06: a reason drawn as a row of its own grew a card 164 -> 264
+// px): one line beside the presses that are the way on, ended "…" where it is longer than the room, and its whole reason a click away (Why)
+// ...`text`: what failed, or {text, tone: "info"} - what stands for now (a close-out's checks, a delivery not yet confirmed), said in the same place
+export function FailLine({ text: said }) {
+  const text = typeof said === "string" ? said : said?.text || "", info = said?.tone === "info", ink = info ? DIM : ALERT_INK, el = useRef(null), [cut, setCut] = useState(false), [at, setAt] = useState(null);
+  useLayout(() => { const e = el.current; if (!e) return undefined;
+    const fit = () => setCut(e.scrollWidth > e.clientWidth + 1), ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    fit(); ro?.observe(e); return () => ro?.disconnect(); }, [text]);
+  if (!text) return null;
+  return <>
+    <Typography ref={el} role={info ? "status" : "alert"} component="span" {...(info ? { "data-tq-row-says": "" } : { "data-tq-review-failed": "" })} sx={{ flex: "1 1 0", minWidth: 0, fontSize: 12.5, color: ink, overflow: "hidden",
+      textOverflow: "ellipsis", whiteSpace: "nowrap", "& br": { display: "none" } }}><MdLine text={String(text).replace(/\s*\n\s*/g, " ")} /></Typography>
+    {cut && <Box component="button" type="button" data-tq-fail-more="" aria-haspopup="dialog" onClick={(e) => setAt(e.currentTarget)} sx={{ ...FOCUS_RING, font: "inherit", fontSize: 12,
+      flexShrink: 0, p: 0, border: 0, bgcolor: "transparent", color: "var(--tq-link, #55697a)", cursor: "pointer", textDecoration: "underline" }}>Why</Box>}
+    <Popover open={!!at} anchorEl={at} onClose={() => setAt(null)} anchorOrigin={{ vertical: "bottom", horizontal: "left" }}>
+      <Typography data-tq-fail-whole="" sx={{ p: 1.25, maxWidth: 440, fontSize: 12.5, color: ink, overflowWrap: "anywhere" }}><MdLine text={text} /></Typography></Popover></>;
+}
+// ...ITS PRESS ROW AS IT WAITED, BY CARD (the owner, 2026-12-04: a settled card keeps every option it had, greyed): a caller that draws no press
+// once settled still shows the buttons it had
+const PRESSES = new Map();
+export function ReviewCard({ id = "", kind = "", state = "waiting", label: title = null, face = "", fields = [], files = null, before = null, press = [], why = "",
+  lit = "", nowrap = false, tail = null, after: given = null, aside = "", failed = "", under = null, items = null, barRef = null, onView = null, connect = null, settled = null, children, ...rest }) {
+  // ...SETTLED (pressed, dismissed, answered, set aside): the same row, every button greyed, the one he took marked - never taken away.
+  // `settled`: true, or the mark of the press it took where no `after` says it ("approved", "dismissed")
+  // ...SET ASIDE (the chat moved past it, `state` passed) IS SETTLED TOO, AND SAYS WHY (the design judge, 2026-12-06: a draft his line set aside drew
+  // a grey Send alone - no mark, no reason): its options greyed as they stood, and its reason (`aside`: the view's) as its one mark
+  const passed = state === "passed" && !given ? { mark: "aside", label: aside || ASIDE_SAID } : null;
+  const over = passed || (settled ?? !!given), bulk = useContext(InBulk), after = given || passed;
+  if (id !== "" && id != null && !over && press.length && !press.some((v) => v.spin)) PRESSES.set(String(id), keptRow(press));
+  const keptPress = over && !bulk ? PRESSES.get(String(id)) || keptRow(press) : [];
   const live = fields.some((f) => f.editable), choices = fields.filter((f) => f.type === "choice");
+  // ...THE CONNECTION HIS PRESS'S ANSWER NAMED (verdicts: "press Connect LinkedIn on this card first") IS ON THE CARD AT ONCE (walk 42: the words
+  // named a Connect drawn only once the task was opened again): its press first, the card's own after it - never twice
+  const fix = connect?.href && !press.some((v) => v.attrs && "data-tq-act-connect" in v.attrs);
+  press = fix ? [{ id: "connect", label: connect.label, tone: "p", run: () => openAppLink(connect.href), attrs: { "data-tq-act-connect": "" } },
+    ...press.map((v) => (v.tone === "p" ? { ...v, tone: "s" } : v))] : press;
+  const [box, kept, wide] = useKeptBox(state === "waiting" && !after, id, kind === "bulk");
+  const note = useMemo(() => whySources(why), [why]);
   const anyLit = press.some((v) => v.id === lit && !v.hidden);
   return (
-    <Artifact data-tq-review-card={id} data-tq-review-kind={kind} data-tq-act-state={state} sx={{ px: 1.5, py: 1.25 }} {...rest}>
-      {(title != null || face || choices.length > 0) && <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.75, minWidth: 0 }}>
+    // ...ITS HEAD STICKS ON EVERY CARD (the owner, 2026-12-03; walk 42: a settled or set-aside card's head scrolled away - its kept box scrolled
+    // the frame itself, and a sticky head sticks inside the box that scrolls): the frame never scrolls, what is under its head does
+    <Artifact frameRef={box} data-tq-review-card={id} data-tq-review-kind={kind} {...(CARD_KINDS.has(kind) ? {} : { "data-tq-unlisted-kind": kind })} data-tq-act-state={state} {...(kept ? { "data-tq-kept-box": "" } : {})}
+      sx={{ px: 1.5, py: 1.25 }} {...rest} style={{ ...rest.style, ...keptWidth(wide), ...(kept ? { boxSizing: "border-box", height: kept, display: "flex", flexDirection: "column" } : {}) }}>
+      {(title != null || face || choices.length > 0) && <Box data-tq-card-head="" sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.75, minWidth: 0 }}>
         {face && <Box aria-hidden sx={{ width: 34, height: 34, flexShrink: 0, borderRadius: "50%", bgcolor: "var(--tq-inset, #dfe6ec)", color: "var(--tq-link, #55697a)",
           display: "grid", placeItems: "center", fontWeight: 700, fontSize: 13 }}>{face}</Box>}
         <Box sx={{ minWidth: 0 }}>
@@ -51,18 +169,27 @@ export function ReviewCard({ id = "", kind = "", state = "waiting", label: title
             {choices.map((f, i) => <React.Fragment key={f.key}>{i ? " · " : ""}<Choice f={f} /></React.Fragment>)}</Typography>}
         </Box>
       </Box>}
+      <Box data-tq-card-body="" style={kept ? { flex: "1 1 auto", minHeight: 0, overflowY: "auto" } : { display: "contents" }}>
+      <CardWhy text={note.words} />
       {before}
       {fields.filter((f) => f.type !== "choice" && !f.hide).map((f) => <Field key={f.key} f={f} onView={onView} />)}
       {files}
       {items && <Items items={items} />}
       {children}
-      {after ? <After a={after} /> : (press.length > 0 || tail) && <Box ref={barRef} data-tq-moves="" data-tq-press-row="" {...(live ? {} : { "data-tq-read-only": "" })}
-        sx={{ display: "flex", alignItems: "center", gap: 0.75, mt: 1, flexWrap: nowrap ? "nowrap" : "wrap", ...(nowrap ? { "& > button": { whiteSpace: "nowrap", flexShrink: 0 } } : {}) }}>
+      <CardSources sources={note.sources} />
+      {/* ...settled by a press with no `after` of its own (`settled`: its mark), its result is said by the same one mark, where every card says it */}
+      {/* ...and what failed is said IN that row, one line beside the way on - never a row of its own (FailLine) */}
+      {after || typeof settled === "string" ? <After a={after || { mark: settled, label: settled === "approved" ? "✓ Done" : "" }} press={keptPress} bare={bulk} failed={failed} />
+        : over ? keptPress.length > 0 ? <Box data-tq-moves="" data-tq-press-row="" data-tq-read-only=""
+        sx={{ display: "flex", alignItems: "center", gap: 0.75, mt: 1, flexWrap: "wrap" }}><KeptPresses press={keptPress} /><FailLine text={failed} /></Box> : !bulk && <MarkRoom failed={failed} />
+        : !bulk && !press.length && !tail ? (state === "waiting" || failed) && <MarkRoom failed={failed} />
+        : !bulk && <Box ref={barRef} data-tq-moves="" data-tq-press-row="" {...(live ? {} : { "data-tq-read-only": "" })}
+        sx={{ display: "flex", alignItems: "center", gap: 0.75, mt: 1, flexWrap: nowrap || failed ? "nowrap" : "wrap", ...(nowrap || failed ? { "& > button": { whiteSpace: "nowrap", flexShrink: 0 } } : {}) }}>
         {press.map((v) => <Press key={v.id} v={v} lit={lit} anyLit={anyLit} />)}
-        {tail}
+        {failed ? <FailLine text={failed} /> : tail}
       </Box>}
-      {failed && <Typography role="alert" data-tq-review-failed="" sx={{ pt: 0.75, fontSize: 12.5, color: ALERT_INK, overflowWrap: "anywhere" }}><MdLine text={failed} /></Typography>}
       {under}
+      </Box>
     </Artifact>
   );
 }
@@ -70,50 +197,68 @@ export function ReviewCard({ id = "", kind = "", state = "waiting", label: title
 // A SET RAISED IN ONE CALL IS ONE CARD WITH A TAB EACH (BulkCard.jsx, taskuary/cardqueue.py sets; the owner, 2026-11-26: the same post for X, for
 // Reddit and for LinkedIn): ONE frame - in its head the tab names, the one shown marked and a settled one ticked, and an arrow each side of the
 // count; under them each item as the card it is (`children`, one per tab, in its order), lying flat in that frame, side by side, the shown one
-// slid into view. One he said no to, or whose press failed, is crossed, never ticked (`no`). A press on an item is that item's alone AND NEVER
-// CHANGES THE ONE SHOWN (cardLine.lineAt): it stays, saying what the press did; he moves with the arrows or a tab's name. The height follows
-// the item shown, so nothing under it jumps
+// slid into view. One he said no to is crossed (`no`), one whose press failed marked "!" (`failed`), never ticked. A press on an item is that
+// item's alone; once it settles, the card moves on to the next that waits (cardLine.moveOn), the settled one a click away saying what came of it;
+// he moves with the arrows or a tab's name too. The height follows the item shown, so nothing under it jumps
 const SLIDE = 280, GAP = 24;
 const useLayout = typeof window === "undefined" ? useEffect : useLayoutEffect;
-export function CardLine({ tabs, children }) {
-  const panes = React.Children.toArray(children);
-  const [shown, setShown] = useState(() => shownTab(tabs)), [h, setH] = useState(null), refs = useRef([]);
+// ...a tab's card says its press settled the moment the press answers (cardLine.withSettled) - read by the line it stands in, never by a lone card
+export const LineSettled = React.createContext(null);
+export function CardLine({ tabs: rows, children }) {
+  const panes = React.Children.toArray(children), [settled, setSettled] = useState({});
+  const tabs = withSettled(rows, settled), settle = React.useCallback((k, o) => setSettled((s) => ({ ...s, [String(k)]: o || {} })), []);
+  const id = `line:${rows?.[0]?.key ?? ""}`, [shown, setShown] = useState(() => shownTab(tabs)), [h, setH] = useState(() => BOX.get(id) || null), refs = useRef([]), frame = useRef(null);
+  const wide = useKeptWidth(frame, id);
   const at = lineAt(tabs, shown);
+  // ...THE FRAME IS AS TALL AS ITS TALLEST TAB HAS BEEN, FOR LIFE (the owner, 2026-12-03: "All cards never change size from when they're
+  // rendered ever regardless of what you press, move on etc."): it took the height of the tab shown, eased through each slide, and crept
+  // 484 -> 507 px over fourteen frames at every press. The one shell's rule (ReviewCard): never shorter, never cut - a tab whose press failed
+  // grows it once to say why - HELD BY THE CARD (BOX), so the line drawn again after a reopen stands at it too
   useLayout(() => {
-    const el = refs.current[at];
-    if (!el) return undefined;
-    const fit = () => setH(el.offsetHeight); fit();
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
-    ro?.observe(el); return () => ro?.disconnect();
-  }, [at, panes.length]);
+    const fit = () => { const n = Math.max(0, ...refs.current.map((el) => el?.offsetHeight || 0)); if (n) { BOX.set(id, Math.max(BOX.get(id) || 0, n)); setH(BOX.get(id)); } };
+    fit();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => flushSync(fit));
+    refs.current.forEach((el) => el && ro?.observe(el)); return () => ro?.disconnect();
+  }, [panes.length]);
   const go = (i) => { if (tabs[i]) setShown(shownTab(tabs, tabs[i].key)); };
+  // ...and once his press settles the tab shown, on to the next that waits (cardLine.moveOn) - his own look at another tab meanwhile wins
+  const was = useRef(tabs), moving = useRef(null), marks = tabs.map((t) => `${t.key}:${t.done ? 1 : 0}`).join(",");
+  useEffect(() => {
+    const k = moveOn(was.current, tabs, tabs[at]?.key), from = tabs[at]?.key; was.current = tabs;
+    if (k) { clearTimeout(moving.current); moving.current = setTimeout(() => { if (shownTab(tabs) !== from) return;
+      setShown(shownTab(tabs, k)); }, MOVE_AFTER); }
+  }, [marks]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => clearTimeout(moving.current), []);
   const keys = (e) => { const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (d) { e.preventDefault(); go(lineStep(tabs, at, d)); } };
   // ...an arrow each side of the count: the card before, the card after - a look, never a press on the card shown
   const arrow = (d, name = d < 0 ? "Previous card" : "Next card") => <Box component="button" type="button" aria-label={name} title={name} data-tq-line-step={d} onClick={() => go(lineStep(tabs, at, d))}
     sx={{ ...FOCUS_RING, font: "inherit", fontSize: 16, lineHeight: 1, width: 24, height: 24, flexShrink: 0, display: "grid", placeItems: "center", p: 0, cursor: "pointer",
       bgcolor: "transparent", color: INK, border: `1px solid ${BORDER}`, borderRadius: "50%", "&:hover": { bgcolor: "var(--tq-inset, #eef2f5)" } }}>{d < 0 ? "‹" : "›"}</Box>;
-  const ease = { transition: `transform ${SLIDE}ms cubic-bezier(.2,.7,.2,1), height ${SLIDE}ms ease`, "@media (prefers-reduced-motion: reduce)": { transition: "none" } };
+  const ease = { transition: `transform ${SLIDE}ms cubic-bezier(.2,.7,.2,1)`, "@media (prefers-reduced-motion: reduce)": { transition: "none" } };
   return (
-    <Artifact data-tq-card-line={tabs.length} data-tq-line-at={tabs[at]?.key || ""} sx={{ px: 1.5, py: 1.25 }}>
+    <Artifact frameRef={frame} data-tq-card-line={tabs.length} data-tq-line-at={tabs[at]?.key || ""} sx={{ px: 1.5, py: 1.25 }} style={keptWidth(wide)}>
       <Box data-tq-line-head="" sx={{ display: "flex", alignItems: "center", gap: 0.5, pb: 0.75, mb: 1, minWidth: 0, borderBottom: `1px solid ${BORDER}` }}>
         <Box role="tablist" aria-label="Cards in line" onKeyDown={keys} sx={{ display: "flex", alignItems: "center", minWidth: 0, overflow: "hidden" }}>
           {tabs.map((t, i) => <React.Fragment key={t.key}>{i > 0 && <Box component="span" aria-hidden sx={{ color: FAINT, fontSize: 12, px: 0.25 }}>·</Box>}
             <Box component="button" type="button" role="tab" aria-selected={i === at} tabIndex={i === at ? 0 : -1} data-tq-line-tab={t.key}
-              data-tq-tab-state={t.no ? "not-done" : t.done ? "done" : "waiting"} onClick={() => go(i)} title={t.no ? `${t.name} - not done` : t.name}
+              data-tq-tab-state={t.failed ? "failed" : t.no ? "not-done" : t.done ? "done" : "waiting"} onClick={() => go(i)}
+              title={t.failed ? `${t.name} - it failed` : t.no ? `${t.name} - not done` : t.name}
               sx={{ ...FOCUS_RING, font: "inherit", fontSize: 12.5, lineHeight: 1.6, cursor: "pointer", bgcolor: "transparent", border: 0, px: 0.5, py: 0.125, minWidth: 0,
                 maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderBottom: "2px solid", borderRadius: 0,
                 borderColor: i === at ? ACCENT : "transparent", fontWeight: i === at ? 700 : 500, color: i === at ? INK : t.done ? FAINT : DIM,
-                transition: "color 160ms ease, border-color 160ms ease", "&:hover": { color: INK } }}>{t.no ? `✗ ${t.name}` : t.done ? `✓ ${t.name}` : t.name}</Box></React.Fragment>)}
+                transition: "color 160ms ease, border-color 160ms ease", "&:hover": { color: INK } }}>{t.failed ? `! ${t.name}` : t.no ? `✗ ${t.name}` : t.done ? `✓ ${t.name}` : t.name}</Box></React.Fragment>)}
         </Box>
         <Box sx={{ ml: "auto", pl: 1, flexShrink: 0, display: "flex", alignItems: "center", gap: 0.75 }}>{arrow(-1)}
           <Typography aria-live="polite" data-tq-card-queue="" component="span" sx={{ fontSize: 11.5, color: DIM, fontVariantNumeric: "tabular-nums" }}>{`${at + 1} of ${tabs.length}`}</Typography>
           {arrow(1)}</Box>
       </Box>
-      {/* ...each item lies flat in the one frame: no edge, no padding of its own (appTheme.css: a card inside a card) */}
-      <Box sx={{ overflow: "hidden", ...(h != null ? { height: h } : {}), ...ease, "& .tq-turn-frame.tq-turn-frame": { border: 0, borderRadius: 0, m: 0, p: 0, maxWidth: "100%" } }}>
+      {/* ...each item lies flat in the one frame: no edge, no padding of its own (appTheme.css: a card inside a card). ITS CLIP NEVER SCROLLS
+          (walk 28 K3): `hidden` still scrolls for a focus or a scrollIntoView, and a short tab shown in a line with a taller one stood cut off at its
+          top with a blank under it - `clip` is the same clip that nothing can scroll, the transform alone moving the panes */}
+      <Box data-tq-line-clip="" sx={{ overflow: "clip", ...(h != null ? { height: h } : {}), "& .tq-turn-frame.tq-turn-frame": { border: 0, borderRadius: 0, m: 0, p: 0, maxWidth: "100%" } }}>
         <Box sx={{ display: "flex", alignItems: "flex-start", gap: `${GAP}px`, transform: `translateX(calc(${-at} * (100% + ${GAP}px)))`, ...ease }}>
           {panes.map((p, i) => <Box key={tabs[i]?.key ?? i} ref={(el) => { refs.current[i] = el; }} role="tabpanel" data-tq-line-pane={tabs[i]?.key ?? i}
-            {...(i === at ? {} : { inert: "", "aria-hidden": "true" })} sx={{ flex: "0 0 100%", minWidth: 0 }}>{p}</Box>)}
+            {...(i === at ? {} : { inert: "", "aria-hidden": "true" })} sx={{ flex: "0 0 100%", minWidth: 0 }}><LineSettled.Provider value={settle}>{p}</LineSettled.Provider></Box>)}
         </Box>
       </Box>
     </Artifact>
@@ -131,12 +276,20 @@ function Press({ v, lit, anyLit }) {
 }
 
 // ...what the press did, where its buttons stood: the press it took, drawn pressed, and where it went - one mark for every card (PressedButton)
-const After = ({ a }) => (
-  <Box data-tq-after="" sx={{ display: "flex", alignItems: "center", gap: 0.75, mt: 1, flexWrap: "wrap" }}>
-    <PressedButton pressed={a.mark || "approved"} label={a.label || ""} />
-    {!!(a.line || a.link) && <Typography role="status" data-tq-sent-line="" component="span" sx={{ fontSize: 12, color: DIM, overflowWrap: "anywhere" }}>
-      {a.line}{a.link && <>{a.line ? " · " : ""}<a href={a.link.href} target="_blank" rel="noopener noreferrer" style={{ color: "var(--tq-link, #55697a)" }}>
+// ...`bare`: a bulk card's row opened to review - its row's own mark says what came of it, and the card's one mark says the whole: never a third
+const After = ({ a, press = [], bare = false, failed = "" }) => (
+  <Box data-tq-after="" {...(a.working ? { "data-tq-after-working": "" } : {})} sx={{ display: "flex", alignItems: "center", gap: 0.75, mt: 1, minWidth: 0, flexWrap: press.length ? "wrap" : "nowrap" }}>
+    <KeptPresses press={press} took={tookOf(press, a.working ? "approved" : a.mark || "approved")} />
+    {a.working ? <Typography role="status" component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.75, fontSize: 12.5, color: DIM }}>
+      <CircularProgress size={11} color="inherit" />{a.label}</Typography> : !bare && <PressedButton pressed={a.mark || "approved"} label={a.label || ""} />}
+    {/* ...where it went and when, on the line its press stood on - whole in its title where the line is too short for it: it takes the room
+        left on that line (flex-basis 0), never wrapping to a line of its own under the kept presses (the card gallery, 2026-12-04: the kept box
+        cut it in half) */}
+    {!!(a.line || a.link) && <Typography role="status" data-tq-sent-line="" component="span" title={a.line || undefined}
+      sx={{ fontSize: 12, color: DIM, flex: "1 1 0", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+      {a.line}{a.link && <>{a.line ? " · " : ""}<a href={safeHref(a.link.href)} target="_blank" rel="noopener noreferrer" style={{ color: "var(--tq-link, #55697a)" }}>
         {a.link.text}<OpenInNewIcon sx={{ fontSize: 12, ml: 0.25, verticalAlign: "-1px" }} /></a></>}</Typography>}
+    <FailLine text={failed} />
   </Box>
 );
 
@@ -165,36 +318,72 @@ const Choice = ({ f }) => f.editable
 // words went - so nothing under the pointer moves on the way to Approve. `was`: the words before; `marks`: false shows the new words bare
 const MARKED = { "& ins": { textDecoration: "none", bgcolor: "var(--tq-added, rgba(111, 158, 110, 0.28))", borderRadius: "2px" },
   "& del": { color: "var(--tq-removed, #b4495a)", fontSize: "0.92em", opacity: 0.85 } };
+// ...and a header the change leaves as it was (a skill's front matter, keptHead) is folded to one line that opens it: what is saved is all
+// there, a press away, and typing shows it whole
 function Change({ f }) {
-  const [typing, setTyping] = useState(false);
+  const [typing, setTyping] = useState(false), [headOpen, setHeadOpen] = useState(false);
   const parts = useMemo(() => wordDiff(f.was, f.value), [f.was, f.value]), on = f.marks !== false && hasChange(parts);
-  const read = !f.editable || (on && !typing);
+  const read = !f.editable || (on && !typing), head = keptHead(f.was, f.value), folded = read && !!head && !headOpen;
+  const shown = useMemo(() => (folded ? wordDiff(String(f.was).slice(head.length), String(f.value).slice(head.length)) : parts), [folded, head, f.was, f.value, parts]);
   return <Box data-tq-change={f.key} data-tq-marks={on ? "on" : "off"} sx={{ mb: 0.75 }}>
     {f.label && <Box sx={{ display: "flex", alignItems: "baseline", gap: 1, mb: 0.375, flexWrap: "wrap" }}>
       <Typography data-tq-change-label="" sx={LABEL}>{f.label}</Typography>
       {f.was != null && <Typography data-tq-change-length="" sx={{ fontSize: 11.5, color: FAINT, fontVariantNumeric: "tabular-nums" }}>{lengthSaid(f.was, f.value)}</Typography>}</Box>}
+    {read && head && <Typography {...pressable(() => setHeadOpen((o) => !o))} data-tq-change-head="" aria-expanded={headOpen} sx={{ ...FOCUS_RING, display: "inline-block",
+      fontSize: 11.5, color: "var(--tq-link, #55697a)", cursor: "pointer", fontWeight: 600, mb: 0.375, "&:hover": { textDecoration: "underline" } }}>
+      {headOpen ? "Hide the header it keeps" : "Show the header it keeps"}</Typography>}
     {read ? <Box data-tq-change-text="" {...(f.editable ? { role: "textbox", tabIndex: 0, "aria-label": f.label, onClick: () => setTyping(true), onFocus: () => setTyping(true) } : {})}
         sx={{ ...FOCUS_RING, ...MARKED, fontSize: 13, lineHeight: 1.5, color: INK, whiteSpace: "pre-wrap", overflowWrap: "anywhere", cursor: f.editable ? "text" : "default",
           ...(f.editable ? { border: `1px solid ${BORDER}`, borderRadius: "4px", px: 1.75, py: 1.0625 } : {}) }}>
-        {on ? parts.map((p, i) => p.t === "add" ? <ins key={i} data-tq-added="">{p.s}</ins> : p.t === "del" ? <del key={i} data-tq-removed="">{p.s}</del> : p.s) : f.value}</Box>
+        {on ? shown.map((p, i) => p.t === "add" ? <ins key={i} data-tq-added="">{p.s}</ins> : p.t === "del" ? <del key={i} data-tq-removed="">{p.s}</del> : p.s)
+          : folded ? String(f.value).slice(head.length) : f.value}</Box>
       : <DraftField value={f.value} onChange={(e) => f.onChange?.(e.target.value)} marks={on ? changeMarks(parts) : []} autoFocus={typing}
           inputProps={{ "aria-label": f.label, "data-tq-change-box": f.key, style: { fontSize: 13, lineHeight: 1.5 } }} />}
   </Box>;
 }
 
-// ...ONE OF THE AGENT'S QUESTIONS (questionsCard.js): the question, a pick where it gave choices - pressed again it is let go - and a line to
-// type his own answer in; once the card is pressed, what he answered, read-only where it stood
-export const Ask = ({ f }) => (
-  <Box data-tq-ask={f.key} sx={{ mb: 1.25 }}>
-    <Typography component="div" data-tq-ask-question="" sx={{ fontSize: 13, fontWeight: 600, color: INK, lineHeight: 1.4, mb: 0.5, overflowWrap: "anywhere" }}>{f.label}</Typography>
-    {!f.editable ? <Typography data-tq-ask-answer="" sx={{ fontSize: 13, lineHeight: 1.5, color: f.value ? INK : FAINT, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{f.value || "No answer"}</Typography> : <>
-      {(f.choices || []).length > 0 && <Box role="group" aria-label={f.label} sx={{ display: "flex", flexWrap: "wrap", gap: 0.75, mb: 0.5 }}>
-        {f.choices.map((c) => <Button key={c} size="small" disableElevation variant={f.value === c ? "contained" : "outlined"} aria-pressed={f.value === c} data-tq-ask-choice={c}
-          onClick={() => f.onChange(f.value === c ? "" : c)} sx={{ textTransform: "none", minWidth: 0, maxWidth: "100%", textAlign: "left" }}>{c}</Button>)}</Box>}
-      <OneLine f={{ ...f, value: (f.choices || []).includes(f.value) ? "" : f.value }} data-tq-ask-line={f.key} placeholder={(f.choices || []).length ? "Or write your own" : "Your answer"}
-        sx={{ ...FOCUS_RING, width: "100%", borderBottom: "1px dashed var(--tq-border, #d9e0d6)", fontSize: 13, color: INK, py: 0.25, "&:focus": { borderBottomColor: "var(--tq-border-strong, #6f8a6e)" } }} /></>}
-  </Box>
-);
+// ...CHOICES ARE VISIBLE, A BUTTON EACH, ON EVERY CARD THAT HAS THEM (the owner, 2026-11-29: "show them as visible choices the same as any card
+// where there are choices"): a question's choices and a card's versions alike - the one picked filled. ONE A ROW, NUMBERED (the owner,
+// 2026-11-30: "you should layout options 1. 2. 3 in row after row instead of haphazardly"): full width, each starting at the same edge.
+// `attr`: the data attribute each carries
+export const Picks = ({ label, choices, value, onPick, disabled = false, attr }) => (
+  <Box component="ol" role="group" aria-label={label} data-tq-picks-rows="" sx={{ listStyle: "none", m: 0, p: 0, mb: 0.5, display: "flex", flexDirection: "column", gap: 0.5 }}>
+    {choices.map((c, i) => { const on = c.on ?? value === c.value;
+      return <Box component="li" key={String(c.value)} sx={{ m: 0 }}>
+        <Button size="small" disableElevation fullWidth variant={on ? "contained" : "outlined"} aria-pressed={on} disabled={disabled} {...{ [attr]: String(c.value) }}
+          onClick={() => onPick(c.value)} sx={{ textTransform: "none", justifyContent: "flex-start", alignItems: "baseline", textAlign: "left", gap: 0.75 }}>
+          <Box component="span" aria-hidden="true" data-tq-pick-n="" sx={{ minWidth: "1.6em", flexShrink: 0, fontVariantNumeric: "tabular-nums", opacity: 0.75 }}>{i + 1}.</Box>
+          <Box component="span" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>{c.label}</Box>
+          {disabled && on && <Box component="span" data-tq-pick-took="" aria-label="picked" sx={{ ml: "auto", pl: 0.75, flexShrink: 0 }}>✓</Box>}</Button></Box>; })}
+  </Box>);
+
+// ...ONE OF THE AGENT'S QUESTIONS (questionsCard.js): the question, and a pick where it gave choices - pressed again it is let go. One with no
+// choices is the question alone: his answer is his line in the chat's box (the owner, 2026-11-29). Once pressed, what he answered, where it
+// stood; answered by his line, a ✓ beside the question - his words are that line, never drawn twice. ITS OWN-WORDS CHOICE (`other`; the owner,
+// 2026-11-30: "If you write change something it should be input box to type in what"): picked, a box opens under it for what he means
+export const Ask = ({ f }) => {
+  const q = { other: f.other || "" }, own = isOther(q, f.value);
+  const choices = [...(f.choices || []).map((c) => ({ value: c, label: c, on: f.value === c })), ...(q.other ? [{ value: OTHER_PICK, label: q.other, on: own }] : [])];
+  return <Box data-tq-ask={f.key} sx={{ mb: 1.25 }}>
+    <Typography component="div" data-tq-ask-question="" sx={{ fontSize: 13, fontWeight: 600, color: INK, lineHeight: 1.4, mb: 0.5, overflowWrap: "anywhere" }}>
+      {f.label}</Typography>
+    {/* ...SETTLED, EVERY CHOICE IT HAD, WHERE IT STOOD (the owner, 2026-12-04: "keep the options that were there just gray them out"): greyed,
+        the one he picked marked; his own words under their choice; a question with no choices, his answer */}
+    {!f.editable ? <>
+      {choices.length > 0 && <Box data-tq-ask-kept="" aria-disabled="true"><Picks label={f.label} choices={choices} value={f.value} attr="data-tq-ask-choice" disabled onPick={() => {}} /></Box>}
+      {!f.said && (own ? otherWords(q, f.value) : !choices.length && f.value) && <Typography data-tq-ask-answer="" sx={{ fontSize: 13, lineHeight: 1.5, color: INK, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+        {own ? otherWords(q, f.value) : f.value}</Typography>}
+      {!f.said && !f.value && choices.length > 0 && <Typography data-tq-ask-answer="" sx={{ fontSize: 12, lineHeight: 1.5, color: FAINT }}>No answer</Typography>}</>
+      : choices.length > 0 && <>
+        <Picks label={f.label} choices={choices} value={f.value} attr="data-tq-ask-choice"
+          onPick={(c) => f.onChange(c === OTHER_PICK ? (own ? "" : q.other) : f.value === c ? "" : c)} />
+        {/* ...IN THE ONE BOX (AgentSummary.PromptBox; the owner, 2026-12-01: "This box should match the prompt box with voice note and attachments
+            allowed. It should be the same code"): paperclip, pictures and files, words, mic - the card's own press sends it, with his files */}
+        {own && f.pics && <Box sx={{ mt: 0.25, mb: 0.5 }}><PromptBox text={otherWords(q, f.value)} setText={(w) => f.onChange(withWords(q, w))} pics={f.pics} autoFocus
+          placeholder="Write what you mean" label={`${q.other}: what you mean`} boxAttrs={{ "data-tq-ask-own": "" }} /></Box>}</>}
+  </Box>;
+};
+const OTHER_PICK = "tq:own-words";
 
 // ...WHAT IT WILL BE ONCE PRESSED, FIELD BY FIELD (the owner, 2026-11-26: he approved a routine's new instructions over a goal that still said
 // "for manual posting" and a browser still on - the card showed neither): each key field as the press leaves it, one that changes lit with
@@ -216,7 +405,11 @@ function Field({ f, onView }) {
   const [open, setOpen] = useState(false);
   if (f.type === "change") return <Change f={f} />;
   if (f.type === "ask") return <Ask f={f} />;
+  if (f.type === "picks") return <Box data-tq-picks={f.key} sx={{ mb: 0.75 }}><Picks label={f.label} choices={f.choices} value={f.value} onPick={f.onChange}
+    disabled={!f.editable} attr="data-tq-pick-choice" /></Box>;
   if (f.type === "facts") return <Facts f={f} />;
+  // ...A VIEW ON THE CARD, DRAWN BY THE ONE VIEW COMPONENT (an invite's who-can-make-which-times grid, ReviewDecision): its node, as given
+  if (f.type === "view") return <Box data-tq-card-view={f.key} sx={{ mb: 1 }}>{f.node}</Box>;
   if (f.type === "to") return <Box data-tq-to-line="" sx={{ display: "flex", alignItems: "baseline", columnGap: 2, flexWrap: "wrap" }}>
     <ToRow to={f.value} disabled={!f.editable} needs={!!f.needs} who={f.who || ""} onSave={f.onSave} />{f.trail}</Box>;
   if (f.type === "people") return f.editable ? <CcRow cc={f.value} setCc={f.onChange} channel="email" label={f.label} autoOpen={!!f.autoOpen} onClose={f.onClose} />
@@ -226,10 +419,10 @@ function Field({ f, onView }) {
   // ...A POST'S VIDEO PLAYS WHERE ITS PICTURE WOULD STAND (the owner, 2026-11-26): the same field, a player at the same width
   if (f.type === "picture" && (f.file?.preview === "video" || /\.(mp4|m4v|webm|mov)$/i.test(String(f.value || "")))) return <Box component="video" controls preload="metadata"
     data-tq-act-video={f.value} src={attUrl(f.file)} aria-label={f.alt || f.file?.name || "The post's video"}
-    sx={{ display: "block", width: "100%", height: "auto", maxHeight: "min(60vh, 560px)", mt: 0.75, borderRadius: "8px", background: "var(--tq-media-bg, #000)" }} />;
+    sx={{ display: "block", width: "100%", height: "auto", maxHeight: "var(--v-body)", mt: 0.75, borderRadius: "8px", background: "var(--tq-media-bg, #000)" }} />;
   if (f.type === "picture") return <>
     <Box component="img" data-tq-act-image={f.value} src={attUrl(f.file)} alt={f.alt || f.file?.name || ""} onClick={onView ? () => onView(f.file) : undefined}
-      sx={{ display: "block", width: "100%", height: "auto", aspectRatio: "auto 1.91 / 1", maxHeight: "min(60vh, 560px)", objectFit: "cover", mt: 0.75, borderRadius: "8px",
+      sx={{ display: "block", width: "100%", height: "auto", aspectRatio: "auto 1.91 / 1", maxHeight: "var(--v-body)", objectFit: "contain", mt: 0.75, borderRadius: "8px",
         cursor: onView ? "zoom-in" : "default" }} />
     {f.note && <Typography data-tq-act-image-manual="" sx={{ pt: 0.5, fontSize: 11.5, color: FAINT }}>{f.note}</Typography>}</>;
   if (f.type === "fold") return <Typography {...pressable(f.onToggle)} data-tq-show-command="" aria-expanded={!!f.open} sx={{ ...FOCUS_RING, display: "inline-block", fontSize: 11.5,
@@ -240,10 +433,15 @@ function Field({ f, onView }) {
     ? <OneLine f={f} data-tq-act-line={f.key} {...(f.key === "subject" ? { "data-tq-subject": "" } : {})} placeholder={f.placeholder || (f.optional ? "none" : f.label)}
         sx={{ ...FOCUS_RING, flex: 1, minWidth: 0, borderBottom: "1px dashed var(--tq-border, #d9e0d6)", fontSize: 13, fontWeight: 600, color: INK, py: 0.25,
           "&:focus": { borderBottomColor: "var(--tq-border-strong, #6f8a6e)" } }} />
-    : <Typography variant="body2" sx={{ color: INK, fontWeight: 600, minWidth: 0, overflowWrap: "anywhere" }}>{f.value}</Typography>}</Row>;
+    // ...read once it went, in the same box it was typed in (its padding and its rule, unseen): a sent email's subject stood 6 px shorter
+    : <Box data-tq-act-line-read={f.key} sx={{ ...INLINE, flex: 1, minWidth: 0, borderBottom: "1px solid transparent", fontSize: 13, fontWeight: 600, color: INK, py: 0.25,
+        overflowWrap: "anywhere" }}>{f.value}</Box>}</Row>;
   // ...the words: his to change in the one box every card writes in (DraftField: it grows, it marks a blank, a spinner while the AI writes) -
   // read-only once it went, three lines and the rest a press away
   const long = String(f.value || "").split("\n").length > 3 || String(f.value || "").length > 260;
+  // ...A COMMAND, A QUERY, A SCRIPT (f.code) read-only: drawn whole and wrapped, scrolled down only past a generous height (codeBox.js)
+  if (f.code && !f.editable && !f.box) return <Box component="pre" data-tq-act-text="" data-tq-code="" tabIndex={0} style={CODE}
+    sx={{ m: 0, p: 0.75, bgcolor: "var(--tq-inset, #f6f4f1)", borderRadius: 1, fontSize: 12, lineHeight: 1.5, color: INK }}>{f.value}</Box>;
   if (!f.editable && !f.box) return <>
     <Typography data-tq-act-text="" data-tq-sent-text="" sx={{ fontSize: 13, lineHeight: 1.5, color: f.dim ? DIM : INK, whiteSpace: "pre-wrap", overflowWrap: "anywhere",
       ...(open || !f.clamp ? {} : { display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }) }}>{f.value}</Typography>
@@ -251,8 +449,8 @@ function Field({ f, onView }) {
       color: "var(--tq-link, #55697a)", cursor: "pointer", fontWeight: 600, "&:hover": { textDecoration: "underline" } }}>{open ? "Show less" : "Show all"}</Typography>}</>;
   return <Box ref={f.boxRef} data-tq-draft-box="" data-tq-act-text="" data-tq-field="draft" data-tq-label={f.label || "Reply draft"} sx={{ position: "relative", ...(f.hidden ? { display: "none" } : {}) }}>
     {f.spin && <CircularProgress size={14} data-tq-drafting-spin="" sx={{ position: "absolute", top: 12, right: 12, zIndex: 1, color: FAINT }} />}
-    <DraftField value={f.value} onChange={(e) => f.onChange?.(e.target.value)} marks={f.marks || []} placeholder={f.placeholder || ""}
-      inputProps={{ readOnly: !f.editable, "aria-label": f.label || "Reply draft", style: { fontSize: 13, lineHeight: 1.5 } }} />
+    <DraftField value={f.value} onChange={(e) => f.onChange?.(e.target.value)} marks={f.marks || []} placeholder={f.placeholder || ""} code={!!f.code}
+      inputProps={{ readOnly: !f.editable, "aria-label": f.label || "Reply draft", style: { fontSize: 13, lineHeight: 1.5, ...(f.code ? CODE_WRAP : {}) }, ...(f.code ? { "data-tq-code": "" } : {}) }} />
     {f.over && <Typography sx={{ fontSize: 11.5, color: ALERT_INK, mt: 0.25 }}>{f.over}</Typography>}
   </Box>;
 }

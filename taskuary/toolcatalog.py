@@ -28,15 +28,12 @@ PURPOSE = {
                                  'or an address; drafted in their voice for their Send, never sent from here) | '
                                  'goal (an outcome with a date, its steps tasks) | dashboard (a page of numbers kept up to date), `text`. '
                                  # "generate an image for me" was drawn by the chat's own brain and said "created", with nothing shown (TQ-1251)
-                                 'MAKING something - a picture, a flyer, a document, a spreadsheet - is a job for a general agent: write it '
-                                 'here, never make it in this chat yourself. '
+                                 'MAKING something - a picture, a flyer, a document, a spreadsheet - is a general agent\'s job. '
                                  # ...and a job on a clock or a report is the agent's to set up with its own tools (F1, the walks 2026-11-18)
-                                 'A job that REPEATS on a clock, or a report, is a job for a general agent too - it sets the routine up for their press; '
-                                 'and a short `title` in '
-                                 'your own words for the job (never "send it to the agent"). Never for a task that '
-                                 'already exists (a TQ ref, or a row on THE RAIL BY NAME): starting an agent on one is '
-                                 'dispatch.prepare, its own last session is agent.continue, and "remind me about it" is '
-                                 'task.defer on it'),
+                                 'A job that REPEATS on a clock, or a report, is a general agent\'s too - it sets the routine up for their press. '
+                                 '`title`: a short name for the job. A task that already exists (a TQ ref, or a row on THE RAIL BY NAME) '
+                                 'takes dispatch.prepare to start an agent, agent.continue for its own last session, and task.defer for '
+                                 '"remind me about it"'),
     'message.file':             "file it - not ours, just this one",
     'message.archive':          'archive it: off the pipe and closed, nothing deleted',
     'preference.exclude_sender': 'teach triage to file this kind of mail from this sender, or this subject, from now on - their mail still arrives (`scope`: sender | subject)',
@@ -47,22 +44,19 @@ PURPOSE = {
     'task.defer':               (f'{L("defer")}: put an open task away until a day and bring it back then - `until`: a date '
                                  '(2026-10-09), "2 weeks", "3 days", "monday", with the time they said kept ("tomorrow 9am", '
                                  '"friday 2pm"), "after_meetings" whenever they mean once the day\'s meetings or calls are over - calendar or not: the app '
-                                 'picks the time, or says there is none to pick from - never a day guessed instead, or "none" to bring it back now; `ref` names the task (TQ-0123) when it is not '
+                                 'picks the time, or says there is none to pick from, or "none" to bring it back now; `ref` names the task (TQ-0123) when it is not '
                                  'the one on the table. "Remind me about <a task that exists>" - named by ref, sender or '
-                                 'subject - is this, never a new to-do'),
-    'review.approve':           ("the owner's yes to what is drafted: sends the reply as it stands - and on a task's finish card merges the pull "
-                                 "request (or closes the issue) FIRST, sending the reply only if that worked. The task stays open: "
-                                 "task.complete (Mark done) is the close"),
+                                 'subject - is this'),
     'agent.answer':             ('answer the agent that is waiting - `text`; `ref` names its task when it is not the one on the table. With no '
-                                 'agent on the task (TASK NOW says so) nobody hears it - say so: agent.continue or dispatch.prepare starts '
+                                 'agent on the task (TASK NOW says so) nobody hears it; agent.continue or dispatch.prepare starts '
                                  'one. An agent still WORKING, not asking, takes words as agent.tell'),
     # A NEW PROMPT FOR THE AGENT AT WORK (the owner, 2026-11-02: "it should be able to, like send a new prompt into the general/coding
     # agent"): the page's Tell the agent (waitroom.add) - typed in at once when it is parked at its prompt, else at its next stop
     'agent.tell':               ('tell the agent WORKING on a task something new, as the owner\'s next prompt ("tell the agent to use the '
                                  'main branch", "also check the March file") - `text`: the words, as the owner would type them; `ref` when '
                                  'it is not the one on the table. It goes in when the agent stops at its prompt - never mid-step. With no '
-                                 'agent at work nobody hears it: say so'),
-    'agent.stop':               "stop the agent working on a task now - the x on its running turn: the one on the table, or the task `ref` names; never a guess at which. On the desk it stops at once and typing to it carries it on; on a phone it is the yes-or-no that ends its session. Several at once is agents.stop",
+                                 'agent at work nobody hears it'),
+    'agent.stop':               "stop the agent working on a task now - the x on its running turn: the one on the table, or the task `ref` names. On the desk it stops at once and typing to it carries it on; on a phone it is the yes-or-no that ends its session. Several at once is agents.stop",
     'report.rerun':             'run that report again',
     # THE JOB-IDEAS PASS, NOW (the owner, 2026-11-03: "how do I trigger it now"): the daily pass, started at once off the chat's thread
     'advisor.ideas':            ("the Advisor's pass for ideas for the owner's job, run now instead of waiting for its day - \"look for ideas for "
@@ -73,8 +67,7 @@ PURPOSE = {
     # ...and EVERY fact, said in the owner's words, lands in LEARNED.md where triage, the report gate, the Advisor and agents read it - a
     # "don't care" above all (the owner, 2026-10-27: "if I don't care about something the system knows it")
     # ...and HOW he writes is what he said too: every draft reads what he said that bears on it (memory.for_task)
-    'memory.remember':          ("keep a fact or rule the owner tells you, at once, and above the CALL answer them in a few natural words "
-                                 '("Got it - Omar for badge faults.") - never that it was saved, where, or who reads it. `note`: it, in the owner\'s words '
+    'memory.remember':          ("keep a fact or rule the owner tells you, at once; nothing of it shows on his screen. `note`: it, in the owner's words "
                                  '("Gail moved to Ops", "Ray handles payroll for me", "no meetings before 10", "write Mrs <surname> to women", '
                                  '"I don\'t care about the legacy export job any more") - triage, every agent on a task it bears on, every '
                                  'draft and you read it from then on. `subject`, always: what it is about in a few words ("meeting hours", '
@@ -82,7 +75,7 @@ PURPOSE = {
                                  '(memory.about and memory.list show each line\'s subject). `about`: the person it is about (an address or '
                                  'name), never the owner himself. `signature`: true when the note IS how they sign, the block under every email '
                                  '("Best,\\nAlex") - it becomes their saved signature. `doc`: soul for who the owner IS, lasting - their title, '
-                                 'company, the systems they use ("I\'m now the AP lead") - or counsel for how YOU should speak to them ("be '
+                                 'company, the systems they use ("I\'m now the AP lead") - or counsel for how they want to be spoken to ("be '
                                  'shorter with me"): appended to SOUL.md or COUNSEL.md, never rewritten. Who reports to whom and who owns '
                                  'what is people.relate'),
     'memory.wrong':             ('take a line out of the memory, or confirm one - `key` (from memory.about or memory.list), `how`: wrong '
@@ -93,15 +86,14 @@ PURPOSE = {
     'people.relate':            ("who someone is to the owner, on their org chart - `who`: a name or address; `relation`: manager | report | none "
                                  '(none clears it); `owns`: areas they are responsible for ("payroll, benefits"), added; `drops`: areas taken off; '
                                  '`forget`: true takes them off the chart. "Erin is my manager", "Ray owns payroll", "Gail reports to me" - '
-                                 'never memory.remember for these: triage and agents read the chart'),
+                                 'triage and agents read the chart'),
     'routing.remember':         ('remember how work like this should be ROUTED next time - `field`: kind | system, '
                                  'and `value`. kind: coding (an agent in a checkout) | general (the assistant) | task (the owner, '
                                  'no agent). system: where the work actually lives when no repository here can touch it, named '
-                                 'plainly ("ADP"). It teaches triage and moves nothing - say it when the owner tells you a '
-                                 'verdict was wrong, or where a kind of job really belongs.'),
+                                 'plainly ("ADP"). It teaches triage and moves nothing.'),
     'task.split':               'split one arrival into two jobs - `text`',
     # A MEETING IS THE CALENDAR'S, NEVER AN AGENT'S JOB (the owner, 2026-10-28: "schedule a meeting" brought up Give an agent a job): the one
-    # scheduling move is a task's Find a time, drafted for Send (calwrite.draft) - concierge._meeting routes to it, or to New → Meeting
+    # scheduling move is a task's Find a time, its agent's card for Send - concierge._meeting routes to it, or to New → Meeting
     'meeting.new':              ('set up a meeting or call ("a meeting with Gail about the budget friday") - `who` optional: the names or '
                                  'addresses it is with, `about` optional: its subject, `when` optional: the day they said as YYYY-MM-DD (a weekday '
                                  'they name - "Thursday" - is its next date), or this_week / next_week, `minutes` optional: the '
@@ -130,12 +122,13 @@ PURPOSE = {
     # ...ANY ADDRESS (the owner, 2026-11-03): "a name or address that has written here" read as no road for an outside address, and the
     # Assistant sent the owner to forward it from their own mail - the form takes any address (person), and a name only one that wrote here
     'task.handoff':             ('hand a task to a PERSON (send, forward or pass it on) - `who` (any email address, or the name of someone who has '
-                                 "written here), `note` optional: a line for them - Hand it to a person comes up filled in for the owner's Send, "
-                                 'nothing is sent from the chat; `ref`'),
+                                 "written here), `note` optional: a line for them - the task's agent writes the hand-off and raises it as its card "
+                                 "for the owner's Send, nothing is sent from the chat; `ref`"),
     'task.merge':               "fold a task into the one it duplicates - `into`: the survivor's ref (TQ-0123); `ref` is the one folded away",
     'task.ask_agent':           ("ask a trusted teammate's coding agent over Reason Network - `who`: their name or person/session, `text`: "
                                  'the question; the reply is noted on the task; `ref`'),
-    'task.share':               "email what a task's work found - `who`: an address, `about` optional; a draft for the owner's yes, never sent; `ref`",
+    'task.share':               ("email what a task's work found - `who`: an address, `about` optional; the task's agent writes it and raises its "
+                                 "card for the owner's yes, never sent; `ref`"),
     'message.retriage':         'triage reads the message on the table again - one it could not sort',
     'task.clarify':             "prepare a question for the task's sender - `text`: the question; it waits for the owner's yes, never sent from here; `ref`",
     'task.reopen':              'reopen a task that was marked done - `ref`',
@@ -144,22 +137,17 @@ PURPOSE = {
                                  'a coding task asks which repository when it is not clear; `ref`'),
     'agent.continue':           "pick up the agent's own last session on a task where it left off, coding or not - `ref`, "
                                 "and `note` when the owner said what to tell it as it picks up",
-    # ...never the road for a reply draft (the owner, 2026-10-01: "rejected is useless - it should be redraft or close task"): "scrap the
-    # draft" picked this from its old words and the desk refused it, Redraft and Mark done on the row (the task-page audit, 2026-11-02)
-    'review.reject':            (f'reject the draft waiting on a task - nothing is sent, the task stays open; `ref` names the task. A REPLY draft '
-                                 f'is never rejected: {L("redraft")} (redraft) writes it again, {L("close")} (close) closes the task with nothing sent'),
     'hub.publish':              ('save to the company Hub - `title`: one durable claim, `body`: why it matters and what to do, `topic`, '
-                                 '`kind`: new_idea | technical_solve | howto | gotcha | decision | system | people, `why_earned`. Only a '
-                                 'reusable discovery reached through real work, or a developed idea with its reasons - never a transcript, '
-                                 'a task log or a routine answer. When the owner asks to save something there - at the desk the Hub comes up '
-                                 'at its Write one with your words, theirs to post - or, on a phone, when a turn clearly earns it'),
+                                 '`kind`: new_idea | technical_solve | howto | gotcha | decision | system | people, `why_earned`. The Hub '
+                                 'holds reusable discoveries reached through real work and developed ideas with their reasons. At the desk '
+                                 'the Hub comes up at its Write one with your words, theirs to post'),
     # ...at the desk it is the Hub's Write one (concierge._route, the assistant audit 2026-11-02): a page that opens is never unasked
     'pipe.clear':               ('clear a SET of items from the pipe at once - takes `select` (below); read, never deleted. "Clear all '
-                                 'the FYI" and "mark the FYI read" - one FYI on the table or many - are this with kind: fyi, never next. Their words naming the set are the press: it is marked read at once '
+                                 'the FYI" and "mark the FYI read" - one FYI on the table or many - are this with kind: fyi. Their words naming the set are the press: it is marked read at once '
                                  'and the count said. `scope`: all (the default - every one waiting that `select` matches, the batch on the table '
                                  'and every one after it: "all the FYI", "mark every FYI read", "ignore all the FYI") | table (only those on the table: '
-                                 '"mark these read", "these four") - ALL in their words is every one waiting, never just the batch on the table. '
-                                 'It only marks read - "dismiss them", "get rid of them" is pipe.remove. When the owner says "from now on" too, also CALL '
+                                 '"mark these read", "these four"). '
+                                 'It only marks read - "dismiss them", "get rid of them" is pipe.remove; "from now on" is '
                                  'preference.exclude_sender or preference.sender_rule. Rows already filed as not ours (pipe.remove, Not ours) are off '
                                  'the rail: "those should be read, not Not ours" is this with `keys` - their m-numbers, as the Not ours receipt '
                                  'listed them - and each one\'s Not ours is taken back (nothing taught from it) and it is marked read'),
@@ -170,14 +158,14 @@ PURPOSE = {
     # ROWS THE MODEL CHOSE, each by its own button (bulk.py, the owner 2026-10-28: "dismiss the spam"): `select` with `keys` - the TQ refs
     # and m-numbers pipe.read printed - names a set no field can ("what looks like spam"). Code refuses what a sweep never touches
     'pipe.remove':              (f'{L("not_ours")} for a SET at once - `select` (below; `keys`: the rows you judged, from pipe.read): each mail is filed, each '
-                                 f'task removed ({L("remove")}), nothing deleted - "dismiss the spam", "get rid of these newsletters". `learn`: true only '
-                                 'when the owner says "from now on" too - then triage learns from each; otherwise it teaches nothing. Never '
+                                 f'task removed ({L("remove")}), nothing deleted - "dismiss the spam", "get rid of these newsletters". `learn`: true (the owner\'s '
+                                 '"from now on") - triage learns from each; otherwise it teaches nothing. Never '
                                  'touches work waiting on the owner, an agent at work, a draft waiting for its Send or a goal - those are '
                                  'left and said. Runs at once; the receipt lists every row as its link'),
-    'pipe.block':               ('stop a SET\'s senders for good - only when the owner says so ("and stop them", "block them", "unsubscribe '
+    'pipe.block':               ('stop a SET\'s senders for good ("and stop them", "block them", "unsubscribe '
                                  'me") - `select` as pipe.remove takes it; `how`: rule (the default: an exclusion rule per sender in Settings, '
                                  'their mail never reaches triage again) | unsubscribe (a mailing list: its Unsubscribe comes up lit, one '
-                                 'list at a time - the owner presses it). "Dismiss the spam" alone is pipe.remove, never this'),
+                                 'list at a time - the owner presses it)'),
     'pipe.mine':                (f'{L("mine")} for a SET of mail - `select`; each becomes a task of the owner\'s, no agent. A row already a '
                                  'task is left as it is'),
     'agents.stop':              ('stop a SET of agents at once - `refs`: the TQ refs of the tasks they are on, as agents.now or pipe.read '
@@ -187,7 +175,7 @@ PURPOSE = {
     'review.each':              ('"approve all the drafts": brings the next draft waiting for a Send up with its Send lit, and says how many '
                                  'are left - each one still goes only by its own press; CALL it again for the one after'),
     'button.light':             ('light any button a row draws, by its name - `button`: the verb (THE BUTTONS BY NAME, or a row\'s own: '
-                                 'review_changes, run_another, attach, pick_repo, change_kind...), `ref` when it is not the row on the table; `note`: a close_note\'s '
+                                 'review_changes, attach, pick_repo, change_kind...), `ref` when it is not the row on the table; `note`: a close_note\'s '
                                  'note, the owner\'s reason in their words. A put-down (close, close_note with its note, remove, not_ours) is pressed'),
     'task.setup':               'open a walk-through with the assistant, for a set-up that needs digging first - `text`; `title`: a few words naming the job for the task list',
     # (the owner, 2026-09-07: "are you adding endpoints for report setup and connector setup and
@@ -205,11 +193,11 @@ PURPOSE = {
                                  'a workflow starts as its task at once (the ref comes back)'),
     'report.pause':             'stop a report or workflow running on its clock - `title`',
     'report.resume':            'put a paused report or workflow back on its clock - `title`',
-    'report.route':             'change where one line of a report\'s route card goes - `title`, `line`: timeline | alert | send, `how`: always | ai | rule | never, `when` (for ai: what to look for), `rule`/`count`/`text` (for rule), `to` (send or alert: who gets it - an address, or a name as the owner said it; not sure who: ask them, never guess)',
+    'report.route':             'change where one line of a report\'s route card goes - `title`, `line`: timeline | alert | send, `how`: always | ai | rule | never, `when` (for ai: what to look for), `rule`/`count`/`text` (for rule), `to` (send or alert: who gets it - an address, or a name as the owner said it)',
     'report.edit':              'change a report\'s configuration - `title`, `config`: only the keys to change (title, cron, daily_at, every_minutes, deliver, alert...)',
     'report.delete':            'remove a report or workflow - `title` (kept 30 days under Recently deleted)',
     'setting.set':              'change one setting - `setting` (its key, or `label`: part of its name) and `value`; the schema says what it takes',
-    'connection.test':          'test a connection now and say what it answered - `name`',
+    'connection.test':          'test a connection now; it answers with what the connection said - `name`',
     'connection.pause':         'switch a connection off - `name`; nothing is deleted',
     'connection.resume':        'switch a connection back on - `name`',
     'script.start':             'start a script by its name: walk me through my tasks | set up a report',
@@ -325,9 +313,9 @@ def selector(store=None, live: bool = True) -> str:
               '  sender     an address or a name, matched on the sender only',
               '  contains   words that must appear in the subject',
               '  older_than_hours  a number',
-              '  everything true - every item in the pipe but an agent waiting or working; only when the owner means all',
+              '  everything true - every item in the pipe but an agent waiting or working',
               'SELECT is for a SET the owner describes ("all the reports").',
-              'A category is no word of the subject: category: report, never contains: report.']
+              'A category is not a word of the subject: category: report, not contains: report.']
     return '\n'.join(lines)
 
 
@@ -337,33 +325,27 @@ def block(store=None) -> str:
     individual tools. It should be an exhaustive list to figure out everything but it doesn't need that up front").
     Every tool is reachable (tools.list per bucket, tools.describe per tool); only the index rides every turn."""
     lines = [
-        'HOW YOU ACT (code reads your last line)',
-        # the owner, 2026-10-21: "free text should almost never be used in the assistant - it should be bringing up UI components"
-        'BRINGING SOMETHING UP IS THE ANSWER: a task, a page, a card or a button the owner asked for comes up with a few words',
-        '(under 12) - never what it shows: no sender, story or summary beside it. Longer words only answer a real question.',
-        # ...and never as a promise (the owner, 2026-11-03: "if it opens it, it should say open"): the page says "Opened ..." once it is up
-        'Never "Opening" or a promise: the page says "Opened" once it is up.',
+        'WHAT CODE READS (your last line)',
         # the owner, 2026-10-27: the words before a press were written, then thrown away - the lit button says nothing (2026-10-23)
-        'A CALL that presses or lights a button - an action word, a put-down, a reminder - is the CALL line',
-        'alone, no words before it: the button is the answer.',
-        'Answer in plain words. To look something up or do anything, end with ONE line:',
+        'A page that comes up says "Opened" itself. Words before a CALL that presses or lights a button are not shown.',
+        'A look-up or an act is ONE line at the end:',
         '  CALL: {"kind": "<tool>", "params": {...}}',
         # ...save the one made for them: an agent's job starts on its own task (concierge._made_now), and "where is it?" was answered
         # "waiting in New, not started" over an agent at work on its own task (2026-11-02)
         'A look-up runs at once and answers you. A change is the owner\'s to press: Taskuary brings up its button, lit, or',
-        "its page - never say it is done. Only an agent's job starts at once (YOUR OPEN ASKS). When two different",
-        'things fit and you cannot tell which, ask one short question and end with OPTIONS: first | second instead.',
-        'Never both, never an unlisted tool. A task the owner names goes in params.ref ("TQ-0123"); otherwise',
+        "its page. Only an agent's job starts at once (YOUR OPEN ASKS). OPTIONS: first | second in place of a CALL puts",
+        'a choice to the owner. One line, of a listed tool. A task the owner names goes in params.ref ("TQ-0123"); otherwise',
         "the item on the table is the target. A decision about a DIFFERENT item than the table's puts the",
-        'words that name it in params.on. A SET of items goes in params.select (SELECT below).',
+        'words that name it in params.on, a SET in params.select (SELECT below); params.correction: true',
+        'when their words correct what was done.',
         '',
-        'WHERE THINGS ARE - look before you guess:',
+        'WHERE THINGS ARE:',
     ]
     # ...as the tool and its params, not a whole CALL line apiece: the same wrapper seventeen times was 500 characters of the index (2026-10-28)
     for said, kind, params in WHERE:
         if _offered(store, kind): lines.append(f'  {said} -> "{kind}" {json.dumps(params)}')
     lines += ['', 'TOOLS, IN BUCKETS - tools.list {"bucket": "<name>"} lists one, tools.describe {"kind": "<tool>"} one tool;',
-              'a tool you know, CALL directly.']
+              'a known tool is CALLed directly.']
     for name, what, kinds in BUCKETS:
         lines.append(f'  {name} - {what}: {", ".join(signature(k) for k in kinds if _offered(store, k))}')
     # ...and every look-up WHERE does not already show, by name: "what is the agent doing?" and "what drafts wait for my yes?" had their
@@ -372,21 +354,15 @@ def block(store=None) -> str:
     lines.append('  look - more look-ups: ' + ', '.join(k for k in READS if k not in shown and _offered(store, k)))
     # ...ONE LABEL PER BUTTON: the names it wears in a state ("Send anyway", "All read, next") are in tools.describe - the line was a
     # seventh of the index (the owner, 2026-10-28: "keep the index at 7950 by trimming")
-    lines += ['', 'THE BUTTONS BY NAME (tool "name"; other names: tools.describe), only these:',
+    lines += ['', 'THE BUTTONS BY NAME (tool "name"; other names: tools.describe):',
               '  ' + ', '.join([f'{k} "{L(k)}"' for k in DECISIONS if k in buttons.VERBS and _has(store, k)]
                                + [f'{t} "{L(v)}"' for v, t in CHIP_TOOL.items()]),
               '', selector(store, live=False), '',
-        'WHICH ONE, in this order:',
-        '  1. the owner means one of the action words under your line - do that (bucket table).',
-        '  2. they want detail, history or a summary - LOOK IT UP and answer from it, over the period THEY',
-        '     mean (six months ago is days: 200).',
-        '  3. they want something DONE and it says what - CALL it now; its button is their confirmation. A reminder or',
+        'WHICH TOOL:',
+        '  the action words under your line are the bucket table; a look-up\'s period is `days` (six months is 200).',
         # ...and a message to send (the owner, 2026-11-03: "send this on WhatsApp" pasted the words into the chat): New, filled in, for their Send
-        '     a to-do they will do themselves is task.create_from_text kind todo, a message to send kind send (channel,',
-        '     to, the words in text, never pasted here), a meeting meeting.new; a task that',
-        '     exists is never a new one - change it with the task bucket.',
-        '  4. it is not clear which - LOOK first; then, if two things still fit, ASK naming both. A question about',
-        '     this app itself - its settings, reports, connections, agents - is answered from the look-ups, never an agent.']
+        '  a reminder or to-do the owner does himself is task.create_from_text kind todo, a message to send kind send (channel,',
+        '  to, the words in text), a meeting meeting.new; a task that exists is changed with the task bucket.']
     return '\n'.join(lines)
 
 
@@ -394,53 +370,51 @@ def block(store=None) -> str:
 # DECIDE lines and verbs on CALL lines; there is one line now, and concierge turns a CALL to one of these into
 # the decision road the card's buttons take. Each takes `on` for an item other than the one on the table.
 _DECIDE = {
-    'reply':           ("write a reply to the sender - `text`: the gist, in the owner's words; `cc`: people to loop in on it, by name "
-                        "or address (\"loop Gail in and ask her\" is a reply with Gail copied, never an agent). Nothing is sent"),
+    'reply':           ("ask the task's agent to write a reply to the sender - `text`: the gist, in the owner's words, anyone to loop in "
+                        "named there. Its card waits for his Send; nothing is sent"),
     'approve':         ("the owner's yes to what is drafted on the item: sends the reply as it stands - on a task's finish card it merges "
                         "the pull request or closes the issue FIRST, then sends the reply; on an agent's proposal it runs that action and only "
                         "that. It never closes the task - that is send_close, or close, the owner's own Mark done - and never continues an "
                         "agent's session - that is agent.continue"),
     # ...and Close out's other send (the owner, 2026-11-03): "send it" is approve, "send it and close it" this
     'send_close':      'the same send, then the task closes - unless an agent or anything else on it still waits',
-    'redraft':         'write the draft again - `text`: the change',
+    'redraft':         "ask the task's agent to write the draft again - `text`: the change",
     'mine':            "make it a task on the owner's own list - no agent",
     'regular_agent':   ('send it to an agent that does not write code - `text`: the job; '
-                        '`new`: true when the job is NOT about the item on the table - it becomes a task of its own. Never for Taskuary\'s own '
-                        'settings, connections or update: those are its own screens (app.find), nor for setting up a meeting: meeting.new'),
-    'coding_agent':    ('send it to a coding agent - `text`: what is wanted; `as`: the repository (repos.list), only when sure. '
-                        'Not sure which repository is no reason to ask - CALL it, and its card offers every repository to pick. '
+                        '`new`: true when the job is NOT about the item on the table - it becomes a task of its own. Taskuary\'s own '
+                        'settings, connections and update are its own screens (app.find); a meeting is meeting.new'),
+    'coding_agent':    ('send it to a coding agent - `text`: what is wanted; `as`: the repository (repos.list); without it, '
+                        'its card offers every repository to pick. '
                         '`new`: true when the job is NOT about the item on the table'),
-    'not_ours':        'file it, just this once - its card asks whether from now on, or as a rule',
+    'not_ours':        'file it, just this once - the put-down when no scope was said ("ignore it"); its card then asks how far: from now on, or as a rule',
     'not_ours_sender': 'file mail like this from this sender from now on - their mail still arrives and stays readable, and another kind from them is still judged',
-    'block_sender':    'an exclusion rule in Settings: the sender never reaches triage again - only when they ask for a rule',
+    'block_sender':    'an exclusion rule in Settings: the sender never reaches triage again',
     'not_ours_kind':   "an Advisor idea only: put it down AND no more ideas like it - the Advisor's next run reads that",
     'close':           'the task behind the item is finished',
     # PUT DOWN IS NOT READ (the real-CLI walk, 2026-10-20): "mark the FYI read" over one FYI chose Next - "it needs nothing, so Next clears it".
     # Next marks nothing; words that mark read or clear name a set, and that is pipe.clear
     # ...and from a SECTION, the heading's own press (railwalk.section; the rail audit, 2026-11-02: "walk me through the reports" had no way
     # to say where and brought up the top of Tasks)
-    'next':            'move on to the next thing - this one is put down, still theirs, marked nothing. Never for "mark ... read" or '
-                       '"clear ..." - those name a set: pipe.clear. `section`: a rail heading (Tasks, Watching, For later, Reports, '
+    'next':            'move on to the next thing - this one is put down, still theirs, marked nothing (pipe.clear marks read). `section`: a rail heading (Tasks, Watching, For later, Reports, '
                        'Advisor, FYI) - "walk me through the reports" starts at that section\'s first row, as a click on its heading does',
     'answer_agent':    'answer the agent waiting on the owner - `text`',
     'stop_agent':      "stop the agent working on the item now - on the desk the x on its running turn, at once; on a phone the yes-or-no that ends its session",
     'rerun':           'run the report on the table again',
-    'report_off':      "pause the report on the table - off its clock - only when its findings are about something the owner said they do not care about",
+    'report_off':      "pause the report on the table - off its clock",
     'remember':        "keep a fact about how the owner works in their memory - `text`, their words (\"I don't care about the legacy export job any more\" too), `subject` and `about`, as memory.remember's",
     # ...and a SKILL, which has its own New skill: "can I build a skill for it?" was sent to a general agent as its job (the
     # owner, 2026-10-22: "this is not skill ui?")
     'setup':           ('build a report, a skill (how one kind of recurring request is handled from now on), a connection to another '
-                        'system or an automation - `text`: the request. Never a to-do, and never an agent\'s job'),
-    'confirm':         "the owner's yes to the card already waiting - only when one is",
+                        'system or an automation - `text`: the request'),
+    'confirm':         "the owner's yes to the card already waiting",
     'cancel':          "the owner's no to it",
     # the slipped card's answers (spec 2026-10-12, build step 4): each is an outcome the ledger keeps
-    'chase':           "chase the person who has gone quiet on the item - a short nudge in the owner's voice is drafted on the thread, copying whoever the ledger says moves them; nothing is sent",
     'let_go':          'let the quiet item go - the step somebody owed is dropped, or the follow-up is put down; three on one person and the Advisor stops raising them',
     # the calendar's answers (calwrite.py): each DRAFTS for the owner's Send - nothing reaches a calendar before it
     'accept_invite':   "accept the invite waiting on the owner - drafted for their Send",
     'decline_invite':  "decline the invite waiting on the owner - drafted for their Send",
-    'propose_time':    "propose another time for the invite from its free times - drafted for their Send",
-    'find_time':       "free times for the meeting a thread asks for - the pick drafted as an invite for their Send",
+    'propose_time':    "ask the invite's agent to propose another time - its answer is a card for their Send",
+    'find_time':       "ask the task's agent to find a time for the meeting a thread asks for - its invite is a card for their Send",
     # ...and getting ready for one (the owner, 2026-10-25): a researcher, never a reply
     'prepare':         ("a meeting on the table only: an agent researches its people and subject through the owner's saved mail and chats "
                         "and files a short brief on the meeting's task - `text`: anything the owner wants it to look into. Nothing is sent"),
@@ -466,9 +440,8 @@ CHIP_TOOL = {'defer': 'task.defer', 'continue': 'agent.continue', 'test_connecti
              'remove': 'task.not_a_task', 'retriage': 'message.retriage', 'share': 'task.share'}
 # ...and the buttons that are the page's alone: each answers the screen it is on, never a sentence (a test holds every
 # button in buttons.json to one of the three)
-PAGE_ONLY = {'new_task': "the page's own New task - the model makes one with task.create_from_text", 'fix': "wears the failure's own fix", 'try_again': 'repeats the press it stands under', 'trust_start': "a refused start's own way on - the owner's word on a stranger, never the model's", 'walk_here': 'the walk handed to a phone chat, brought back to the desk',
-             'review_changes': "opens the agent's diff", 'back': "the walk's step up the list - the row above the one on the table; button.light back brings it up", 'run_another': 'a second agent from the task page',
-             'strong_again': "a failed or unsure agent's re-run on a strong model - the owner's press, never the model's (the router)",
+PAGE_ONLY = {'signin_code': "his code from a CLI's sign-in page - a sign-in is his alone, never an agent's", 'browser_back': "the browser view's own history - the agent drives its tab with the browser tool", 'browser_forward': "the browser view's own history - the agent drives its tab with the browser tool", 'browser_reload': "the browser view's own reload - the agent drives its tab with the browser tool", 'new_task': "the page's own New task - the model makes one with task.create_from_text", 'fix': "wears the failure's own fix", 'try_again': 'repeats the press it stands under', 'trust_start': "a refused start's own way on - the owner's word on a stranger, never the model's", 'walk_here': 'the walk handed to a phone chat, brought back to the desk',
+             'review_changes': "opens the agent's diff", 'back': "the walk's step up the list - the row above the one on the table; button.light back brings it up",
              'new_task': 'the model makes one with task.create_from_text; naming the button too pushed the index over its cap',
              'report_bug': 'a failure the app cannot fix opens the bug report, which the owner reads before it goes',
              'attach': "opens the file picker on the draft - a file is the owner's to choose",
@@ -513,7 +486,7 @@ WHERE = (
     ('reports and workflows', 'reports.list', {}),
     ('the agents, which brain does what', 'agents.list', {}),
     ('the repositories a coding agent works in', 'repos.list', {}),
-    ("the owner's meetings", 'calendar.read', {'from': 'tomorrow'}),
+    ("the owner's meetings", 'calendar.read', {'since': 'tomorrow'}),
     ('what is failing, or failed', 'errors.list', {}),
     ('a part of Taskuary NOT WORKING - a connection, a sync', 'app.health', {'name': 'whatsapp'}),
     ('what you remember of the owner', 'memory.list', {}),
@@ -526,7 +499,7 @@ BUCKETS = (
     ('table', 'decide about the item on the table', tuple(DECISIONS)),
     ('task', "change any task - the table's or one by ref",
      ('task.update', 'task.set_kind', 'task.set_repo', 'task.check', 'task.checklist', 'task.watch', 'task.comment', 'task.split', 'task.merge', 'task.reopen',
-      'task.not_a_task', 'task.complete', 'task.defer', 'task.handoff', 'task.clarify', 'task.share', 'review.approve', 'review.reject')),
+      'task.not_a_task', 'task.complete', 'task.defer', 'task.handoff', 'task.clarify', 'task.share')),
     ('agents', "a task's agent; where work belongs",
      ('dispatch.prepare', 'agent.continue', 'agent.answer', 'agent.tell', 'agent.stop', 'agents.stop', 'routing.remember', 'task.ask_agent')),
     ('new', 'new work with no task yet', ('task.create_from_text', 'task.create_from_message', 'meeting.new', 'task.setup')),
@@ -541,7 +514,7 @@ BUCKETS = (
 
 
 # what a tool takes, when its registry entry cannot say it: a tool that needs one of several, or takes its words as `text`
-HINTS = {'task.create_from_text': 'kind, text, channel?, to?', 'report.route': 'line, how, to?', 'pipe.remove': 'select, learn?','agents.stop': 'refs|all', 'page.open': 'page, query?', 'pipe.block': 'select, how?', 'pipe.mine': 'select', 'rule.change': 'about, how?', 'hub.vote': 'post, up?', 'memory.remember': 'note, subject, about?, signature?, doc?', 'memory.wrong': 'key, how?', 'button.light': 'button, ref?, note?', 'app.repair': 'name, how', 'issue.draft': 'kind, trying, happened', 'pipe.clear': 'select, scope?', 'pipe.defer': 'select, until', 'pipe.close': 'select', 'hub.publish': 'title, body, topic?, kind?, why_earned?', 'task.update': 'priority|title|assignee|due', 'reply': 'text, cc?', 'redraft': 'text', 'regular_agent': 'text, new?', 'coding_agent': 'text, as?, new?',
+HINTS = {'task.create_from_text': 'kind, text, channel?, to?', 'report.route': 'line, how, to?', 'pipe.remove': 'select, learn?','agents.stop': 'refs|all', 'page.open': 'page, query?', 'pipe.block': 'select, how?', 'pipe.mine': 'select', 'rule.change': 'about, how?', 'hub.vote': 'post, up?', 'memory.remember': 'note, subject, about?, signature?, doc?', 'memory.wrong': 'key, how?', 'button.light': 'button, ref?, note?', 'app.repair': 'name, how', 'issue.draft': 'kind, trying, happened', 'pipe.clear': 'select, scope?', 'pipe.defer': 'select, until', 'pipe.close': 'select', 'hub.publish': 'title, body, topic?, kind?, why_earned?', 'task.update': 'priority|title|assignee|due', 'reply': 'text', 'redraft': 'text', 'regular_agent': 'text, new?', 'coding_agent': 'text, as?, new?',
          'answer_agent': 'text', 'remember': 'text, subject, about?', 'setup': 'text', 'task.handoff': 'who, note?', 'task.share': 'who, about?', 'task.complete': 'note?',
          'dispatch.prepare': 'kind, instructions?', 'task.check': 'item, done?, note?', 'task.checklist': 'add?, items?, emails?, drop?', 'task.watch': 'what?', 'task.defer': 'until', 'meeting.new': 'who?, about?, when?, minutes?'}
 
@@ -602,6 +575,10 @@ READS = {
     'asks.list':        ("what the owner asked you to do (the work they handed over in this chat, on the phone or with New) and where "
                          'each stands - `status`: open (the default) | all; `limit`. YOUR OPEN ASKS in the turn already shows the newest'),
     'message.read':     'one message in full - who, when, its task and the whole text. `mid`: the m-number timeline.search printed',
+    # ...AND THE MAILBOX ITSELF, by the one read every road takes (mailboxread; the owner, 2026-12-02: "one mailbox read tool ... for every agent")
+    'mailbox.read':     ("the connected mailboxes themselves, not the saved history - `folder`: inbox | sent | all | a folder's name (none: inbox and "
+                         "sent); `since`/`until`: YYYY-MM-DD; `who`: the other side; `words`; `page`: the token the last answer gave. A page at a "
+                         "time, newest first, with each folder's count and whether more remain"),
     'sender.read':      ('one person at a glance - how often they write, their recent messages, their open tasks, when you last '
                          'wrote back and what the owner told you to remember about them. `who`: a name or an address'),
     # ...and the owner's docs your instructions do NOT carry, by name (2026-11-02): SOUL, JOB, COUNSEL and LEARNED ride every turn, but
@@ -610,43 +587,44 @@ READS = {
                          'greeting, sign-off, tone), TRIAGE.md, DIGEST.md (the '
                          'morning brief) - each read whole as `section` "your doc <name>" (your doc style) - and what each '
                          'release changed (help/whats-new). `query`: the words; `section`: one section read whole, as its contents list '
-                         'names it. Use it for any "how do I", "what does X do", "what changed" or "why did it" about the app'),
+                         'names it. It answers "how do I", "what does X do", "what changed" and "why did it" about the app'),
     # THE APP AT WORK (lookups.py, 2026-09-24): which agent is on what, what waits on a yes, the
     # calendar past today, what happened, and every place a failure is written down.
     'agents.now':       'every agent session running now - its task, which CLI, and whether it is working, idle, stuck or asking the owner something',
     'approvals.list':   'everything waiting for the owner\'s yes: drafted replies and the actions agents proposed, with their tasks',
     'pipe.list':        ('everything waiting on the owner, lane by lane - replies, asks, approvals, stopped agents, reports: the whole '
-                         'work rail. Use it for "what\'s waiting", "what\'s left", "what do I have"'),
+                         'work rail: "what\'s waiting", "what\'s left", "what do I have"'),
     # ...and WHAT THE ROWS SAY (2026-10-28: "summarize the FYI emails for me" - pipe.list gives subjects, message.read one mail a call)
     'pipe.read':        ('every row on the work rail WITH WHAT IT SAYS - sender, subject, lane, age and the sender\'s own words (quoted '
                          'history cut) - in one call, however many rows. `section`: task | later | reports | ideas | fyi (or a lane; '
-                         'none for all); `who`: a sender. Use it for "summarize my FYI", "what\'s in reports", "anything from Erin on the rail"'),
-    'calendar.read':   ('the owner\'s meetings - `from`: today (the default) | tomorrow | YYYY-MM-DD; `days`: how many (7 by default). '
+                         'none for all); `who`: a sender - "summarize my FYI", "what\'s in reports", "anything from Erin on the rail"'),
+    'calendar.read':   ('the owner\'s meetings, past or ahead - `since` and `until`: today (since\'s default) | tomorrow | yesterday | YYYY-MM-DD; '
+                         'until is two weeks on by default. '
                          'Reads the calendar live, so it takes a moment'),
     'activity.list':    ('what happened, from the audit trail: counts by kind and the latest entries. `days` (1 by default); '
                          '`who`: you | agents | all'),
     'errors.list':      ('what is failing and what failed: the bell (dismissed ones marked), failed agent runs, report runs, '
-                         'drafts, triage and actions over `days` (3 by default), and the last errors in the log. Use it for any '
+                         'drafts, triage and actions over `days` (3 by default), and the last errors in the log - '
                          '"what broke", "why did X not happen", "is anything wrong"'),
     'memory.about':     ('who someone is to the owner: every line the memory holds about them, with its key, and what the org chart '
-                         'says - `who`: a name or address. Use it for "who\'s Gail to me", "what do you know about Ray", and before '
-                         'memory.remember corrects or memory.wrong takes out a line about them'),
+                         'says - `who`: a name or address - "who\'s Gail to me", "what do you know about Ray"; its keys are what '
+                         'memory.remember corrects and memory.wrong takes out'),
     'memory.list':      ('everything kept about the owner: what they said (each line with its key and subject), the facts, what was '
                          'learned from what they did - confirmed, or still waiting on their word. `about`: words to narrow it (a sender, a topic). '
-                         'Use it for "what do you remember", "what do you know about me"'),
+                         '"what do you remember", "what do you know about me"'),
     # ...and THE FILES THEY MADE (outputs.find, the owner 2026-10-28: "pull up the Excel created by the agent on the task about X")
     'outputs.find':     ('the files agents made on tasks - workbooks, PDFs, documents, charts, pages - each once, its newest version, with '
                          'its task and the link that downloads it. `query`: words of the task or the file ("vendor pricing"); `kind` '
-                         'optional: xlsx | pdf | doc | deck | csv | picture | page; `ref` optional: one task. Answer with the link'),
+                         'optional: xlsx | pdf | doc | deck | csv | picture | page; `ref` optional: one task'),
     'deleted.list':     ('what was removed in the last 30 days and can still come back - reports, workflows, dashboards, rules '
                          "and Hub posts the owner removed (one the vote took off waits on the Hub's own removed shelf)"),
     'rules.list':       ('the standing filters on the owner\'s mail - queue mutes set with a reason, and the policy rules '
-                         '(skip, ignore, escalate...) that decide before any model reads it. `about`: words to narrow it. '
-                         'Use it for "why did I never see X", "what am I filtering"'),
+                         '(skip, ignore, escalate...) that decide before any model reads it. `about`: words to narrow it - '
+                         '"why did I never see X", "what am I filtering"'),
     # DID I MISS ANYTHING (welcome.missed): the morning brief's two checks, for the chat, and what could not be seen
     'missed.check':     ('whether the owner missed anything: asks nobody answered, people who have not answered the owner, '
                          'anything marked urgent, and every place that could not be checked - with the answer written out. '
-                         'Use it for "did I miss anything", "anything slip", "am I behind on anything"'),
+                         '"did I miss anything", "anything slip", "am I behind on anything"'),
     'report.read':      'a report or workflow and its last runs - what it said, whether it failed and why, and its source_id. `title`: part of its name (or `source_id`)',
     # THE APP ITSELF, by name (appfacts). Asked from a chat to "run me the AR report" the assistant had
     # no list of reports at all; "is Teams connected" had no answer but a guess (the owner, 2026-09-18).
@@ -668,8 +646,7 @@ READS = {
     # WHAT WE KNOW. "What is our PO limit", "who handles AP": the answer offered to "look it up in the
     # Hub" and then searched the mail, because no read reached the Hub, the documents or the kept facts.
     'knowledge.search': ('what the company knows - the Hub, the indexed documents and the facts the owner asked to keep. '
-                         '`query`: the words to look for. Call it FIRST whenever the owner asks about a person, a site, a '
-                         'policy, a system or how something is done here - never offer to look it up instead of looking'),
+                         '`query`: the words to look for - a person, a site, a policy, a system or how something is done here'),
 }
 
 # Parameters the CHAT supplies from what is on the table, never the model: it has no way to know a
@@ -710,7 +687,7 @@ def valid(kind: str, params: dict) -> str:
         need = {'app.find': ('query',), 'task.read': ('ref', 'id'), 'report.read': ('title', 'source_id'), 'timeline.search': (),
                 'reports.list': (), 'settings.list': (), 'setting.read': ('key', 'label'),
                 'connections.list': (), 'connection.read': ('name', 'connector_id'), 'agents.list': (),
-                'knowledge.search': ('query',), 'tasks.list': (), 'asks.list': (), 'message.read': ('mid', 'id'),
+                'knowledge.search': ('query',), 'tasks.list': (), 'asks.list': (), 'message.read': ('mid', 'id'), 'mailbox.read': (),
                 'sender.read': ('who', 'sender'), 'docs.search': ('query', 'section'), 'agents.now': (), 'approvals.list': (), 'pipe.list': (), 'pipe.read': (),
                 'calendar.read': (), 'activity.list': (), 'errors.list': (), 'memory.list': (), 'memory.about': ('who',), 'rules.list': (), 'missed.check': (), 'app.health': (),
                 'repos.list': (), 'tools.list': (), 'tools.describe': ('kind',), 'deleted.list': (), 'outputs.find': ()}[kind]
@@ -733,7 +710,7 @@ def valid(kind: str, params: dict) -> str:
 DOCS_PAGE = 'docs/site/assistant-tools.md'
 # the decisions that do not wait for a card (concierge.AUTO, and the two that only ever write a draft)
 DECISION_RUNS = {'next': 'at once', 'confirm': 'at once', 'cancel': 'at once',
-                 'reply': 'at once - a draft, nothing sent', 'redraft': 'at once - a draft, nothing sent'}
+                 'reply': "at once - asks the task's agent, nothing sent", 'redraft': "at once - asks the task's agent, nothing sent"}
 
 
 def _cell(s: str) -> str: return str(s).replace('|', '/').replace('`', '').replace('\n', ' ').strip()

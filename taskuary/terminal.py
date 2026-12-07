@@ -6,7 +6,7 @@ agent's own TUI, its approval prompts and your typing all go through this.
 
 Windows uses ConPTY via pywinpty; POSIX uses the stdlib pty module.
 """
-import json, logging, os, re, shutil, subprocess, threading, time, uuid
+import functools, json, logging, os, re, shutil, subprocess, threading, time, uuid
 from collections import deque
 from datetime import datetime
 from loguru import logger
@@ -122,8 +122,8 @@ def clean_env(extra: dict = None, strict: bool = False) -> dict:
     # its pane (browserview) - set after the strip, so it wins over an inherited one
     env.update(extra or {})
     # ...and the CLI's own memory off, after the strip that takes every inherited CLAUDE_CODE_* away (agents.child_env says why)
-    from .clis import NO_MEMORY
-    env.update(NO_MEMORY)
+    from .clis import HELD_CALLS, NO_MEMORY
+    env.update({**NO_MEMORY, **HELD_CALLS})
     # the pane IS a real terminal (xterm.js): say so. A service started with no TERM, or TERM=dumb,
     # made codex stop at "Codex's interactive TUI may not work in this terminal. Continue? [y/N]"
     # before a single prompt - the owner typed y into a box that was built for exactly this.
@@ -158,7 +158,14 @@ def session_env(agent: str = '', task_id=None, cwd: str = '', sid: str = None, s
     if tok and str(task_id or '').isdigit(): out[guard.TASK_ENV] = guard.task_proof(srv, task_id)
     # ...and the browser and desktop presses held at the command, whatever AI runs it (gate): its folder first, then `taskuary`'s
     if task_id: out['PATH'] = os.pathsep.join(d for d in (gate.folder(), own_command(), os.environ.get('PATH', '')) if d)
+    # ...AND A LAUNCHER'S RUN PUTS NOTHING ON HIS SCREEN (the owner, 2026-11-27: an agent's script made a GIF from screenshots "and the whole page
+    # flickered" - the packaged app's "Starting up" splash flashed over the chat at every agent-browser command): in the packaged app those
+    # launchers run Taskuary.exe, whose bootloader draws its splash before any of our code runs (desktop.as_module closes it only after)
+    if task_id: out[SPLASH_OFF] = '1'
     return stranger_env(out, task_id, srv) if stranger else out
+
+
+SPLASH_OFF = 'PYINSTALLER_SUPPRESS_SPLASH_SCREEN'      # PyInstaller's bootloader (6.x) shows no splash where this is 1
 
 
 _OWN: dict = {}
@@ -215,7 +222,7 @@ def terminal_host_env(argv, sid: str = '') -> dict:
 
 
 class _WinPty:
-    def __init__(self, argv, cwd, rows, cols, env=None, strict=False):
+    def __init__(self, argv, cwd, rows, cols, env=None, strict=False, his=False):
         try:
             from winpty import PtyProcess
         except ImportError:
@@ -239,19 +246,58 @@ class _WinPty:
         except Exception as e: error = e
         try:
             if self.alive(): self.p.terminate(force=True)
+        except PermissionError as e:
+            # Windows can deny signalling the root while an already-issued tree kill is still completing.
+            from time import monotonic, sleep
+            until = monotonic() + .25
+            while self.alive() and monotonic() < until: sleep(.01)
+            if self.alive() and error is None: error = e
         except Exception as e:
             if error is None: error = e
         if error is not None: raise RuntimeError(f'could not stop the terminal process tree: {error}') from error
 
 
+class _RelayPty:
+    """A WINDOWS PANE INSIDE THE WALL (sandbox.py): a pseudoconsole cannot be handed to a process started as another user, so the agents'
+    user runs a relay that makes the pty itself (ptyrelay) - its output on a pipe, his keys and the pane's size a line each."""
+    def __init__(self, argv, cwd, rows, cols, env=None, strict=False, his=False):
+        import codecs, subprocess
+        from . import ptyrelay, spawn
+        self.say = ptyrelay.line
+        self.p = spawn.agent(ptyrelay.argv(rows, cols, argv), task=(env or {}).get('TASKUARY_TASK') or None, cwd=cwd, env=clean_env(env, strict),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)       # ...a relay that fails says why in the pane
+        self.dec = codecs.getincrementaldecoder('utf-8')(errors='replace')
+    def read(self):
+        try:
+            while (b := os.read(self.p.stdout.fileno(), 65536)):
+                if (s := self.dec.decode(b)): return s            # ...a glyph cut by the read waits for its other half
+        except (OSError, ValueError): pass
+        return ''
+    def _tell(self, *a):
+        try: self.p.stdin.write(self.say(*a)); self.p.stdin.flush()
+        except (OSError, ValueError): pass                        # ...a pane that has ended
+    def write(self, s): self._tell('w', s)
+    def resize(self, rows, cols): self._tell('r', rows, cols)
+    def alive(self): return self.p.poll() is None
+    def kill(self):
+        from . import spawn; spawn.end(self.p)                 # ...the relay's whole job: the pty, the CLI and the commands it runs
+
+
+def _pty(his: bool):
+    "The pty a pane runs on here. `his`: a command of his own (a CLI's installer), never an agent's - it runs as him, wall or none."
+    if os.name != 'nt': return _UnixPty
+    from . import sandbox
+    return _RelayPty if sandbox.on() and not his else _WinPty
+
+
 class _UnixPty:
-    def __init__(self, argv, cwd, rows, cols, env=None, strict=False):
+    def __init__(self, argv, cwd, rows, cols, env=None, strict=False, his=False):
         import fcntl, pty, struct, termios
         self.fd, slave = pty.openpty()
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
         from . import spawn             # tied: it ends with the app, however it ends (spawn.tie)
-        self.p = spawn.bare(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave,
-                            close_fds=True, start_new_session=True, env=clean_env(env, strict))
+        start = spawn.bare if his else functools.partial(spawn.agent, task=(env or {}).get('TASKUARY_TASK') or None, bare=True)
+        self.p = start(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, close_fds=True, start_new_session=True, env=clean_env(env, strict))
         os.close(slave)
         import codecs
         self.dec = codecs.getincrementaldecoder('utf-8')(errors='replace')
@@ -281,7 +327,7 @@ class Term:
     """One live pty session. The reader thread fans output out to every attached socket
     and keeps a scrollback so reopening the tab shows the session as it stands."""
 
-    def __init__(self, argv, cwd, label, task_id=None, agent=None, rows=32, cols=110, store=None, cli='', mode='full'):
+    def __init__(self, argv, cwd, label, task_id=None, agent=None, rows=32, cols=110, store=None, cli='', mode='full', env=None, his=False):
         self.mode = mode                                  # 'full' or 'auto': how the CLI was started (a stranger's task never runs full)
         self.sid = uuid.uuid4().hex[:12]
         self.argv, self.cwd, self.label, self.task_id, self.agent = argv, cwd, label, task_id, agent
@@ -334,10 +380,9 @@ class Term:
         from . import browserview as _bv
         # the pane's browser name, and who this session IS - so `taskuary --note` inside it needs
         # no arguments to know which agent, task and checkout it is speaking for
-        self.pty = (_WinPty if os.name == 'nt' else _UnixPty)(
+        self.pty = _pty(his)(
             argv, cwd, rows, cols, {**terminal_host_env(argv, self.sid), **_bv.env(self.sid),
-
-                                    **session_env(agent or label, task_id, cwd, sid=self.sid, stranger=mode != 'full')}, mode != 'full')
+                                    **session_env(agent or label, task_id, cwd, sid=self.sid, stranger=mode != 'full'), **(env or {})}, mode != 'full', **({'his': True} if his else {}))
         self.alive = True
         # started LAST, and store comes in through the constructor: a CLI that dies immediately
         # used to reach keep() before the caller had handed the session anywhere to file itself
@@ -629,7 +674,7 @@ class Term:
             self.release_asks()
             self._emit(None)
     def release_asks(self):
-        """Asks held for this task (a stranger's permit, an AskUserQuestion) let go once the process is gone: a dead session is refused, not waited on."""
+        """Asks held for this task (a stranger's permit, a Reason Network ask) let go once the process is gone: a dead session is refused, not waited on."""
         if self.task_id:
             from . import workerstate as ws
             ws.release(self.task_id)
@@ -676,6 +721,12 @@ class Term:
 
     def phase(self) -> str: return stable_phase_of(self)
     def waiting(self) -> bool: return self.phase() == 'parked'
+    def turn_mark(self):
+        "The turn at work by its own hooks (general.turn_of): its prompt's start until its Stop or end - UNTOLD for a CLI whose hooks said nothing."
+        from . import general, workerstate as ws
+        e = ws.newest(self.store, self.task_id, kinds=('working', 'turn_end', *ws.TERMINAL)) if getattr(self, 'store', None) and self.task_id else None
+        if not e or str(e.get('Sid')) != str(self.sid): return general.UNTOLD
+        return getattr(self, 'turn_at', 0) or general.UNTOLD if self.alive and e['Kind'] == 'working' else None
 
     def info(self, tail=0, details=True):
         # module functions, not methods: the tests' fakes (and any other stand-in) need only tail() and idle()
@@ -738,7 +789,7 @@ def worker_fields(store, t) -> dict:
     except Exception: ask = False
     sub = ws.sub_state(bool(w), ask, req)
     # ...and EVERY question of the ask, in order - one card answers them together (2026-09-28); `held` while a hook
-    # holds the ask open (hooks.ask), so the card can offer to let the terminal have it instead
+    # holds the ask open (reasonnet ask_user), so the card can offer to let the terminal have it instead
     try: qs = ws.question_group(store, t) if (w and req and store is not None) else []
     except Exception: qs = []
     return {'waiting': bool(w), 'request': req, 'state': sub, 'questions': qs if len(qs) > 1 else [],
@@ -1006,10 +1057,10 @@ def claude_theme_args(store, own: str = None) -> list:
     kind = own.split('-', 1)[1] if own.startswith(('dark-', 'light-')) else ''
     d = {} if own and own not in ('dark', 'light', 'auto') and not kind else {'theme': f'{mode}-{kind}' if kind else mode}
     # ...and an instance that may not write the user-wide hooks (a demo, a second home: hooks.user_wide) hands this session
-    # its own in the same file - Claude takes one --settings, and its hooks ADD to the user's
-    if not hooks.user_wide(): d['hooks'] = hooks.session_hooks()
-    if not d: return []
-    f = config.home() / (f"claude-theme-{d['theme']}.json" if 'hooks' not in d else f"claude-session-{d.get('theme') or 'own'}.json")
+    # its own in the same file - Claude takes one --settings, and its hooks ADD to the user's; on his real install the pane carries the
+    # gate itself, failing closed (hooks.gate_hold) - the user-wide one stays his own Claude's, which must run with Taskuary down
+    d['hooks'] = hooks.session_hooks() if not hooks.user_wide() else {'PreToolUse': [hooks.gate_hold()], 'PermissionRequest': [hooks.safety_hold()]}
+    f = config.home() / (f"claude-session-{d.get('theme') or 'own'}.json" if not hooks.user_wide() else f"{hooks.GATED_FILE}{d.get('theme') or 'own'}.json")
     try:
         if not f.exists() or f.read_text(encoding='utf-8') != json.dumps(d): f.write_text(json.dumps(d), encoding='utf-8')
     except OSError as e:
@@ -1144,12 +1195,11 @@ def opening_geometry(store) -> tuple:
 
 def open_session(store, agent: str = None, task_id: int = None, repo: str = None, cwd: str = None,
                  rows: int = 0, cols: int = 0, actor: str = 'owner', model: str = None,
-                 seed_fn=None, resume: str = None, brain: str = None, pty: bool = False, sid: str = None) -> Term:
+                 seed_fn=None, resume: str = None, brain: str = None, sid: str = None) -> Term:
     """Start a terminal: a configured agent CLI, or a plain shell when agent is None.
 
-    A task's claude or codex with 'Run CLI agents over ACP' on opens over ACP instead (acpcoding.py): the same argv, seed and registry
-    entry, no pty. `pty` forces the terminal - the fallback when its adapter does not start. `sid`: an idled-out ACP session's own
-    (acpcoding.wake), so it comes back as the same run.
+    A task's claude or codex opens over ACP instead (acpcoding.py), its only road: the same argv, seed and registry entry, no pty.
+    `sid`: an idled-out ACP session's own (acpcoding.wake), so it comes back as the same run.
 
     `seed_fn(cwd) -> str` builds the first prompt once the working directory is known. CLIs
     that take an interactive prompt on the command line get it THERE - the session starts with
@@ -1234,10 +1284,10 @@ def open_session(store, agent: str = None, task_id: int = None, repo: str = None
         elif mode == 'full':
             from . import agenttools
             argv = agenttools.insert(argv, agenttools.session_args(store, cli_named(profile, argv), task_id, argv))
-    # ...A CODING SESSION OVER ACP (acpcoding.wanted: the owner's task on claude or codex, the switch on): everything above is its launch
+    # ...A CODING SESSION OVER ACP (acpcoding.wanted: the owner's task on claude or codex): everything above is its launch
     # too - Taskuary's tools, the send filter, the theme and hooks file - carried to the adapter; what follows that is a pty's own is not
     from . import acpcoding
-    acp_road = bool(agent and not pty and acpcoding.wanted(store, profile, mode, task_id))
+    acp_road = bool(agent and acpcoding.wanted(store, profile, mode, task_id))
     if task_id and not sid: acpcoding.IDLED.pop(task_id, None)       # any other start on the task supersedes a session that idled out
     # Reopening the CLI's own conversation, by its own id. The prompt is TYPED into a resumed pane
     # rather than handed over on the command line: `claude --resume <id> "..."` and its equivalents
@@ -1273,12 +1323,10 @@ def open_session(store, agent: str = None, task_id: int = None, repo: str = None
     # One scrub for BOTH roads: the prompt is about to go either into argv (seed_argv) or be
     # typed into the pane, and either way it reaches the CLI's provider. See redact.py.
     seed = redact.scrub(paragraphs(seed_fn(cwd))) if (seed_fn and agent) else None
-    # CODEX ASKS IN WORDS (the owner, 2026-09-28: "you can't do this for codex"): it has no question tool and its hooks
-    # cannot wait on us, so it is told the marker regular agents use - one line per question - and its Stop hook turns
-    # them into questions the card answers together (hooks._events). Claude asks through AskUserQuestion instead.
-    if seed and cli_named(profile, argv) == 'codex':
-        from . import selfclose as _sc
-        seed = f'{seed}\n\n{_sc.ASK_LINE}'
+    # A CODEX WITH NONE OF TASKUARY'S TOOLS ASKS IN WORDS (the owner, 2026-09-28: "you can't do this for codex"): told the marker, its Stop hook
+    # reads it (hooks._events). One with them asks through ask_owner only - told both, it asked twice (selfclose.asks_in_words)
+    from . import selfclose as _sc
+    if seed and _sc.asks_in_words(cli_named(profile, argv), mode): seed = f'{seed}\n\n{_sc.ASK_LINE}'
     # ...kept as sent, so the record can tell Taskuary's instructions from what the owner typed into the pane (sessionrecord.keep_seed)
     if seed and task_id:
         from . import sessionrecord as _sr
@@ -1313,8 +1361,7 @@ def open_session(store, agent: str = None, task_id: int = None, repo: str = None
         try: base = len(_resolve_cmd(profile['cmd']))
         except FileNotFoundError: base = 1
         t = acpcoding.ACPCoding(store, profile, argv, acpcoding.carried(argv[base:]), cwd, label, task_id, agent, cli_named(profile, argv),
-                                model or profile.get('model'), resume or '', rows, cols, mode, sid=sid,
-                                fallback=lambda: open_session(store, agent, task_id, None, cwd, rows, cols, actor, model, seed_fn, resume, brain, pty=True))
+                                model or profile.get('model'), resume or '', rows, cols, mode, sid=sid)
     else: t = Term(argv, cwd, label, task_id, agent, rows, cols, store, cli=cli_named(profile, argv), mode=mode)
     SESSIONS[t.sid] = t
     if assigned: bind_ext(t, assigned)     # resumable before it has drawn a single character
@@ -1836,11 +1883,11 @@ FENCE_LINE = ('Text between ⟦ and ⟧ is what someone other than the owner wro
 
 # AGENTS TICK THEIR OWN TO-DOS (the owner, 2026-10-22): the boxes stayed empty until the task closed and ticked them all, so the page
 # never showed which part of the job was done. Only the box moves (server.agent_tick), and only on the session's own task.
-TICK_LINE = ('To-dos: when you finish one of the checklist\'s to-dos, tick it with `taskuary --tick <id>` (the id in brackets after it; '
-             '`--untick <id>` takes back a mistaken tick). Tick nothing you did not do.')
+TICK_LINE = ('To-dos: `taskuary --tick <id>` ticks one of the checklist\'s to-dos (the id in brackets after it); `--untick <id>` takes a '
+             'tick back.')
 # ...said again AT the checklist, where the ids are: one line in a long rules block reached a CLI session on about a quarter of its
 # boxes and a general chat on one in thirty (2026-11-02, both kinds told) - the close ticked the rest, so the page showed no progress
-TICK_HEAD = 'tick each to-do the moment you finish it, by the id in brackets after it - not all at the end'
+TICK_HEAD = 'each to-do is ticked by the id in brackets after it'
 _OPEN_BOX = re.compile(r'^- \[ \] .*\[[A-Za-z0-9_-]{4,}\]', re.M)
 def _tickable(md: str) -> bool: return bool(_OPEN_BOX.search(md or ''))    # an open box carrying an id (store.checklist_markdown ids=True)
 
@@ -1910,12 +1957,10 @@ def repo_line(store, tid: int, t: dict, repo: str = None, cwd: str = None) -> st
     # started in was announced as "REPO: ... work only here", and an agent asked to prepare for a
     # meeting went reading that codebase for the answer.
     if repo_tag(t) == NO_REPO:
-        return ('NO REPOSITORY - this is a general question, not a change to a codebase. '
-                'Answer it from what you are given and what you can look up; do not go '
-                'hunting for code to edit.')
+        return 'NO REPOSITORY - this is a general question, not a change to a codebase.'
     # ...and a session no structure placed is in its task's own folder: it is handed the repositories to pick from (repochoice)
     if not repo and _rc.is_scratch(tid, cwd): return _rc.block(store, tid, cwd)
-    return f"REPO: {repo or cwd} - you are already in it; work only here." if repo or cwd else ''
+    return f"REPO: {repo or cwd} - you are already in it." if repo or cwd else ''
 
 
 def seed_text(store, tid: int, instruction: str = None, repo: str = None, cwd: str = None, instruction_theirs: bool = False, cli: str = '') -> str:
@@ -1979,8 +2024,7 @@ def seed_text(store, tid: int, instruction: str = None, repo: str = None, cwd: s
     from .wrapup import is_report, report_body
     previous = next((report_body(c.get('Body')) for c in reversed(store.list_comments(tid)) if is_report(c.get('Body'))), '')
     if previous:
-        say('PREVIOUS SESSION RESULT: continue from this saved result; verify the current checkout '
-            f'before changing it and do not repeat finished work: {no_emails(_cut(previous, 3000, "previous result"))}', theirs_too=True)
+        say(f'PREVIOUS SESSION RESULT: {no_emails(_cut(previous, 3000, "previous result"))}', theirs_too=True)
     from .triage import strip_boilerplate
     # the one task brief both worker kinds read (brief.py, PW-183): objective, checklist, the latest
     # message in full and the conversation it sits in - history included, budgeted the way triage reads it
@@ -2008,14 +2052,13 @@ def seed_text(store, tid: int, instruction: str = None, repo: str = None, cwd: s
     # the screenshot is often the whole ask ("see below"), and the file paths are local - the
     # session can open them itself instead of being told an image existed
     atts = [a for msg in msgs for a in store.list_attachments(msg['MessageId']) if a.get('Path')]
-    if atts: say('FILES that came with it, already on this machine - open them: '
+    if atts: say('FILES that came with it, already on this machine: '
                  + '; '.join(f"{a['Name']} ({a['Path']})" for a in atts[:8]), theirs_too=True)
     # a paused session left a handover note: carry it in, or the next agent redoes the digging
     from .wrapup import PAUSE_MARKER
     note = next((c['Body'] for c in reversed(store.list_comments(tid))
                  if str(c.get('Body') or '').startswith(PAUSE_MARKER)), None)
-    if note: say('HANDOVER: an earlier session on this task was paused and left this - '
-                 f'continue from it, do not start over: {no_emails(_cut(note, 3000, "handover note"))}', theirs_too=True)
+    if note: say(f'HANDOVER: an earlier session on this task was paused and left this: {no_emails(_cut(note, 3000, "handover note"))}', theirs_too=True)
     # SOUL.md rides in WITH the coding rules, because the coding rules refer to it: CODING.md says
     # "work only in the repository the task names (see the repository map in SOUL.md)" and
     # claimed it is "stacked on top of SOUL.md for every coding run" - and for a live session it
@@ -2058,7 +2101,7 @@ def seed_text(store, tid: int, instruction: str = None, repo: str = None, cwd: s
     # short on purpose: this line rides on the command line with a full path in it, and a canonical
     # tty caps a line at 1024 bytes (CI's fake TUI; macOS temp paths are long) - a wordy sentence here
     # pushed the seed over and the prompt arrived clipped
-    if cpath: parts.append(f'CONTEXT FILE: {cpath} - read it FIRST: what is already known (repo, Hub, past tasks) before you explore.')
+    if cpath: parts.append(f'CONTEXT FILE: {cpath} - what is already known (repo, Hub, past tasks).')
     # a browser the owner can WATCH exists only if the agent is told so - and told who types passwords
     from . import browserview as _bv
     if _bv.hint(): parts.append(_bv.hint())
@@ -2449,6 +2492,13 @@ def start_on_task(store, tid: int, agent: str = '', model: str = None, instructi
             break
         except Exception as e:
             last_error = e
+            # ...A START THAT WAITS FOR ITS WALL (not set up yet) waits in the start queue as every start does (general.queue_retry), its one
+            # line said once, Set up the way on - never a failed start, and never a try on a backup brain, which waits for the same wall
+            from . import sandboxsetup
+            if (w := sandboxsetup.held(e)):
+                said = general.queue_retry(store, tid, e, w, turn=None, agent=agent)
+                store.add_comment(tid, 'router', 'agent', said)
+                raise RuntimeError(said) from e
             if i + 1 >= len(chain) or not hub_agents.availability_failure(e): raise
             store.add_comment(tid, 'router', 'agent',
                               f'{candidate} was unavailable before the session opened; trying {chain[i + 1]}.')
@@ -2558,7 +2608,7 @@ def stable_phase_of(t, now: float = None) -> str:
     if typing_into(t): return 'working'
     at = time.time() if now is None else float(now)
     raw = _observed_phase(t)
-    # ...and WHEN ITS SCREEN LAST SHOWED A TURN AT WORK (general.owed): a pane that showed his line's turn and is back at its prompt has answered
+    # ...and WHEN ITS SCREEN LAST SHOWED A TURN AT WORK (general.line_pending): a pane that showed his line's turn and is back at its prompt has answered
     if raw == 'working': t.worked_at = at
     # A PANE LAUNCHED ON ITS PROMPT IS AT WORK UNTIL ITS CLI SHOWS IT WORKING (the recorded flood, 2026-11-11): the prompt rides the command
     # line, so nothing is typed and nothing waits to be accepted - and while the CLI was still coming up its screen read as the bare prompt.
@@ -2926,35 +2976,6 @@ def type_into(t, text: str, done=None, brief: bool = False):
     threading.Thread(target=run, daemon=True).start()
 
 
-FORM_KEY_GAP = 0.8                  # between keys on Claude's question form - a digit re-draws the next tab
-
-
-def answer_form(t, picks) -> None:
-    """Answer Claude's AskUserQuestion form in the pane, every question at once (MEASURED 2026-09-28 on Claude Code
-    2.1.283 - the owner's "never tested that but i don't believe it would work"; before, the words of one answer were
-    typed into whichever question the form stood on).
-
-    The form is a tab row, one tab per question, then Submit. Left from the first tab stops there, so len+1 of them
-    returns to question 1 whatever tab it was on. On a question a DIGIT picks that option AND moves on; your own
-    words are the "Type something." row (the digit after the last option), then the words, then Enter. The last tab
-    is a review whose "1" submits every answer together. `picks` = [(choices, answer)], in order. Own thread."""
-    picks = [(list(c or []), ' '.join(str(a or '').split())) for c, a in picks]
-    if is_acp(t): return t.say(' '.join(a for _c, a in picks if a))    # no form on screen over ACP: the answers are its next prompt
-    def go():
-        for _ in range(len(picks) + 1):
-            t.write('\x1b[D'); time.sleep(.15)
-        time.sleep(FORM_KEY_GAP)
-        for choices, said in picks:
-            n = next((i + 1 for i, c in enumerate(choices) if str(c).strip().lower() == said.lower()), None)
-            if n: t.write(str(n))
-            else:
-                t.write(str(len(choices) + 1)); time.sleep(FORM_KEY_GAP)
-                t.write(clean_typed(said)); time.sleep(.4); t.write('\r')
-            time.sleep(FORM_KEY_GAP)
-        t.write('1')                     # "1. Submit answers" on the review
-    threading.Thread(target=go, daemon=True).start()
-
-
 def queue_codex(t, text: str) -> bool:
     """Hand `text` to a live codex session as its next user turn with `codex queue` (0.149+) - True when codex
     took it. Keystrokes into a TUI can land garbled or into whatever box is focused; the queue wakes an idle
@@ -2993,17 +3014,6 @@ def session_for(task_id):
     return next((x for x in mine if x.alive), None) or (max(mine, key=lambda x: x.started) if mine else None)
 
 
-def cancel_turn(task_id) -> bool:
-    """Stop THIS TURN of a task's coding session - the x on its running turn (server /agent/cancel) and the Assistant's "stop the agent"
-    alike: ACP's session/cancel, a pty's Esc, the key its CLI stops on. The session stays and what is typed next carries on."""
-    live = session_for(task_id)
-    if not live: return False
-    if is_acp(live): return bool(live.cancel())
-    if not getattr(live, 'alive', False): return False
-    live.write('\x1b')
-    return True
-
-
 def transcript_for(store, task_id) -> tuple:
     """(text, agent, sid) to wrap a task up from. A session still in memory is read live;
     otherwise the one the last session filed when it ended. Wrapping up must not depend on a
@@ -3020,7 +3030,8 @@ def transcript_for(store, task_id) -> tuple:
 
 
 def live_sessions(tail=3, details=True):
-    return [_info(t, tail, details) for t in list(SESSIONS.values()) if t.alive]
+    from . import blackboard as bb
+    with bb.one_status(): return [_info(t, tail, details) for t in list(SESSIONS.values()) if t.alive]     # ...one git status a checkout (listing)
 
 
 def close(sid, behind: bool = False, then=None):
@@ -3185,11 +3196,6 @@ def recover_after_restart(store) -> int:
     CLOSING.clear()                 # ...a start: what closes from here is no app's close
     # Sessions and headless-run threads are process-owned; none can be live before the new process
     # has started one. Repair both halves so the Board never invents a worker from yesterday.
-    # ...and a permission request a killed run left open is refused and said first, so the run's ending is its last word (permissions.refuse_orphans)
-    try:
-        from . import permissions
-        permissions.refuse_orphans(store)
-    except Exception as e: logger.warning(f'permission requests left open by the last run not closed: {e}')
     for run in store.running_runs():
         store.update_run(run['RunId'], {'Status': 'stopped'}, finished=True)
     # ...and an act a press had under way is said on its card as cut - it may have gone (verdicts.cut_acts)

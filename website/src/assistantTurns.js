@@ -1,7 +1,7 @@
 // Reconcile optimistic chat bubbles with the durable turns returned by the server.
 // Local bubbles use a/u/r/context ids; persisted comments use their database id. Comparing only
 // ids drew both copies after every freshness read even though the server had recorded one turn.
-import { ALL_LABELS, VERBS } from "./buttons.js";
+import { ALL_LABELS, VERBS, label as btn } from "./buttons.js";
 
 const optimistic = (m) => typeof m?.id === "string" && /^(?:a|u|r|context)\d+$/.test(m.id);
 const words = (v) => String(v || "").replace(/\s+/g, " ").trim();
@@ -199,4 +199,7 @@ export const pressedNoteOf = (m) => m?.pressedNote || m?.card?.pressed_note || "
 const READ_ON_NEXT = new Set(["report", "fyi"]);
 // ...and an agent's finished task, read by Next from its place under Tasks (the owner, 2026-11-02)
 const readOnNext = (c) => READ_ON_NEXT.has(c?.lane) || c?.kind === "agentdone" || (c?.kind === "report" && !c?.tid);
-export const nextBadge = (card) => card?.kind === "fyis" ? VERBS.next.states.batch : readOnNext(card) ? VERBS.next.states.read : VERBS.next.label;
+// AN FYI'S MOVE IS "All read, next", one or a handful (the owner, 2026-11-30: "it should always say All read, next even if only single fyi"):
+// the word on its button and the badge it wears after. A closed task's news is not one - Next does not read it (railwalk.kind_of)
+const allRead = (c) => c?.kind === "fyis" || (c?.kind === "fyi" && c?.lane === "fyi" && !c?.closed);
+export const nextBadge = (card) => btn("next", allRead(card) ? "batch" : readOnNext(card) ? "read" : undefined);

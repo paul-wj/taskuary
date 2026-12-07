@@ -6,6 +6,7 @@ import { t } from "./i18n.js";
 import { repoLabel } from "./repoNames.js";
 import { CATALOGUE } from "./connectorCatalog.js";
 import { senderName } from "./personName.js";
+import { noteLine } from "./mailNote.js";
 
 const CHANNEL_NAMES = { email: "Email", whatsapp: "WhatsApp", telegram: "Telegram", slack: "Slack", teams: "Teams", github: "GitHub",
   monday: "Monday", jira: "Jira", linear: "Linear", imessage: "iMessage", discord: "Discord", report: "Report", assistant: "Assistant",
@@ -23,6 +24,8 @@ export const senderOf = (m) => (isMine(m) ? "You" : senderName(m) || channelName
 const oneLine = (s) => String(s || "").replace(/\s+/g, " ").trim();
 // ...cut on a word, never mid-word ("qualifying donor" stood as the end of a sentence, 2026-10-28)
 const clip = (s, n) => s.length <= n ? s : `${s.slice(0, n).replace(/\s+\S*$/, "")}…`;
+// A MESSAGE'S ONE LINE is its note: the signature block and whatever stands under it folded away (mailNote.noteLine, 2026-11-30)
+export const excerptOf = (s) => clip(oneLine(noteLine(s)), 240);
 // AN ADVISOR IDEA'S OWN LINE on a task is Taskuary's words, not something that came in: Came from says it once (detail.raised) and shows
 // the mail it was about - it drew as the message, "Advisor · Advisor" over the Advisor's text (2026-10-28)
 export const isIdeaLine = (m) => m?.Channel === "assistant" && /^idea:/.test(String(m?.ExternalId || ""));
@@ -58,7 +61,7 @@ export function groupConversations(messages = [], { ms = (s) => Date.parse(s) ||
       : isChat(m.Channel) && m.SourceName ? `s:${m.Channel}:${m.SourceName}`
       : m.Subject ? `t:${m.Channel}:${bareSubject(m.Subject)}` : `m:${m.MessageId}`;
     if (!groups.has(key)) groups.set(key, { key, channel: m.Channel || "", msgs: [] });
-    groups.get(key).msgs.push({ ...m, who: senderOf(m), excerpt: clip(oneLine(clean(m.ReadText ?? m.BodyText)), 240) });
+    groups.get(key).msgs.push({ ...m, who: senderOf(m), excerpt: excerptOf(clean(m.ReadText ?? m.BodyText)) });
   }
   return [...groups.values()].map((g) => {
     const first = g.msgs[0], last = g.msgs[g.msgs.length - 1], people = new Set(g.msgs.map((m) => m.who));
@@ -244,12 +247,9 @@ const whatOf = (facts, kind) => { const intent = factOf(facts, "intent");
 export const sortedLine = (facts, kind, { prefix = true, short = false } = {}) => {
   const what = t(whatOf(facts, kind)), repo = factOf(facts, "repo");
   const head = facts.triaged ? (prefix ? t(short ? "Sorted: {what}" : "Sorted as: {what}", { what }) : what) : what.charAt(0).toUpperCase() + what.slice(1);
-  const priority = facts.pills.find((p) => p.key === "priority")?.value || "regular";
-  return [head, repo && t("in {repo}", { repo }), t("{priority} priority", { priority: t(priority) })].filter(Boolean).join(" · ");
+  const priority = facts.pills.find((p) => p.key === "priority")?.value || "";
+  return [head, repo && t("in {repo}", { repo }), !["", "regular", "normal"].includes(priority) && t("{priority} priority", { priority: t(priority) })].filter(Boolean).join(" · ");
 };
-// ...UNDER THE CARD'S OWN HEAD ("What triage made of it"): the same words with no "Sorted as:", one way - a task triage sorted read
-// "a task for you", one made by hand "A task for you" (the walk, 2026-11-15)
-export const madeOf = (facts, kind) => { const s = sortedLine(facts, kind).replace(/^Sorted as: /, ""); return s.charAt(0).toUpperCase() + s.slice(1); };
 // ...AT THE FOOT OF FROM (the redesign, owner-approved 2026-10-21): "Sorted as: <what> · <priority> · <why>" - the why is the one
 // triage recorded (triageLine), never written here
 export const triageSays = (facts, kind, why = "") => [sortedLine(facts, kind), oneLine(why)].filter(Boolean).join(" · ");

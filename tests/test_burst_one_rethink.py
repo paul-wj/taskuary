@@ -6,6 +6,10 @@ from unittest import mock
 
 from taskuary import general, ingest
 from taskuary.store import MemoryStore
+from tests.waiting import until
+
+
+def waiting(tid): return len(ingest._PASSING.get(tid) or ())      # the lines of a burst waiting together for the session
 
 
 class Ses:
@@ -20,8 +24,8 @@ def test_lines_that_land_while_the_agent_works_go_in_as_one_turn():
     s = MemoryStore(); tid = s.create_task({'Title': 'Badge list', 'Kind': 'general', 'Status': 'open'}, 'router'); ses = Ses()
     with mock.patch.object(general, 'session_for', return_value=ses), mock.patch.object(ingest, 'PASS_GATHER', 0.3):
         ts = [threading.Thread(target=ingest._pass_general, args=(s, tid, mail(w))) for w in ('One more thing.', 'Ideally by today.', 'That is all.')]
-        for t in ts: t.start(); time.sleep(0.1)
-        time.sleep(0.5); ses.busy = False
+        for t in ts: t.start()
+        assert until(lambda: waiting(tid) == 3); ses.busy = False
         for t in ts: t.join(5)
     assert len(ses.sent) == 1, ses.sent
     assert all(w in ses.sent[0] for w in ('One more thing.', 'Ideally by today.', 'That is all.'))
@@ -51,26 +55,24 @@ def test_a_line_that_finds_the_session_ended_starts_it_again_instead_of_being_dr
 def test_a_change_on_the_thread_is_said_plainly_first():
     """The owner, 2026-11-05: "if i respond myself or user in the channel that takes care of the task that should also trigger the chat to
     say i see you responded there. we are good or whatever they feel like is next steps"."""
+    # ...as a fact - that he answered, in his own words; what the agent says of it is its own (the owner, 2026-11-23: the code never tells
+    # an agent how to do its job)
     own = ingest.replan_turn(mail('Done - sent it over this morning.'), own=True)
-    assert 'I see you answered' in own and 'took care of it' in own and 'nothing left' in own
-    assert own.startswith("THE THREAD CHANGED: you already answered")
-    # ...and in the summary too: a chat task draws a turn's summary in place of its words, and the line that said "I see you answered Ray
-    # there" was in the words alone - the re-think read as if it had not seen the owner's reply (the chat-model stress run, 2026-11-05)
-    assert '''Start the summary's "did" with that same line''' in own
+    assert own.startswith("THE THREAD CHANGED: you already answered") and "the owner's own words" in own and 'Done - sent it over' in own
 
 
 def test_two_mails_of_one_poll_go_in_in_the_order_they_came_whichever_thread_wakes_first():
     """Two mails of one poll on a task whose turn was still opening: each line's thread polled for the session on its own beat, and the
     one that woke first took the head of the burst - the second mail went in above the first, under "in the order they came"."""
-    s = MemoryStore(); tid = s.create_task({'Title': 'Badge list', 'Kind': 'general', 'Status': 'open'}, 'router'); ses = Ses(); ses.busy = False
-    general.OPENING.add(tid)
+    s = MemoryStore(); tid = s.create_task({'Title': 'Badge list', 'Kind': 'general', 'Status': 'open'}, 'router'); ses = Ses()
+    general.OPENING.add(tid)                               # ...the opening turn has the session (busy)
     try:
         with mock.patch.object(general, 'session_for', return_value=ses), mock.patch.object(ingest, 'PASS_GATHER', 0.3):
             first = threading.Thread(target=ingest._pass_general, args=(s, tid, {**mail('The first mail.'), 'message_id': 11}))
             second = threading.Thread(target=ingest._pass_general, args=(s, tid, {**mail('The second mail.'), 'message_id': 12}))
-            first.start(); time.sleep(0.15); second.start()
-            time.sleep(0.15); ses.busy = True              # the opening turn has the session: the second line's beat comes round first
-            time.sleep(0.4); ses.busy = False
+            second.start(); assert until(lambda: waiting(tid) == 1)      # the second line's beat comes round first: it heads the burst
+            first.start(); assert until(lambda: waiting(tid) == 2)
+            ses.busy = False
             first.join(5); second.join(5)
     finally: general.OPENING.discard(tid)
     assert len(ses.sent) == 1, ses.sent
@@ -86,7 +88,8 @@ def test_a_mail_a_turn_heard_meanwhile_is_not_said_again_by_the_burst_it_waited_
     with mock.patch.object(general, 'session_for', return_value=ses), mock.patch.object(ingest, 'PASS_GATHER', 0.2):
         a = threading.Thread(target=ingest._pass_general, args=(s, tid, {**mail('The first mail.'), 'message_id': 11}))
         b = threading.Thread(target=ingest._pass_general, args=(s, tid, {**mail('The second mail.'), 'message_id': 12}))
-        a.start(); time.sleep(0.1); b.start(); time.sleep(0.2)
+        a.start(); assert until(lambda: waiting(tid) == 1)
+        b.start(); assert until(lambda: waiting(tid) == 2)
         s._exec('INSERT INTO heard (TaskId,Kind,Ref,At,Grp,Seq,Sid) VALUES (?,?,?,?,?,?,?)', (tid, 'mail', '11', time.time(), 1, 0, ''))
         ses.busy = False
         a.join(5); b.join(5)
@@ -101,9 +104,9 @@ def test_a_mail_the_opening_turn_heard_is_not_said_to_be_the_next_turn():
     s = MemoryStore(); tid = s.create_task({'Title': 'Badge list', 'Kind': 'general', 'Status': 'open'}, 'router'); ses = Ses(); ses.busy = False
     general.OPENING.add(tid)
     try:
-        with mock.patch.object(general, 'session_for', return_value=ses), mock.patch.object(ingest, 'PASS_GATHER', 0.1):
+        with mock.patch.object(general, 'session_for', return_value=ses) as looked, mock.patch.object(ingest, 'PASS_GATHER', 0.1):
             t = threading.Thread(target=ingest._pass_general, args=(s, tid, {**mail('The second mail.'), 'message_id': 12})); t.start()
-            time.sleep(0.3)
+            assert until(lambda: looked.called)    # ...it waits for the turn that is opening (its first look for the session)
             s._exec('INSERT INTO heard (TaskId,Kind,Ref,At,Grp,Seq,Sid) VALUES (?,?,?,?,?,?,?)', (tid, 'mail', '12', time.time(), 1, 0, ''))
             general.OPENING.discard(tid)           # the opening turn heard it, answered, and let go
             t.join(5)

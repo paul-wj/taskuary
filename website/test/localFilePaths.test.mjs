@@ -50,5 +50,19 @@ test("a file the agent showed is drawn in the turn that showed it, from the call
   assert.equal(filesOf(call("c3", "show"), answer("c3", `${FILES_MARK}${JSON.stringify(forged)}`)), null);
   assert.equal(filesOf(call("c4", "show"), answer("c4", said, true)), null);
   assert.equal(filesOf(call("c5", "Bash", {}), answer("c5", said)), null);
+  // ...and a file shown with its own title carries it (show's {path, title}, 2026-11-27): the row is drawn by its title
+  const titled = [{ ...ROWS[0], title: "Crossword - print copy" }];
+  assert.equal(filesOf(call("c6", "show"), answer("c6", `${FILES_MARK}${JSON.stringify(titled)}`)).files[0].title, "Crossword - print copy");
+});
+
+test("a folder the agent showed is one artifact listing its files, each opened through the task's path door (agenttools._folder_row)", () => {
+  const dir = "C:\\Users\\alex\\Downloads\\night-scripts";
+  const row = { name: "night-scripts", path: dir, kind: "folder", url: "/api/tasks/42/local-path",
+    files: [{ name: "backup.ps1", path: `${dir}\\backup.ps1`, folder: false, size: 8 }, { name: "logs", path: `${dir}\\logs`, folder: true, size: 0 }] };
+  const got = filesOf(call("f1", "show"), answer("f1", `Shown in the owner's chat at this step: night-scripts. ${FILES_MARK}${JSON.stringify([row])}`));
+  assert.equal(got.type, "files");
+  assert.deepEqual(got.files, [{ id: `folder:${dir}`, kind: "folder", name: "night-scripts", path: dir, url: "/api/tasks/42/local-path", files: row.files }]);
+  // ...never a folder row pointing at any other door
+  assert.equal(filesOf(call("f2", "show"), answer("f2", `${FILES_MARK}${JSON.stringify([{ ...row, url: "/api/task-outputs/42/x" }])}`)), null);
 });
 

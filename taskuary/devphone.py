@@ -47,8 +47,8 @@ def block() -> str:
     if not live(): return ''
     return ('THE CODING AGENTS, FROM HERE (Developer mode): coding_agents {} lists every coding agent live now - task, repo, branch, state, '
             'files changed, last line; tell_agent {"task": "TQ-0123", "text": "..."} puts the owner\'s words into that agent as if typed in '
-            'its box - their words as they said them, never yours; land {"task": "TQ-0123"} asks how its branch lands - the answers come up '
-            'as choices under your line and only the owner\'s pick lands it, so never say it landed.\n\n')
+            'its box; land {"task": "TQ-0123"} asks how its branch lands - the answers come up as choices under your line and only the '
+            'owner\'s pick lands it.\n\n')
 
 
 def _tid(p: dict) -> int:
@@ -107,7 +107,7 @@ def land(store, p: dict) -> str:
     if not s['ask']: return f"{task_ref(tid)}: {s['line']}"
     prop = s.get('proposal') or {}
     _ON.choices = [(f"{a['label']} {task_ref(tid)}", {'t': LAND_ACT, 'tid': tid, 'how': a['how']}) for a in s['answers']]
-    return (f"{task_ref(tid)}: {s['line']}" + (f" The agent proposes {landing.HOW[prop['how']]}" + (f" - {prop['why']}" if prop.get('why') else '') + '.' if prop.get('how') else '')
+    return (f"{task_ref(tid)}: {s['line']}" + (f" The agent proposes {landing.HOW.get(prop['how'], prop['how'])}" + (f" - {prop['why']}" if prop.get('why') else '') + '.' if prop.get('how') else '')
             + ' The answers are under your line; ask the owner which - it lands only on their pick.')
 
 

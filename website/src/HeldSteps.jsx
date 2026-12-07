@@ -3,23 +3,28 @@
 // steps numbered, every command under one "Show the commands", one Approve that runs them in order through the one decide door
 // (the one decide door with its `steps`, shellgate.approve_steps: it stops at the first that fails and says which) and one Dismiss. Once pressed it STAYS in the
 // turn (the owner, 2026-11-09: "leave the approval card in the agent turn as well with approved"): the press it took, and what came of it.
-import React, { useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
 import api from "./api";
 import { heldCard } from "./reviewProposal.js";
 import { useVerbs } from "./actionRow.js";
 import { label as btn } from "./buttons.js";
 import { failLine, landed, pressSteps } from "./press.js";
-import { asLive, MovedPast, PressedButton } from "./PassedCard.jsx";
-import Artifact from "./Artifact.jsx";
-import { FOCUS_RING, pressable } from "./pressable.js";
+import { KeptPresses, MovedPast, PressedButton, tookOf } from "./PassedCard.jsx";
+import { ASIDE_SAID, asLive, hearViews, viewOf, viewsHeard } from "./cardView.js";
+import Artifact, { FailLine } from "./Artifact.jsx";
+import { safeHref } from "./shownPages.js";
+import { CODE } from "./codeBox.js";
 import { ALERT_INK, DIM, FAINT, INK } from "./theme.jsx";
 
 const MARK = { ran: "✓", dismissed: "✗", failed: "✗", waiting: "" };
 // `past`: the chat moved past it - its steps as they waited, Approve and Dismiss greyed (MovedPast)
 export default function HeldSteps({ reviews, onChanged, toRow = false, past = false }) {
+  useSyncExternalStore(hearViews, viewsHeard, viewsHeard);
   const c = heldCard(past ? reviews.map(asLive) : reviews), n = c.steps.length;
-  const [busy, setBusy] = useState(""), [err, setErr] = useState(""), [open, setOpen] = useState(false);
+  // ...WHAT IT RUNS IS ALWAYS ON THE CARD (the visual check, 2026-12-01: "What it runs" folded shut over a delete - he would press Approve on a
+  // command he could not see; the owner, 2026-12-01: two cards, one title, each command folded under it - "same approval twice?")
+  const [busy, setBusy] = useState(""), [err, setErr] = useState("");
   const go = async (verb) => {
     setBusy(verb); setErr("");
     const o = await pressSteps(api, c.waiting, verb), data = o.data;
@@ -30,12 +35,13 @@ export default function HeldSteps({ reviews, onChanged, toRow = false, past = fa
     if (!(landed(o) && !data?.failed && !data?.busy)) setBusy("");
     onChanged?.();
   };
-  const id = (v) => `${c.steps[0]?.id}:${v}`, live = !c.pressed;
+  // ...one the chat moved past is settled as set aside, its reason its one mark (ReviewCard's `passed`)
+  const pressed = past ? "aside" : c.pressed, says = (!busy && (!pressed || pressed === "failed") && c.error) || err, id = (v) => `${c.steps[0]?.id}:${v}`, live = !pressed;
   useVerbs(`held:${c.steps[0]?.id}`, live && !past ? [
     { id: id("approve"), group: "decide", tone: "p", label: btn("approve", "action"), disabled: !!busy, run: () => go("approve"), card: true },
     { id: id("reject"), group: "decide", tone: "s", label: "Dismiss", disabled: !!busy, run: () => go("reject"), card: true }] : [], toRow);
   return (<MovedPast on={past}>
-    <Artifact data-tq-held-steps={n} data-tq-act-state={c.pressed || "waiting"} sx={{ px: 1.5, py: 1.25 }}>
+    <Artifact data-tq-held-steps={n} data-tq-act-state={pressed || "waiting"} sx={{ px: 1.5, py: 1.25 }}>
       <Typography sx={{ fontSize: 13.5, fontWeight: 700, color: INK, lineHeight: 1.3, overflowWrap: "anywhere" }}>{c.title}</Typography>
       <Typography noWrap title={c.place || c.folder} sx={{ fontSize: 11.5, color: FAINT }}>{live ? `${c.why.replace(/\.$/, "")} · in ` : "In "}
         <Box component="span" sx={{ color: DIM, fontWeight: 600 }}>{c.folder}</Box></Typography>
@@ -43,32 +49,58 @@ export default function HeldSteps({ reviews, onChanged, toRow = false, past = fa
         {c.steps.map((s) => <li key={s.id} data-tq-held-step={s.state}><span style={{ color: s.state === "dismissed" ? FAINT : INK }}>{s.text}</span>
           {MARK[s.state] && <span style={{ color: s.state === "ran" ? "var(--tq-success, #47654a)" : s.state === "failed" ? ALERT_INK : FAINT, marginLeft: 6 }}>{MARK[s.state]}</span>}</li>)}</Box>}
       {/* ...a read outside the task's folders has no command to show (readgate.py) */}
-      {c.steps.some((s) => s.command) && <Typography {...pressable(() => setOpen((o) => !o))} data-tq-show-command="" aria-expanded={open}
-        sx={{ ...FOCUS_RING, display: "inline-block", mt: 0.4, fontSize: 11.5, color: "var(--tq-link, #55697a)", cursor: "pointer", fontWeight: 600, "&:hover": { textDecoration: "underline" } }}>
-        {open ? "Hide what it runs" : "What it runs"}</Typography>}
       {/* ...A LONG COMMAND SCROLLS IN ITS OWN BOX (the card round, 2026-11-12: a 60-line query opened to 1047 px - the card's title and why went
           off the top of the chat, and its Approve stood a screen under them) */}
-      {open && <Box component="pre" data-tq-held-commands="" tabIndex={0} sx={{ m: 0, mt: 0.4, p: 0.75, bgcolor: "var(--tq-inset, #f6f4f1)", borderRadius: 1, fontSize: 11.5, color: DIM, whiteSpace: "pre-wrap", overflowWrap: "anywhere",
-        maxHeight: 220, overflowY: "auto" }}>
+      {/* ...AND DRAWN WHOLE, the same waiting and once pressed (the owner, 2026-12-04: "a scroll bar with a query that was cut off"): wrapped, never
+          sideways, in full up to a generous height (codeBox.js, every card's code) */}
+      {c.steps.some((s) => s.command) && <Box component="pre" data-tq-held-commands="" data-tq-code="" tabIndex={0} style={CODE} sx={{ m: 0, mt: 0.4, p: 0.75, bgcolor: "var(--tq-inset, #f6f4f1)", borderRadius: 1, fontSize: 11.5, color: DIM }}>
         {c.steps.map((s, i) => `${n > 1 ? `${i + 1}. ` : ""}${s.command}`).join("\n")}</Box>}
-      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, mt: 0.6, flexWrap: "wrap" }}>
+      <Box data-tq-held-row="" sx={{ display: "flex", alignItems: "center", gap: 0.75, mt: 0.6, flexWrap: says ? "nowrap" : "wrap", "& > button": { flexShrink: 0 } }}>
         {live ? <>
           <Button size="small" variant="contained" disableElevation data-tq-held-approve="" disabled={!!busy} onClick={() => go("approve")}
             startIcon={busy === "approve" ? <CircularProgress size={12} color="inherit" /> : null}>
             {busy === "approve" ? "running…" : btn("approve", "action")}</Button>
           <Button size="small" disabled={!!busy} data-tq-held-dismiss="" onClick={() => go("reject")} sx={{ color: ALERT_INK }}>Dismiss</Button>
-          {!!c.said && <Typography sx={{ fontSize: 11.5, color: FAINT }}>{c.said}</Typography>}
+          {!says && !!c.said && <Typography sx={{ fontSize: 11.5, color: FAINT }}>{c.said}</Typography>}
         </> : <>
-          {/* ...the press it took, drawn pressed, and what came of it on the same line */}
-          <PressedButton pressed={c.pressed} />
-          <Typography data-tq-act-done="" sx={{ fontSize: 12, color: DIM, overflowWrap: "anywhere" }}>{c.said}
-            {c.url && <> · <a href={c.url} target="_blank" rel="noreferrer">{c.url.replace(/^https?:\/\//, "").slice(0, 70)}</a></>}</Typography>
+          {/* ...its buttons as they stood, greyed, the one he took marked - then the press it took and what came of it on the same line */}
+          {((k) => <KeptPresses press={k} took={tookOf(k, pressed)} />)([{ id: "approve", label: btn("approve", "action"), tone: "p" }, { id: "dismiss", label: "Dismiss", tone: "x" }])}
+          <PressedButton pressed={pressed} label={past ? viewOf(reviews[0]).aside || ASIDE_SAID : ""} />
+          <Typography data-tq-act-done="" sx={{ fontSize: 12, color: DIM, overflowWrap: "anywhere" }}>{says ? "" : c.said}
+            {c.url && !c.run && <> · <a href={safeHref(c.url)} target="_blank" rel="noreferrer">{c.url.replace(/^https?:\/\//, "").slice(0, 70)}</a></>}</Typography>
         </>}
+        {/* ...THE STEP THAT FAILED SAYS SO IN THIS ROW, after a reload too (heldCard's error), in the card's own sentence - its box kept (FailLine) */}
+        <FailLine text={says} />
       </Box>
-      {/* ...the step that failed on an earlier press says so after a reload too (heldCard's error, read off the review) */}
-      {/* ...IN THE CARD'S OWN SENTENCE, the same at the press as after a reload (the card round, 2026-11-12: the press's own line read "Step 1
-          failed: The held step failed: ..." over a single step, and "It failed: ..." once the page was read again) */}
-      {(err || (!busy && (live || c.pressed === "failed") && c.error)) && <Typography role="alert" sx={{ mt: 0.5, fontSize: 12, color: ALERT_INK }}>{(!busy && c.error) || err}</Typography>}
+      {!!c.run && <KeptRun tid={c.tid} run={c.run} />}
     </Artifact></MovedPast>
   );
+}
+
+// WHAT HIS PRESS KEPT RUNNING (serve.py: a command that keeps listening - a server - stays up for its task): running or how it ended, its
+// link (opened like any web link of the chat), the tail of what it printed, and Stop. Read live from the run, never a copy on the card
+const EVERY = 2000;
+function KeptRun({ tid, run }) {
+  const [st, setSt] = useState(null), [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    let on = true, t = 0;
+    const look = async () => {
+      try { const r = await api.get(`/api/tasks/${tid}/runs/${encodeURIComponent(run)}`); if (on) setSt(r.data); if (on && r.data?.running) t = setTimeout(look, EVERY); }
+      catch { if (on) t = setTimeout(look, EVERY * 3); }
+    };
+    look();
+    return () => { on = false; clearTimeout(t); };
+  }, [tid, run]);
+  if (!st) return null;
+  const stop = async () => { setStopping(true); try { setSt((await api.post(`/api/tasks/${tid}/runs/${encodeURIComponent(run)}/stop`)).data); } finally { setStopping(false); } };
+  const said = st.running ? "running" : st.stopped ? "stopped" : st.gone ? "not running now" : `ended${st.exit != null ? ` (exit ${st.exit})` : ""}`;
+  return (<Box data-tq-kept-run={run} data-tq-run-state={st.running ? "running" : "ended"} sx={{ mt: 0.6 }}>
+    <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap", fontSize: 12, color: DIM }}>
+      <span style={{ color: st.running ? "var(--tq-success, #47654a)" : FAINT, fontWeight: 600 }}>{st.running ? "●" : "○"} {said}</span>
+      {st.running && st.url && <a href={safeHref(st.url)} target="_blank" rel="noreferrer" data-tq-run-link="">{st.url.replace(/^https?:\/\//, "")}</a>}
+      {st.running && <Button size="small" disabled={stopping} data-tq-run-stop="" onClick={stop} sx={{ color: ALERT_INK, minWidth: 0 }}>Stop</Button>}
+    </Box>
+    {!!st.tail && <Box component="pre" data-tq-run-tail="" sx={{ m: 0, mt: 0.4, p: 0.75, bgcolor: "var(--tq-inset, #f6f4f1)", borderRadius: 1, fontSize: 11, color: DIM,
+      whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 140, overflowY: "auto" }}>{st.tail.split("\n").slice(-12).join("\n")}</Box>}
+  </Box>);
 }

@@ -25,8 +25,41 @@ def test_a_cut_turn_is_filed_with_its_words_its_steps_and_one_line():
     assert len(got) == 1 and got[0]['Body'].startswith("I've collected the pricing") and got[0]['Body'].endswith(general.CUT)
     kept = [json.loads(x) for x in sessionrecord._gen_path(tid).read_text(encoding='utf-8').splitlines()]
     assert kept[-1]['reply'] == got[0]['CommentId'] and [x['k'] for x in kept[-1]['steps']][:2] == ['tool', 'thought']
-    assert 'restarted' in general.CUT and general.CARRY_ON in general.CUT
     assert general.keep_cut_turns(s) == [], 'taken off disk once filed'
+
+
+def test_a_cut_turn_tells_him_to_type_only_while_nothing_else_carries_it_on():
+    """Walk 38: a restart cut a turn whose browser click waited his press; his press after the restart woke the agent and it answered - and
+    "type to carry on" stood over that answer. A card that waits is the way on - no line at all under it (the owner, 2026-12-03: "No line,
+    card just waits") - and once a turn after a cut one begins its line asks nothing.
+    AND NOTHING ON SCREEN MOVES FOR IT (the owner's approved design, 2026-12-02: the chat only grows at its foot - a filed answer drawn above
+    a card already on screen was the same reordering as a page drawn under one): the card stays after the step it came after, the turn's
+    line under it, and his press moves nothing."""
+    from taskuary import chatlog, conversation
+    from tests.waiting import next_second
+    s = MemoryStore(); tid = s.create_task({'Title': 'Register Northwind on the portal', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    general.wait_line(s, tid, 'Register us on the vendor portal', line_id='l-1'); conversation.hear(s, tid, ['l-1'], turn=True)
+    chatlog.step(s, tid, 'sid1', 'call-1', {'k': 'tool', 'name': 'browser', 'what': 'Filled the sign-up form'}, state='completed')
+    rid = s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'Origin': 'agent', 'Reason': 'held before it ran: click Submit',
+                        'DraftText': json.dumps({'action': 'browser_act', 'sid': 'fx', 'site': 'portal.vendor.example', 'what': 'click Submit', 'command': 'click Submit'})})
+    chatlog.advance(s, tid)
+    next_second(); turn(s, tid); general.keep_cut_turns(s)              # ...the restart, a second after the card was raised
+    said = lambda: [c['Body'] for c in s.list_comments(tid) if c['ActorType'] == general.ASSISTANT_TYPE]
+    assert 'restarted' not in said()[-1], said()            # ...the owner, 2026-12-03: "No line, card just waits"
+    def drawn():
+        t = next(x for x in chatlog.serve(s, tid)['items'] if x['kind'] == 'turn')
+        return t, [s_['text'] if s_['k'] == 'said' else s_['what'] for s_ in t['steps']], [(c['review'], c['after']) for c in t['cards']]
+    t, steps, cards = drawn()
+    assert steps == ['Filled the sign-up form'] and 'restarted' not in str(t.get('tail') or '') and cards == [(rid, 's:sid1:call-1')], (steps, cards, t.get('tail'))
+    next_second(); s.decide_review(rid, 'approved', None, 'owner'); chatlog.advance(s, tid)
+    assert drawn()[2] == cards, 'his press moves nothing'
+    other = s.create_task({'Title': 'Expense tools', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    turn(s, other); general.keep_cut_turns(s)
+    cut = [c['Body'] for c in s.list_comments(other) if c['ActorType'] == general.ASSISTANT_TYPE]
+    assert cut[-1].endswith(general.CUT) and cut[-1].startswith("I've collected the pricing")
+    general.carried_on(s, other)                                     # ...a turn after it begins (send_prompt)
+    now = [c['Body'] for c in s.list_comments(other) if c['ActorType'] == general.ASSISTANT_TYPE]
+    assert now[-1] == cut[-1][:-len(general.CUT)] + general.CUT_ON and general.CARRY_ON not in now[-1], now
 
 
 def test_a_turn_that_ended_here_leaves_nothing_and_a_closed_task_gets_no_cut_line():
@@ -67,6 +100,7 @@ def test_a_turn_whose_cli_died_part_way_keeps_its_steps_and_its_failure_where_it
 def _died_part_way(case):
     from unittest import mock
     from taskuary import clipool, conversation, terminal
+    from taskuary.chatlog import turn_words
     from test_general_turn_ends_short import researcher
     s = MemoryStore(); tid = researcher(s)
     def dies(profile, prompt, trace, resume=None, **kw):
@@ -79,14 +113,15 @@ def _died_part_way(case):
         except Exception: pass
     turns = lambda: [x for x in conversation.items(s, tid)['items'] if x['kind'] == 'turn']
     now = turns()
-    assert len(now) == 1 and now[0]['state'] == 'failed' and [x['k'] for x in now[0]['steps']] == ['tool'], now
-    assert now[0]['text'] == "Gail's note asks for the renewal terms." and 'middle of its turn' in now[0]['fail'], now
+    # ...its words where it said them, after its read, and not again under it (chatlog.read: the words that streamed are its rows, `tail` the rest)
+    assert len(now) == 1 and now[0]['state'] == 'failed' and [x['k'] for x in now[0]['steps']] == ['tool', 'said'] and not now[0].get('tail'), now
+    assert turn_words(now[0]) == "Gail's note asks for the renewal terms." and 'middle of its turn' in now[0]['fail'], now
     # ...and once he writes again, it still says so, where it happened - and the next turn's clock is its own
     s.add_comment(tid, 'owner', general.USER_TYPE, 'Carry on, please')
     s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'The reply to Gail is drafted.')
     later = turns()
     assert later[0]['id'] == now[0]['id'] and later[0]['state'] == 'failed' and later[0]['fail'] == now[0]['fail'], later
-    assert later[0]['text'] == now[0]['text'] and later[1]['text'] == 'The reply to Gail is drafted.', later
+    assert turn_words(later[0]) == turn_words(now[0]) and turn_words(later[1]) == 'The reply to Gail is drafted.', later
     assert later[1]['started'] is None or later[1]['started'] >= now[0]['ended'] - 1, later
 
 
@@ -133,3 +168,42 @@ def test_a_long_command_keeps_its_key_so_its_step_reads_as_a_script_never_as_jso
     assert set(got['args']) == {'command', 'description'} and got['args']['description'] == 'Build the deck'
     assert got['args']['command'].startswith('python -c "print(1)') and got['args']['command'].endswith('…')
     assert len(got['args']['command']) == general.ARG_CHARS + 1
+
+
+def test_a_turn_that_dies_while_its_card_waits_draws_nothing_under_the_card_and_his_press_is_the_way_on(tmp_path):
+    """The recorded walk of 0.4.6.43 (Claude CLI): the agent handed him a sign-in step, its call held at the card; at 90 s the CLI's turn
+    failed with an empty error, and the chat drew "It stopped without saying why" and Try again UNDER the card that still waited (locked rule
+    10: nothing after a card that waits). The card is the way on - his press wakes the agent (rule 3) - so the dead turn draws nothing more:
+    no failed line, no error step, no Try again; the agent still hears why it stopped, as its next turn. Invented world."""
+    from contextlib import ExitStack
+    import unittest
+    from taskuary import session_artifacts
+    stack = ExitStack(); case = unittest.TestCase(); case.addCleanup = stack.callback
+    from unittest import mock
+    from test_general_turn_ends_short import a_claude
+    stack.enter_context(mock.patch.object(session_artifacts, 'root', lambda: tmp_path))
+    a_claude(case)
+    with stack: _died_under_its_card(case)
+
+
+def _died_under_its_card(case):
+    from unittest import mock
+    from taskuary import conversation, events, terminal
+    from taskuary.testing import Factory
+    from test_general_turn_ends_short import researcher
+    s = MemoryStore(); tid = researcher(s)
+    def dies(profile, prompt, trace, resume=None, **kw):
+        trace('progress', 'text', 'The portal needs you signed in first.')
+        Factory(s).review(tid, draft='Hi Gail, the renewal terms are attached.')       # ...the card it raised, waiting for his press
+        raise RuntimeError('')                       # ...the CLI's turn failed with an empty error, its held call cut
+    with mock.patch.dict(terminal.SESSIONS, {}, clear=True), mock.patch('taskuary.agents.run_cli', side_effect=dies):
+        sess = general.start_session(s, tid, pick='cli:claude')
+        try: sess.send_prompt('Read the renewal terms on the portal', pick='cli:claude')
+        except Exception: pass
+    items = conversation.items(s, tid)['items']
+    [t] = [x for x in items if x['kind'] == 'turn']
+    assert [c['status'] for c in t.get('cards') or []] == ['pending'], t
+    assert not t.get('fail') and not any(x.get('k') == 'error' for x in t['steps']), t
+    assert not (t.get('summary') or {}).get('retry'), t
+    assert [x['kind'] for x in items if x['kind'] == 'fail'] == [], items
+    assert any(e['kind'] == 'stopped' for e in events.pending(s, tid)), 'the agent still hears that its turn stopped, and why'

@@ -88,7 +88,7 @@ class SkillToolTests(unittest.TestCase):
         from taskuary import origin, terminal
         s = MemoryStore(); tid = owner_task(s, Tags='skill:bill')
         system = general._prompt(s, tid)[0]
-        listed = agenttools.call(s, tid, 'skills', {}, {})
+        listed = agenttools.call(s, tid, 'skills', {}, {}).removeprefix(agenttools.DONE)      # ...the tool's answer, in its one shape
         self.assertIn(skills.BRIEF_HEAD + '\n' + listed, system)
         self.assertIn('- bill: Post a card transaction as an AP bill. Use when a transaction line from the card feed\n', system)
         self.assertIn('\nTriage read this task as: bill', system)                 # said after the list, never inside it: the list is every task's
@@ -194,7 +194,7 @@ class SkillToolTests(unittest.TestCase):
         self.assertIn('- w9: Collect a vendor W-9. Use when a new vendor needs a W-9', listed); self.assertNotIn('bills under $500', listed)
         self.assertIn('bills under $500', call(name='bill'))
         skills.set_on('w9', False); self.assertNotIn('- w9:', call())
-        s.set_setting('playbooks_enabled', '0', 't'); self.assertEqual(call(), 'Skills are switched off.')
+        s.set_setting('playbooks_enabled', '0', 't'); self.assertEqual(call(), agenttools.DONE + 'Skills are switched off.')
 
     def test_end_turn_and_ask_owner_reach_the_turns_end_as_its_summary_and_question(self):
         s = MemoryStore(); tid = owner_task(s)
@@ -203,8 +203,30 @@ class SkillToolTests(unittest.TestCase):
         said = selfclose.take_marks(tid)
         text, summ = selfclose.summary_marker('Matched it.\n\n' + said)
         self.assertEqual(summ['did'], 'Matched the vendor'); self.assertEqual(summ['name'], 'Post the card charge')
-        self.assertEqual(selfclose.ask_markers(text)[1], [('Which card should it go on?', [])])
+        self.assertEqual(selfclose.ask_markers(text)[1], [], 'the question is its card, never a mark the turn files')
+        from taskuary import proposals
+        self.assertEqual([q['question'] for r in proposals.asks_waiting(s, tid) for q in proposals.asks_of(json.loads(r['DraftText']))], ['Which card should it go on?'])
         self.assertEqual(selfclose.take_marks(tid), '')                  # taken once
+
+    def test_a_question_asked_mid_turn_is_his_card_at_once_whatever_ends_the_turn(self):
+        """His coding task, 2026-11-30: Claude over ACP ends its turn by its own Stop hook, which never sees ask_owner's mark - the turn read
+        "Asked you a question" with no card under it, and the question only in prose. It stands the moment it is asked, under the turn at work,
+        and a turn's end that files the same question finds it standing: one question, never two."""
+        from taskuary import chatlog, hooks, workerstate as ws, terminal as term
+        s = MemoryStore(); tid = owner_task(s)
+        sess = mock.Mock(task_id=tid, sid='run1', alive=True, store=s, acp=True, bg={}, subagents=[])
+        with mock.patch.dict(term.SESSIONS, {'run1': sess}, clear=True):
+            ws.record(s, tid, 'run1', 'working', source='hook')
+            chatlog.put(s, tid, 'turn', 't:1', {'started': 1e9}, state='working')
+            from taskuary import proposals
+            with mock.patch.object(agenttools, 'holder', return_value=None):         # ...its call answered at once here: the hold is pinned beside it
+                said = agenttools.call(s, tid, 'ask_owner', {'question': 'What should change in the plan?', 'choices': ['The wage spread', 'The access']}, {})
+            self.assertIn('in his chat', said)
+            [rv] = proposals.asks_waiting(s, tid)
+            self.assertEqual(proposals.asks_of(json.loads(rv['DraftText'])), [{'question': 'What should change in the plan?', 'choices': ['The wage spread', 'The access']}])
+            hooks._events(sess, {'hook_event_name': 'Stop', 'last_assistant_message': 'I need one thing from you first.'})       # ...Claude's own Stop
+            hooks._events(sess, {'hook_event_name': 'Stop', 'last_assistant_message': selfclose.take_marks(tid)})               # ...a road that files the mark
+            self.assertEqual(ws.status(s, tid)['requests'], [], 'one question, its card - never a second one filed as the turn ends')
 
 
 # ── 6b. a turn that stopped before it answered leaves its ask owed (walk 8, 2026-11-23) ───────────────────────────────────────
@@ -339,6 +361,7 @@ class CheckBackTests(unittest.TestCase):
         from taskuary import rulebook
         s = MemoryStore(); tid = owner_task(s, 'Vendor W-9', Status='waiting')
         s._exec("UPDATE task SET WaitingOn='ray.colton@northwind.example' WHERE TaskId=?", (tid,))
+        s.set_setting('org_chart', json.dumps([{'email': 'ray.colton@northwind.example', 'name': 'Ray Colton', 'pinned': True}]), 't')   # ...never made of the address
         s.add_message({'TaskId': tid, 'Direction': 'out', 'Subject': 'W-9?', 'Body': 'Could you send the W-9?', 'Channel': 'email',
                        'SentAt': f'{datetime.now() - timedelta(days=7):%Y-%m-%d %H:%M:%S}', 'Status': 'routed'})
         it = {'key': f'task:{tid}', 'kind': 'todo', 'lane': 'theirs', 'tid': tid}
@@ -350,7 +373,7 @@ class CheckBackTests(unittest.TestCase):
                 s.set_setting('general_auto_enabled', '0', 'owner'); remind.tick(s); self.assertEqual(fired, [], 'the switch is off')
                 s.set_setting('general_auto_enabled', '1', 'owner'); remind.tick(s); remind.tick(s)
         self.assertEqual(len(fired), 1); self.assertEqual(fired[0][0], tid)
-        self.assertIn('Ray Colton', fired[0][1]); self.assertIn('chase', fired[0][1])
+        self.assertIn('Ray Colton', fired[0][1]); self.assertIn('is late', fired[0][1])
         self.assertTrue(checkback.woke(s, tid)); self.assertFalse(s.get_task(tid).get('CheckBackAt'))
         self.assertIsNone(rulebook.recommended(s, it), 'its woken agent speaks for it: no Chase lit over its turn')
 
@@ -361,6 +384,7 @@ class CheckBackTests(unittest.TestCase):
         def late_task(title):
             tid = owner_task(s, title, Status='waiting')
             s._exec("UPDATE task SET WaitingOn='ray.colton@northwind.example' WHERE TaskId=?", (tid,))
+            s.set_setting('org_chart', json.dumps([{'email': 'ray.colton@northwind.example', 'name': 'Ray Colton', 'pinned': True}]), 't')   # ...never made of the address
             s.add_message({'TaskId': tid, 'Direction': 'out', 'Subject': 'W-9?', 'Body': 'Could you send the W-9?', 'Channel': 'email',
                            'SentAt': f'{datetime.now() - timedelta(days=7):%Y-%m-%d %H:%M:%S}', 'Status': 'routed'})
             return tid, {'key': f'task:{tid}', 'kind': 'todo', 'lane': 'theirs', 'tid': tid}
@@ -378,7 +402,7 @@ class CheckBackTests(unittest.TestCase):
             s.set_setting('general_auto_enabled', '1', 'owner')
             other, _ = late_task('Signed lease'); remind.tick(s); remind.tick(s)
             self.assertEqual([t for t, _ in fired], [other], 'a first agent, once, on the task none has worked')
-            self.assertIn('Ray Colton', fired[0][1]); self.assertIn('chase', fired[0][1])
+            self.assertIn('Ray Colton', fired[0][1]); self.assertIn('is late', fired[0][1])
             room[0] = False; third, _ = late_task('Insurance card'); remind.tick(s)
         self.assertEqual(len(fired), 1); self.assertTrue(checkback.woke(s, third))
         self.assertEqual((s.get_dispatch(third) or {}).get('Turn'), 'replan', 'a full house queues its turn')
@@ -408,7 +432,7 @@ class CheckBackTests(unittest.TestCase):
         hdr = {'X-Taskuary-Token': srv['agent_token'], guard.TASK_HDR: guard.task_proof(srv, tid)}
         def end(when):
             r = c.post(f'/api/mcp?task={tid}', headers=hdr, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'end_turn',
-                        'arguments': {'did': 'Asked Erin Blake for the signed order form', 'check_back': {'when': when, 'what': 'Erin sent the order form'}}}})
+                        'arguments': {'did': 'Asked Erin Blake for the signed order form', 'nothing_left': False, 'check_back': {'when': when, 'what': 'Erin sent the order form'}}}})
             selfclose.take_marks(tid); return r.json()['result']['content'][0]['text']
         with mock.patch.object(server, 'store', s), mock.patch('taskuary.remind.datetime') as dt:
             dt.now.return_value, dt.side_effect = datetime(2026, 11, 24, 3, 0), datetime
@@ -428,7 +452,7 @@ class CheckBackTests(unittest.TestCase):
         s = MemoryStore(); tid = owner_task(s, 'Get a corrected Trainly quote'); agenttools.heard(tid)     # ...as its turn began
         cb ={'when': 'Thursday 26 November', 'what': 'Dana Holt sent the corrected quote'}
         ended = {'type': 'tool_call', 'name': 'mcp__taskuary__end_turn', 'detail': {'tool_call_id': 't9', 'args': {
-            'did': 'Drafted the emails to Dana Holt and Alex Doyle', 'check_back': cb}}}
+            'did': 'Drafted the emails to Dana Holt and Alex Doyle', 'nothing_left': False, 'check_back': cb}}}
         def file(trace):
             with mock.patch.object(general, '_selected', return_value=('api:test', 'Test', 'm')): sess = general.GeneralSession(s, tid)
             try:
@@ -444,7 +468,7 @@ class CheckBackTests(unittest.TestCase):
         said = [c['Body'] for c in s.list_comments(tid) if c.get('Actor') == 'taskuary']
         self.assertTrue(any('The check-back is set for' in b for b in said), said)
         s.update_task(tid, {'CheckBackAt': None, 'CheckBackWhat': None}, 'owner')
-        agenttools.call(s, tid, 'end_turn', {'did': 'x', 'check_back': {'when': 'garbled', 'what': 'y'}}, {'check_back': lambda *a: {}})
+        agenttools.call(s, tid, 'end_turn', {'did': 'x', 'nothing_left': False, 'check_back': {'when': 'garbled', 'what': 'y'}}, {'check_back': lambda *a: {}})
         selfclose.take_marks(tid); file(True)
         self.assertFalse(s.get_task(tid).get('CheckBackAt'), 'a call a door answered is the agent\'s to make again, never made twice')
 
@@ -486,8 +510,3 @@ def test_the_general_agent_never_reads_the_owners_lines_about_people_off_its_tas
     assert (block + brief).count('books the offsites') == 1, 'said once - a general agent is told it every turn, not in its brief too'
 
 
-def test_a_message_that_changes_nothing_is_said_so_in_one_line():
-    """The owner, 2026-11-05: "the agent gets new message which is new input it can just say this is the same result nothing changed"."""
-    from taskuary import ingest
-    # ...in a line of its own: a sentence scripted for it was said back word for word, turn after turn (the recorded flood, 2026-11-11)
-    assert 'changes nothing' in ingest.REPLAN and 'one line of your own' in ingest.REPLAN and 'Nothing new here' not in ingest.REPLAN

@@ -8,17 +8,18 @@ push / deploy' says only whether an agent may go without one). What this adds is
 after the agent stops typing, something watches what its work did to CI and hands the
 failure back with the failing check named.
 
-The PR lives on the task as a comment marker (PR_MARK) - no schema change, and the whole
-history of what was opened stays readable in the task itself.
+Where the work went lives in Taskuary's own record of the task (KEY), never in a comment: a comment is words anyone on the
+task can write - an agent's answer that read `PULL REQUEST {...}` was the PR its close-out merged (red team round 7).
 """
 import json, re
 from datetime import datetime
 from loguru import logger
 
-PR_MARK = 'PULL REQUEST'          # comment marker: 'PULL REQUEST {json}'
+KEY = 'ci_landed'                 # :<tid> -> {'pr': {...}, 'push': {...}, 'kind': the one that happened last, 'fed': [failures handed back]}
+PR_MARK = 'PULL REQUEST'          # the old comment marker, read once into KEY as the store opens ('ci_landed_moved')
 PRC_MARK = 'PR COMMENT'           # a human's comment on that PR, kept on the task's own thread
 PUSH_MARK = 'PUSHED'              # the same, for work landed straight on the default branch
-CI_MARK = 'CI FEEDBACK'           # what we have already handed back, so it goes back ONCE
+CI_MARK = 'CI FEEDBACK'           # the line a red build is handed back with
 BRANCH_SAFE = re.compile(r'[^a-zA-Z0-9._/-]+')
 TOKEN_URL = re.compile(r'https://[^@/]*@')     # never let a PAT reach a log line or a comment
 
@@ -37,41 +38,35 @@ def _cfg(store) -> dict:
     except ValueError: return {}
 
 
+def record(store, task_id: int) -> dict:
+    try: return json.loads(store.get_setting(f'{KEY}:{int(task_id)}') or '{}') or {}
+    except (TypeError, ValueError): return {}
+
+
+def _keep(store, task_id: int, r: dict): store.set_setting(f'{KEY}:{int(task_id)}', json.dumps(r), 'system')
+
+
 def pr_of(store, task_id: int):
-    """The pull request opened for this task, if any - read back off its comments."""
-    for c in reversed(store.list_comments(task_id)):
-        body = str(c.get('Body') or '')
-        if body.startswith(PR_MARK):
-            try: return json.loads(body[len(PR_MARK):].strip())
-            except ValueError: return None
-    return None
+    "The pull request opened for this task, if any."
+    return record(store, task_id).get('pr') or None
 
 
 def landing_of(store, task_id: int):
     """Where this task's work actually WENT - a pull request or a direct push, whichever
     happened last. Both are the same question to everything downstream (what commit do I
     check CI on?), so both answer it the same way: {kind, repo, sha, url, ...}."""
-    for c in reversed(store.list_comments(task_id)):
-        body = str(c.get('Body') or '')
-        for mark, kind in ((PR_MARK, 'pr'), (PUSH_MARK, 'push')):
-            if body.startswith(mark):
-                try: return {**json.loads(body[len(mark):].strip()), 'kind': kind}
-                except ValueError: return None
-    return None
+    r = record(store, task_id)
+    return {**r[r['kind']], 'kind': r['kind']} if r.get(r.get('kind') or '') else None
 
 
-def _save_pr(store, task_id: int, pr: dict, actor='ci'):
-    store.add_comment(task_id, actor, 'agent', f'{PR_MARK} {json.dumps(pr)}')
-
-
-def _save_push(store, task_id: int, info: dict, actor='ci'):
-    store.add_comment(task_id, actor, 'agent', f'{PUSH_MARK} {json.dumps(info)}')
-
-
-def flow(store) -> str:
-    """'pr' (a draft pull request) or 'direct' (straight onto the default branch). The
-    owner's call: on your own repo the PR is ceremony, on a shared one it is the review."""
-    return store.get_setting('git_flow', 'pr')
+def _save(store, task_id: int, kind: str, info: dict): _keep(store, task_id, {**record(store, task_id), kind: info, 'kind': kind})
+def opened(store, repo: str) -> set:
+    "The numbers of the pull requests Taskuary itself opened on `repo` - by its own record (push_and_open), never a mark in their titles."
+    rows = store._rows("SELECT Detail FROM audit WHERE Action='pr_opened' AND Detail LIKE ?", (f'%{json.dumps(str(repo))[1:-1]}%',))
+    got = (json.loads(r['Detail'] or '{}') for r in rows)
+    return {int(d['number']) for d in got if str(d.get('repo') or '').lower() == str(repo).lower() and str(d.get('number') or '').isdigit()}
+def _save_pr(store, task_id: int, pr: dict, actor='ci'): _save(store, task_id, 'pr', pr)
+def _save_push(store, task_id: int, info: dict, actor='ci'): _save(store, task_id, 'push', info)
 
 
 def branch_for(store, task_id: int, cwd: str) -> str:
@@ -90,13 +85,15 @@ def pr_plan(store, task_id: int, p: dict = None) -> dict:
     owner named on this task, else the session's; and its `repo` only where nothing else says which."""
     import os
     from . import landing, terminal as hub_term
-    from .store import task_ref
     p, t = p or {}, store.get_task(task_id) or {}
     norm = lambda d: os.path.normcase(os.path.realpath(d))
     at = landing.top(str(p.get('cwd') or ''))
-    cwd = at if at and norm(at) in map(norm, landing.named(store, task_id)) else getattr(hub_term.session_for(task_id), 'cwd', None) or ''
+    # ...else the session's checkout, else where the task's work is (landing.checkout: the one he named) - never a work folder with no git in it
+    ses = getattr(hub_term.session_for(task_id), 'cwd', None) or ''
+    cwd = at if at and norm(at) in map(norm, landing.named(store, task_id)) else (landing.top(ses) and ses) or landing.checkout(store, task_id) or ses
     repo = known_repo(store, task_id, cwd) or str(p.get('repo') or '')
-    return {'title': f"[{task_ref(task_id)}] {' '.join(str(p.get('title') or '').split()) or t.get('Title') or 'work'}"[:120],
+    # ...its title the work's own words, never the task's handle: what goes to GitHub is read by people who have no Taskuary (walk 28, G1)
+    return {'title': (' '.join(str(p.get('title') or '').split()) or t.get('Title') or 'work')[:120],
             'repo': repo, 'branch': branch_for(store, task_id, cwd) if cwd else '', 'base': base_of(store, cwd, repo), 'cwd': cwd}
 
 
@@ -163,7 +160,7 @@ def pr_why(plan: dict) -> str:
     return ''
 
 
-def push_and_open(store, task_id: int, plan: dict, body: str, actor='owner') -> dict:
+def push_and_open(store, task_id: int, plan: dict, body: str, actor='owner', review: int = None) -> dict:
     """THE ONE ROAD A PULL REQUEST GOES BY (his Approve on its card - open_for_task - and Open a PR on the work's card - landing._pr): the
     branch pushed as the agent's own push would go, then the draft opened through the GitHub card and kept on the task. A RuntimeError says
     what went and what did not."""
@@ -176,24 +173,29 @@ def push_and_open(store, task_id: int, plan: dict, body: str, actor='owner') -> 
     except Exception as e: raise RuntimeError(f'{branch} was pushed, but no pull request was opened: {str(e)[:300]}') from e
     pr['repo'], pr['checks'], pr['checked_at'] = repo, None, None
     _save_pr(store, task_id, pr, actor)
-    store.audit('task', task_id, 'pr_opened', actor, detail={'repo': repo, 'number': pr['number']})
+    # ...one his card's press opened is said by that card, never again as a line (general.presses: a card's own act; walk 28, G1)
+    store.audit('task', task_id, 'pr_opened', actor, detail={'repo': repo, 'number': pr['number'], **({'review': review} if review else {})})
     logger.info(f'PR #{pr["number"]} opened for task {task_id} ({repo} {branch} -> {base})')
     return pr
 
 
-def open_for_task(store, task_id: int, actor='owner', p: dict = None) -> dict:
+def open_for_task(store, task_id: int, actor='owner', p: dict = None, review: int = None) -> dict:
     """Push this task's branch and open (or find) its draft PR. `p`: the proposal its card showed - what was shown is what is opened
     (pr_plan), the agent's own `body` its words. One that cannot go (pr_why) is refused with the fix, as it is at the raise."""
-    from .store import task_ref
     plan = pr_plan(store, task_id, p)
     if (why := pr_why(plan)): raise RuntimeError(why)
+    return push_and_open(store, task_id, plan, pr_body(store, task_id, plan['repo'], p), actor, review)
+
+
+def pr_body(store, task_id: int, repo: str, p: dict = None) -> str:
+    """A pull request's body, for every road that opens one (open_for_task, landing._pr): the agent's words, else the task's summary - and
+    never the task's handle, which means nothing to whoever reads it on GitHub (walk 28, G1: "Opened by Taskuary for TQ-0021") - nor anything of
+    Taskuary's own screen (walk 29, G1: "approve its merge on the task in Taskuary" went to the public): what leaves is the work's own words."""
     t = store.get_task(task_id) or {}
     # the issue this task came from closes with the merge - GitHub's own keyword, when both live in one repo
     iss = re.search(r'github\.com/([^/]+/[^/]+)/issues/(\d+)', str(t.get('SourceRef') or ''))
-    closes = f"Closes #{iss.group(2)}\n\n" if iss and iss.group(1).lower() == plan['repo'].lower() else ''
-    body = (f"Opened by Taskuary for {task_ref(task_id)}.\n\n{closes}{(str((p or {}).get('body') or '').strip() or t.get('Summary') or '')[:1500]}\n\n"
-            '_Draft: it merges when you approve its merge on the task in Taskuary, or merge it here yourself._')
-    return push_and_open(store, task_id, plan, body, actor)
+    closes = f"Closes #{iss.group(2)}\n\n" if iss and iss.group(1).lower() == str(repo).lower() else ''
+    return f"{closes}{(str((p or {}).get('body') or '').strip() or t.get('Summary') or '')[:1500]}".strip()
 
 
 def _where(store, task_id: int):
@@ -209,63 +211,10 @@ def _where(store, task_id: int):
     return cwd, repo, base_of(store, cwd, repo), branch_for(store, task_id, cwd)
 
 
-def push_direct(store, task_id: int, actor='owner') -> dict:
-    """Land the work straight on the default branch - no pull request. What the owner of
-    their own repo usually wants, and never the default.
-
-    Deliberately narrow: it pushes COMMITS THAT ALREADY EXIST. A dirty tree is refused
-    rather than committed on the agent's behalf (a generated commit message over changes
-    nobody read is exactly the step this product does not take), and nothing ahead of the
-    remote is 'nothing to do', not an error. Force is never passed: a rejected push means
-    the branch moved underneath you, and the answer is to pull, not to overwrite."""
-    from .agents import _git, _git_rc
-    from .store import task_ref
-    cwd, repo, base, branch = _where(store, task_id)
-    if _git(cwd, 'status', '--porcelain').strip():
-        raise RuntimeError('the checkout has uncommitted changes - the agent should commit them first '
-                           '(Taskuary will not write a commit message for work nobody has read)')
-    _git(cwd, 'fetch', 'origin', base)
-    ahead = (_git(cwd, 'rev-list', '--count', f'origin/{base}..HEAD') or '0').strip()
-    if ahead in ('', '0'):
-        raise RuntimeError(f'nothing to push - HEAD is not ahead of origin/{base}')
-    sha = (_git(cwd, 'rev-parse', 'HEAD') or '').strip()
-    rc, out = _git_rc(cwd, 'push', 'origin', f'HEAD:{base}', timeout=120)
-    # git says nothing useful on success; a non-zero exit IS the rejection we must not swallow
-    if rc != 0 or re.search(r'rejected|error:|fatal:', out or '', re.I):
-        # the advice fits the refusal: "pull and rebase" was said to a token with no Contents: write, which no rebase fixes
-        why = out or ''
-        fix = (' - the token may not push here; it needs Contents: write for this repository' if re.search(
-                   r'Permission to .* denied|not granted|403|Authentication failed|could not read Username', why, re.I)
-               else ' - pull and rebase, then push again (Taskuary never force-pushes)' if re.search(r'non-fast-forward|fetch first', why, re.I)
-               else ' (Taskuary never force-pushes)')
-        raise RuntimeError('git refused the push: ' + TOKEN_URL.sub('https://', why)[:300] + fix)
-    info = {'repo': repo, 'branch': base, 'from': branch, 'sha': sha, 'commits': int(ahead),
-            'url': f'https://github.com/{repo}/commit/{sha}', 'state': 'pushed',
-            'checks': None, 'checked_at': None}
-    _save_push(store, task_id, info, actor)
-    store.add_comment(task_id, actor, 'human',
-                      f"Pushed {ahead} commit(s) straight to {base} ({sha[:7]}) - no pull request.")
-    store.audit('task', task_id, 'pushed_direct', actor,
-                detail={'repo': repo, 'base': base, 'sha': sha, 'commits': int(ahead)})
-    logger.info(f'task {task_id}: {ahead} commit(s) pushed to {repo} {base} ({sha[:7]})')
-    return info
-
-
-def land(store, task_id: int, actor='owner') -> dict:
-    """Publish this task's work the way the owner configured it: a draft pull request, or
-    straight onto the default branch. One door, so the button, the endpoint and an approved
-    proposal cannot disagree about which flow is in force."""
-    return (push_direct if flow(store) == 'direct' else open_for_task)(store, task_id, actor)
-
-
 def _already_fed(store, task_id: int) -> set:
     """Which failures this task has already been told about - a red build must reach the
     agent once, not on every poll until it is fixed."""
-    out = set()
-    for c in store.list_comments(task_id):
-        b = str(c.get('Body') or '')
-        if b.startswith(CI_MARK): out.add(b.split('\n', 1)[0][len(CI_MARK):].strip())
-    return out
+    return set(record(store, task_id).get('fed') or ())
 
 
 def check_task(store, task_id: int, llm=None) -> dict:
@@ -300,6 +249,7 @@ def check_task(store, task_id: int, llm=None) -> dict:
     text = (f"CI is failing on {where}, commit {at['sha'][:7]}). "
             f"The failing checks are:\n{named}\n{tail}")
     store.add_comment(task_id, 'ci', 'agent', f'{CI_MARK} {key}\n{text}')
+    r = record(store, task_id); _keep(store, task_id, {**r, 'fed': [*(r.get('fed') or ()), key]})
     from . import origin
     try: handed = hub_term.say_to_task(store, task_id, {'FromName': 'CI', 'Channel': 'github', 'BodyText': text}, 'ci')
     except origin.Refusal: handed = False         # the task says why (terminal.stranger_now); it waits on the owner
@@ -379,7 +329,7 @@ def pr_ended(store, task_id: int, at: dict) -> bool:
     answered, so the close-out is retired and the task closes - unless a reply still waits on them. Only a task
     that was OFFERED that merge is asked about (pending, or put off with "not yet"); a working agent's PR is still
     its business."""
-    from . import github, proposals
+    from . import card, github, proposals
     if at.get('kind') != 'pr': return False
     offered = [r for r in store._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action'", (task_id,)) if proposals._action(r) == 'merge_pr']
     if not offered: return False
@@ -394,7 +344,7 @@ def pr_ended(store, task_id: int, at: dict) -> bool:
     if rv: store.decide_review(rv['ReviewId'], 'no_reply', None, 'github', f'pull request #{at["number"]} was {what} on GitHub')
     store.add_comment(task_id, 'github', 'agent', f"Pull request #{at['number']} was {what} on GitHub - its merge card on the task is answered.")
     # ...said on the task with what still waits - it stays open for the owner's Mark done (proposals.closed_out)
-    if not proposals.owed(store, task_id): proposals.closed_out(store, task_id, 'github', 'The pull request is closed.')
+    if not card.holds_close(store, task_id): proposals.closed_out(store, task_id, 'github', 'The pull request is closed.')
     return True
 
 
@@ -409,10 +359,6 @@ def poll(store, llm=None) -> int:
     the default install never told anybody their PR had been reviewed."""
     watch = store.get_setting('ci_watch', 'off') != 'off'
     n = 0
-    # a task finished before its close-out existed is offered it here, once (proposals.backfill)
-    from . import proposals
-    try: proposals.backfill(store)
-    except Exception as e: logger.warning(f'close-out backfill failed: {e}')
     for t in store.list_tasks():
         if t['Status'] in ('done', 'dropped'): continue
         at = landing_of(store, t['TaskId'])

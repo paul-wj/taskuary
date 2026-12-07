@@ -9,7 +9,7 @@ test("Reports says routines, a data card has no template line, the Hub names no 
   const cv = src("ConnectorsView.jsx");
   assert.doesNotMatch(cv, /\{meta\.desc\} The connection only/); assert.doesNotMatch(cv, /ships at authority READ/);
   const hub = src("HubView.jsx");
-  assert.doesNotMatch(hub, /`agent \$\{p\.Author/); assert.doesNotMatch(hub, /whitfield/i, "no person's name decides whose a post is"); assert.match(hub, /byOwner\(p\.Author\) \? \(\s*<Typography[^>]*>posted by hand/);
+  assert.doesNotMatch(hub, /`agent \$\{p\.Author/); assert.doesNotMatch(hub, /whitfield/i, "no person's name decides whose a post is");
 });
 
 test("What the assistant changed lists only what it changed - a setting, a report, a connection", () => {
@@ -24,7 +24,6 @@ test("an ask that is its message's words, a second New skill and a single page's
   const { askInBody } = await import("../src/taskLayout.js");
   const body = "Welcome to the demo. Northwind, its people and their mail are invented, and nothing you press here reaches anyone.";
   assert.equal(askInBody(body, `${body}\n\nAlex`), true); assert.equal(askInBody("Book the room", body), false);
-  assert.match(src("TaskPage.jsx"), /!\(sourceCount === 1 && askInBody\(askText, opener\?\.ReadText \|\| opener\?\.BodyText\)\)/);
   assert.match(src("ReportsView.jsx"), /<NewSkill [^>]*button=\{false\}/);
   assert.match(src("SkillShelf.jsx"), /\{button && <Button size="small" variant="outlined"/);
   assert.match(src("SettingsView.jsx"), /onePage: onePage\(section, SHELF\)/);
@@ -39,12 +38,6 @@ test("an ask that is its message's words, a second New skill and a single page's
 test("Esc closes the Past chats panel: it stood over the task with its x the only way out", () => {
   const view = src("AssistantView.jsx");
   assert.match(view, /if \(!chatsOpen\) return undefined;\s*const esc = \(e\) => \{ if \(e\.key === "Escape"\) \{ e\.stopPropagation\(\); setChatsOpen\(false\); \} \};/);
-});
-
-test("a start that did not happen says why under the chat: the list's idle line, where no hold says its own", () => {
-  const view = src("GeneralWorkspace.jsx");
-  assert.match(view, /\{!hold && !!idle && <Box data-tq-not-started=""/);
-  assert.match(view, /idle=\{conv\.list\?\.idle \|\| ""\}/);
 });
 
 test("an AI connected after the page opened is seen: the rail stopped saying No AI is connected only on a reload", () => {

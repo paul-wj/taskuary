@@ -145,7 +145,7 @@ class DeskRoutes(unittest.TestCase):
         self.assertTrue(it.get('closed'))
         verbs = {b['verb'] for b in concierge.row_buttons(s, it)}
         self.assertIn('reopen', verbs)
-        self.assertFalse(verbs & {'close', 'close_note', 'remove', 'defer', 'strong_again'}, verbs)
+        self.assertFalse(verbs & {'close', 'close_note', 'remove', 'defer'}, verbs)
         closeouts = lambda: [c for c in s.list_comments(tid) if str(c.get('Body') or '').startswith('Closed out')]
         n = len(closeouts())
         out, _ = say(s, 'close it, the bank sorted it', f'task:{tid}', 'CALL: {"kind": "task.complete", "params": {"note": "the bank sorted it"}}')
@@ -162,7 +162,7 @@ class DeskRoutes(unittest.TestCase):
 
     def test_any_row_button_named_by_its_own_label_lights(self):
         """The 2026-10-26 sweep: button.light {button: 'Remind me'} missed with "has no remind me button - its row has ..., Remind me",
-        "Share" lit Email a summary's absence, and "Run again on the strong model" lit nothing or another button."""
+        "Share" lit Email a summary's absence."""
         s = store(); tid, item = on_table(s)
         it = funnel.item_for_key(s, f'task:{tid}')
         for b in concierge.row_buttons(s, it):
@@ -175,11 +175,6 @@ class DeskRoutes(unittest.TestCase):
             self.assertEqual(concierge._button_named(s, it, 'Share'), 'share_result', "the row's Share, not Email a summary")
         out, _ = say(s, 'remind me about this', item['key'], 'CALL: {"kind": "button.light", "params": {"button": "Remind me"}}')
         self.assertEqual(out['light']['verb'], 'defer')
-        # ...and the strong re-run, on a task whose reader was unsure (the ▾ draws it then), by its label - lit, nothing runs
-        s.judge_task(tid, {'sure': False}, 'owner')
-        out, _ = say(s, 'use the strong model for this', item['key'],
-                     'CALL: {"kind": "button.light", "params": {"button": "Run again on the strong model"}}')
-        self.assertEqual(out['light']['verb'], 'strong_again')
 
     def test_a_digit_over_a_task_view_presses_nothing_it_does_not_show(self):
         """The 2026-10-26 sweep: "2" over TQ-1141 was rewritten to its chips' second, Mark done - but a task is drawn as its own view,
@@ -197,7 +192,7 @@ class DeskRoutes(unittest.TestCase):
             concierge.say(s, 'walk me through my tasks', llm=lambda sy, u, **k: (asked.append((sy, u)), 'CALL: {"kind": "next", "params": {}}')[1])
         # ...said once, in the instructions every turn is read by (TURN_GUIDE - the owner, 2026-10-27), with the empty table on the canvas
         system, turn = asked[0]
-        self.assertIn('CALL next', system); self.assertIn('Never read a task out in words', system)
+        self.assertIn('CALL next brings the next row waiting up as its card', system)
         self.assertIn('ON THE TABLE: nothing', turn)
 
     def test_an_act_on_another_task_brings_it_up_with_its_button_lit(self):
@@ -409,25 +404,27 @@ class DeskRoutes(unittest.TestCase):
 
     def test_an_answer_on_an_fyi_never_names_a_button_it_does_not_draw(self):
         """The API walk, design round 5 (2026-11-19): on a colleague's FYI chat he typed "reply to Ray proposing Friday, for my press" and was told
-        "Use Reply below" - an FYI has no Reply. An answer naming a button the item does not draw is asked again once, told the ones it has."""
+        "Use Reply below" - an FYI had no Reply then. An answer naming a button the item does not draw is asked again once, told the ones it has.
+        An FYI a person wrote draws Reply now (the owner, 2026-11-27); Mark done it never draws."""
         s = store()
         m = s.add_message({'ExternalId': 'ray-1', 'ConversationId': 'ray-1', 'Channel': 'email', 'Subject': 'Vendor review', 'FromName': 'Ray Colton',
                            'FromEmail': 'ray@northwind.example', 'SentAt': ago(1), 'BodyText': 'can we move the vendor review to Friday instead?', 'Status': 'filed'})
         s.add_route(m, None, 'file', None, 'triage: fyi', [], 'triage'); funnel.invalidate()
         item = fyis(s)[0]
-        self.assertNotIn('Reply', concierge.on_screen(s, item)); self.assertIn(buttons.label('regular_agent'), concierge.on_screen(s, item))
+        gone = buttons.label('close')
+        self.assertNotIn(gone, concierge.on_screen(s, item)); self.assertIn(buttons.label('regular_agent'), concierge.on_screen(s, item))
         said = []
         def llm(system, user, **kw):
             said.append(user)
-            return ('Use Reply below to draft the note to Ray proposing Friday.' if len(said) == 1 else
+            return (f'Then use {gone} below to put the note to Ray proposing Friday away.' if len(said) == 1 else
                     f"Press {buttons.label('regular_agent')} and an agent drafts the note to Ray for your press.")
         with mock.patch.object(terminal, 'live_sessions', return_value=[]):
             out = concierge.say(s, 'it clashes with my 2pm - reply to Ray proposing Friday instead, for my press', key=item['key'], llm=llm)
-        self.assertEqual(len(said), 2); self.assertIn('Reply, which is no button on his screen', said[1])
+        self.assertEqual(len(said), 2); self.assertIn(f'{gone}, which is no button on his screen', said[1])
         self.assertIn(f"its buttons are {', '.join(concierge.on_screen(s, item))}", said[1])
-        self.assertNotIn('Reply below', out['say']); self.assertIn(buttons.label('regular_agent'), out['say'])
+        self.assertNotIn(f'{gone} below', out['say']); self.assertIn(buttons.label('regular_agent'), out['say'])
         # ...a button it does draw, or a word at the head of a sentence, is never asked about
-        self.assertEqual(concierge.unreal_buttons(s, f"Reply is not here; press {buttons.label('regular_agent')}.", item), [])
+        self.assertEqual(concierge.unreal_buttons(s, f"{gone} is not here; press {buttons.label('regular_agent')}.", item), [])
 
     def test_a_page_beside_the_item_keeps_the_item_on_the_table(self):
         # the router's own Settings page, beside the item: the next ask carries both, and "this" is still the item (verify, 2026-10-19)
@@ -551,8 +548,6 @@ class DeskRoutes(unittest.TestCase):
         # the owner, 2026-10-22: "can I build a skill for it?" opened New on Give an agent a job - "this is not skill ui?"
         s = store(); ask = 'when people ask me for their combined leave, can I build a skill for it?'
         self.assertIn('"skill"', concierge.SETUP_SORT_SYSTEM)
-        from taskuary import toolcatalog
-        self.assertIn('a skill', toolcatalog._DECIDE['setup'])
         with mock.patch.object(concierge, '_compose_llm', return_value=lambda *a, **k: json.dumps({'kind': 'skill', 'why': 'a recurring ask'})):
             out, spawn = say(s, ask, None, json.dumps({'kind': 'setup', 'params': {'text': ask}}).join(('CALL: ', '')))
         self.assertEqual({k: out['new'][k] for k in ('kind', 'how', 'text')}, {'kind': 'skill', 'how': '', 'text': ask})

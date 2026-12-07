@@ -81,7 +81,8 @@ def _target(args) -> str:
 # edit as its diff ("Edited budget.py (+12 −3)", the owner 2026-11-06: "i do like you can review the code diffs"). Kept small: the strings
 # a step line is built from, each cut short, and an edit's own before/after - never a tool's output
 ARG_N, EDIT_N = 300, 20000
-_ARG_KEYS = _TARGET_KEYS + ('glob', 'title', 'dir_path', 'directory', 'q', 'search_term', 'regex', 'notebook_path')
+# ...and `name`: which of his skills, routines or people a Taskuary tool was asked for is what its line says (walk 26, 2026-11-27: "read your skills")
+_ARG_KEYS = _TARGET_KEYS + ('glob', 'title', 'dir_path', 'directory', 'q', 'search_term', 'regex', 'notebook_path', 'name', 'skill', 'routine')
 
 
 def _args(a: dict) -> dict: return {k: _cut(v, ARG_N) for k, v in a.items() if k in _ARG_KEYS and isinstance(v, str) and v.strip()}
@@ -697,9 +698,10 @@ def keep_seed(tid: int, seed: str):
 # you were working, the owner queued 1 note for you..." (the owner, 2026-11-09: only what they typed, or what came in on the thread, is an input)
 # ...WHO left them is a name of a few words (waitroom.batch: the owner, Taskuary, a teammate, both) - bounded, or a long step of words with no
 # stop in them was searched from every word to its end, and a 200 MB log's steps took minutes (2026-11-16)
-_QUEUED = re.compile(r'(?:While you were working, (?P<a>[\w ]{1,40}?) queued \d+ notes? for you\. Take them in order, after finishing the step you are on; '
-                     r'if one conflicts with work already done, say so instead of undoing it:|(?P<b>[\w ]{1,40}?) left \d+ notes? for you(?: after the last '
-                     r'session ended)?\. Take them in order:)')
+# ...its words before 2026-11-27 ("Take them in order, ...") too, as old records hold them
+_QUEUED = re.compile(r'(?:While you were working, (?P<a>[\w ]{1,40}?) queued \d+ notes? for you(?:, oldest first:|\. Take them in order, after finishing '
+                     r'the step you are on; if one conflicts with work already done, say so instead of undoing it:)|(?P<b>[\w ]{1,40}?) left \d+ notes? '
+                     r'for you(?: after the last session ended)?\. (?:Oldest first|Take them in order):)')
 _LEFT = re.compile(r'\s*\(\d+ more notes? waits? behind this one.*$', re.S)
 def queued(text):
     "[(k, text)] of a typed waiting-room batch - the owner's notes `you`, the rest `brief` - or None when `text` is not one."
@@ -821,9 +823,9 @@ _REPORT = re.compile(r'^(Determination|Actions|Summary):[ \t]*', re.M)
 
 
 def parse_report(body: str) -> dict:
-    """An AGENT REPORT comment (CODER REPORT on older rows), back into its parts: decided / changed / summary, and the session's LAST MESSAGE.
+    """An AGENT REPORT comment, back into its parts: decided / changed / summary, and the session's LAST MESSAGE.
     A general chat's note is its last answer and nothing else, so it is all `last`."""
-    rep, _, last = re.sub(r'^(AGENT REPORT|CODER REPORT|HANDOVER NOTE)\n?', '', str(body or '')).strip().partition('\n\nLAST MESSAGE\n')
+    rep, _, last = re.sub(r'^(AGENT REPORT|HANDOVER NOTE)\n?', '', str(body or '')).strip().partition('\n\nLAST MESSAGE\n')
     parts = _REPORT.split(rep)
     if len(parts) < 3: return {'last': (last or rep).strip()}
     f = dict(zip(parts[1::2], (x.strip() for x in parts[2::2])))
@@ -913,27 +915,6 @@ def with_views(sessions: list, arts: list) -> list:
             st = s.setdefault('steps', []); i = next((i for i, x in enumerate(st) if x.get('at') and _local(x['at']) > at), len(st))
             st.insert(i, {'k': 'tool', 'id': vid, 'name': 'show', 'text': '', 'output': said, 'at': at})
     return sessions
-
-
-def views_onto(turns: list, arts: list) -> list:
-    """...AND A CONVERSATION'S TURNS THE SAME WAY (recorded on the real CLI, 2026-11-15): Codex calls `show` from inside its own `exec` tool, so
-    its turn's step held the call's title and no answer - "Your bar chart is ready" over no chart, and the step opened to `show {"title": ...}`
-    as JSON. Each view the task kept goes on the `show` step of the turn it was drawn in, as the server's answer (viewspec.shown): the chat
-    draws the checked spec, from whichever CLI it came. The last steps of a turn take its views - a refused first try stays a step."""
-    from .viewspec import MARK
-    from .conversation import ep
-    views = sorted((a for a in arts or [] if a.get('Kind') == session_artifacts.VIEW), key=lambda a: (str(a.get('CreatedAt') or ''), a['ArtifactId']))
-    used = set()
-    for t in (x for x in turns if x.get('kind') == 'turn' and x.get('started')):
-        mine = [a for a in views if a['ArtifactId'] not in used and t['started'] - 1 <= ep(a.get('CreatedAt')) <= (t.get('ended') or float('inf')) + 1]
-        shows = [x for x in t.get('steps') or [] if x.get('k') == 'tool' and re.fullmatch(r'(mcp__taskuary__)?show', str(x.get('name') or ''))
-                 and MARK not in str(x.get('output') or '')]
-        for x, a in zip(reversed(shows), reversed(mine)):
-            p = session_artifacts.confined(a.get('Path'))
-            try: spec = p.read_text(encoding='utf-8').strip() if p else ''
-            except OSError: spec = ''
-            if spec: x['output'] = f"Shown in the owner's chat. {MARK}{spec}"; used.add(a['ArtifactId'])
-    return turns
 
 
 def record(store, tid: int) -> dict:

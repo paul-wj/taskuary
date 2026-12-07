@@ -7,7 +7,7 @@ import { label } from "./buttons.js";
 import { t } from "./i18n.js";
 
 // A SEND THAT NEVER ANSWERS (2026-10-23): the decide POST had no timeout, so behind a stalled server the button read "Sending…"
-// for minutes. After a minute the press lets go and the card reads the review again: the server keeps the attempt's DeliveryState,
+// for minutes. After a minute the press lets go and the card reads the review again: the server keeps the attempt's delivery state,
 // so the card shows its own Sending… / Check delivery state - never a second free send and never a sentence of our own.
 export const DECIDE_TIMEOUT = 60000;
 export const timedOut = (e) => e?.code === "ECONNABORTED" || e?.code === "ETIMEDOUT";
@@ -31,19 +31,6 @@ export function replySendFailure(data) {
   const unknown = [data?.delivery, data?.reply?.delivery].some(state => state === "unknown" || state === "sending");
   const fix = data?.send_fix || data?.reply?.send_fix;
   return message ? { message, unknown, ...(fix ? { fix } : {}) } : null;
-}
-
-// THE FAILURE A RELOAD READS (the agent walk, 2026-11-09): the review's own record of a send that did not go (store.finish_review_delivery:
-// DeliveryState 'failed', the reason, the fix in the envelope). The card said it in red only from the press's answer - a refresh left the same
-// draft with Send and a grey caption. Not while an attempt is open or unconfirmed: that state has its own line (reviewDeliveryState)
-export function savedSendFailure(review) {
-  let env = null;
-  try { env = typeof review?.Deliver === "string" ? JSON.parse(review.Deliver) : review?.Deliver; } catch { env = null; }
-  if (review?.Status !== "pending" || review.DeliveryClaim) return null;
-  // ...and an ACT whose press failed (store.review_act_failed keeps it as ActError): the same line, after the same reload
-  if ((review.DeliveryState || env?.delivery) !== "failed") return review.ActError ? { message: String(review.ActError), unknown: false, saved: true } : null;
-  const message = String(review.Reason || "").replace(/^Not sent:\s*/, "").trim() || "the send was refused";
-  return { message, unknown: false, ...(env?.fix?.href ? { fix: env.fix } : {}), saved: true };
 }
 
 // THE FAILURE'S HEADLINE: a reply that did not go says so; a PROPOSAL that failed sent no reply at all - an approved push that failed
@@ -100,13 +87,11 @@ export function draftState(rv) {
   if (err.startsWith(EMPTY_DRAFT) || (!err && !rv?.DraftNeeds && String(rv?.DraftBy || "").startsWith("agent:"))) return { state: "empty", line: EMPTY_LINE, retry: true };
   // THE WRITER SAID WHAT IT NEEDS (store.set_review_draft_needs): no failure - a plain line, whole, and the Advisor lights Send to agent /
   // Continue. It came as a DraftError: red, cut mid-word, "New task to fix this" (walk 2026-10-29)
-  // ...said once: the turn it stands in asked it in its own words (chatlog.card_said) - the card stays lit, its line is not said again
-  if (rv?.NeedsSaid) return { state: "needs", line: "", retry: true };
   if (rv?.DraftNeeds) { const s = String(rv.DraftNeeds).trim(); return { state: "needs", line: s.charAt(0).toUpperCase() + s.slice(1), retry: true }; }
   if (rv?.DraftError) return { state: "failed", line: t("Draft failed: {error}. Press {action} again or write the answer yourself.", { error: rv.DraftError, action: label("redraft", "none") }), retry: true };
-  return { state: "undrafted", line: t("No draft yet — draft it with AI or write the answer."), retry: true };
+  return { state: "undrafted", line: t("No draft yet — ask its agent in the task's box, or write the answer."), retry: true };
 }
-// A CHAT DRAWS A REPLY CARD ONCE THERE IS SOMETHING IN IT OR SOMETHING SAID ABOUT IT (the owner, 2026-11-13: "why would you have empty write a
-// reply box, unless the agent said i'm not sure what to respond"): a draft, or its record of why there is none - never a reply nobody wrote
-// or spoke of, an empty box at the chat's foot. The server's list keeps the same one out (conversation.unwritten)
-export const replyCardShown = (rv) => !!rv && draftState(rv).state !== "undrafted";
+// A CHAT DRAWS A REPLY CARD ONCE ITS AGENT HAS WRITTEN IT (the owner, 2026-11-27: "Agents don't just draw boxes unless it needs approval to send
+// email? why would it draw anything before that"): its words, for his press - never an empty box, whatever its record says of why it is empty.
+// That a reply is owed is the task's state (the pill, the rail). The server's list keeps the same one out (conversation.unwritten)
+export const replyCardShown = (rv) => ["drafted", "kept"].includes(draftState(rv).state);

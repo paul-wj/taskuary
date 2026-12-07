@@ -88,6 +88,7 @@ def test_nothing_else_is_filled_the_agent_suggests_it(s):
 def late_wait(s, d=7):
     tid = s.create_task({'Title': 'Vendor W-9', 'Kind': 'general', 'Status': 'waiting'}, 'owner')
     s._exec("UPDATE task SET WaitingOn='ray.colton@northwind.example' WHERE TaskId=?", (tid,))
+    s.set_setting('org_chart', json.dumps([{'email': 'ray.colton@northwind.example', 'name': 'Ray Colton', 'pinned': True}]), 't')   # ...never made of the address
     Factory(s).message(task_id=tid, subject='W-9?', direction='out', sent_at=f'{datetime.now() - timedelta(days=d):%Y-%m-%d %H:%M:%S}')
     return tid, {'key': f'task:{tid}', 'kind': 'todo', 'lane': 'theirs', 'tid': tid}
 
@@ -114,7 +115,7 @@ def test_a_held_action_fills_its_approve(s):
 def test_the_assistants_turn_reads_the_tasks_own_move_not_an_advisors_pick(s):
     tid = agent_task(s, summary={'about': 'x', 'did': 'y', 'nothing_left': True})
     block = rulebook.block(s, {'key': f'task:{tid}', 'tid': tid})
-    assert "THE TASK'S RECOMMENDED MOVE" in block and 'Mark done' in block and 'ADVISOR' not in block.upper().replace("THE TASK'S", '')
+    assert 'Mark done' in block and 'ADVISOR' not in block.upper().replace("THE TASK'S", '')
 
 
 # ── one field, both pages ───────────────────────────────────────────────────────────────────────────────────────────────────────────

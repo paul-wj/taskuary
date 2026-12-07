@@ -16,6 +16,7 @@ or an agent runs SELECTs. Changing data in a production database is not somethin
 be talked into, whatever the query says, because the engine's own user is the ceiling - so point
 these at a read-only account and the ladder holds even if everything above it fails.
 """
+import re
 from urllib.parse import quote_plus
 
 from .config import port_number
@@ -34,6 +35,76 @@ ENGINES = {
     'duckdb': ('duckdb', None, 'duckdb-engine'),
 }
 PROBE = {'oracle': 'SELECT 1 FROM DUAL'}           # the card's Test: Oracle has no FROM-less SELECT
+
+# WHAT A DATABASE HOLDS, BY ITS OWN CATALOGUE (the owner, 2026-12-04: "meaning it should say query then table x.."): one read-only listing of
+# its tables and views, as rows {s: schema, n: name}, run by the card's own executor like any query (suggest.objects, by databases.lists). The SQL standard's
+# INFORMATION_SCHEMA where the engine has it; the engines without it say theirs. BigQuery lists per dataset only: none here.
+_STANDARD = ("SELECT TABLE_SCHEMA AS s, TABLE_NAME AS n FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA NOT IN "
+             "('INFORMATION_SCHEMA', 'information_schema', 'pg_catalog', 'sys', 'crdb_internal', 'pg_extension') ORDER BY 1, 2")
+CATALOGUE = {'mysql': "SELECT TABLE_SCHEMA AS s, TABLE_NAME AS n FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY 2",
+             'oracle': 'SELECT USER AS s, TABLE_NAME AS n FROM USER_TABLES ORDER BY 2',
+             'sqlite': "SELECT '' AS s, name AS n FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY 2",
+             'clickhouse': 'SELECT database AS s, name AS n FROM system.tables WHERE database = currentDatabase() ORDER BY 2',
+             'bigquery': ''}
+def catalogue(engine: str) -> str:
+    "The read-only query that lists `engine`'s tables as {s, n} rows - '' where it has none to run without more said."
+    return CATALOGUE.get(engine, _STANDARD) if engine in SQL else ''
+
+
+def lists(engine: str) -> dict:
+    "Its tables as the connector's listing (connectorcatalog.lists): its catalogue query on its own executor - {} where it has none."
+    return {'word': 'table', 'tool': engine, 'with': {'query': q}, 'name': ['s', 'n']} if (q := catalogue(engine)) else {}
+
+
+# WHAT A SQL STATEMENT DOES IS ITS GRAMMAR (walk 35: a DELETE's card read "Read this query: DELETE FROM ..."): its own leading keyword, past
+# comments and brackets - a WITH's by the statement its CTEs lead into. Structure, never meaning.
+READS = frozenset({'select', 'show', 'describe', 'desc', 'explain', 'values', 'table', 'pragma'})
+_LEADS = re.compile(r'^(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/|\()*([A-Za-z]+)', re.S)
+_WRITES = re.compile(r'\b(insert|update|delete|merge)\b', re.I)
+def statement(query) -> str:
+    "The statement's kind, lower-case ('select', 'delete', 'update', 'drop' ...) - '' where the text has no leading keyword."
+    q = re.sub(r"'(?:[^']|'')*'", "''", str(query or ''))
+    if not (m := _LEADS.match(q)): return ''
+    k = m.group(1).lower()
+    return (w.group(1).lower() if (w := _WRITES.search(q, m.end())) else 'select') if k == 'with' else k
+# ...AND WHAT IT DOES IT TO, in the statement's own leading clause (walk 39: a card headed "Run a DELETE on <the database>" named no table, and
+# shouted the keyword): "delete from invoices", "drop table if exists orders" - its keywords lower-case, the name as written
+_CLAUSE = re.compile(r'([A-Za-z]+(?:\s+(?:from|into|table|only|if|not|exists|index|view|database|schema|unique|temporary|temp|or|replace|materialized)\b)*)'
+                     r'\s+([\w."`\[\]]+)', re.I)
+def clause(query) -> str:
+    "A statement as its leading clause says it ('delete from invoices') - its kind alone where a WITH leads it or it names nothing."
+    q = re.sub(r"'(?:[^']|'')*'", "''", str(query or ''))
+    m = _LEADS.match(q)
+    c = _CLAUSE.match(q, m.start(1)) if m and m.group(1).lower() != 'with' else None
+    return f"{' '.join(c.group(1).lower().split())} {c.group(2)}" if c else statement(q)
+
+
+# EVERY EXECUTOR THAT RUNS A SQL STATEMENT, and every field a call names its statement by (walk 36: a Postgres DELETE sent as `sql` ran with no
+# card - the write check knew two types and one field). The executors read `query`; `sql` or `statement` is folded into it once (with_statement),
+# so what is judged is exactly what runs.
+SQL = frozenset({*ENGINES, 'mssql', 'database', 'sqlite'})
+STATEMENT_KEYS = ('query', 'sql', 'statement')
+_DESTROYS = re.compile(r'\b(delete|drop|truncate)\b', re.I)
+def _stmts(cfg) -> list: return list(dict.fromkeys(str(cfg[k]) for k in STATEMENT_KEYS if str((cfg or {}).get(k) or '').strip()))
+
+
+def with_statement(cfg: dict) -> dict:
+    "The call with its statement under `query`, whichever field named it; two different ones stay both, joined - one statement they are not."
+    rest = {k: v for k, v in (cfg or {}).items() if k not in STATEMENT_KEYS}
+    return {**rest, 'query': '; '.join(qs)} if (qs := _stmts(cfg)) else rest
+
+
+def kind(cfg: dict) -> str:
+    """A SQL call as one kind of the owner's rulebook (presspolicy): 'read' only where every statement it names is provably one SELECT (db.read_only,
+    its grammar); 'destroy_data' where one deletes, drops or truncates; else a write through his connection. Not provably a read is a write.
+    No statement at all runs nothing - its executor says so."""
+    from .db import _QUOTED, read_only
+    bad = []
+    for q in _stmts(cfg):
+        try: read_only(q)
+        except ValueError: bad.append(q)
+    if not bad: return 'read'
+    return 'destroy_data' if any(_DESTROYS.search(_QUOTED.sub(' ', q)) for q in bad) else 'send_connector'
 
 
 def url_for(engine: str, cfg: dict) -> str:

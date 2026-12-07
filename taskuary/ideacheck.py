@@ -13,21 +13,13 @@ import json
 from datetime import datetime, timedelta
 from loguru import logger
 from . import aiusage, ideagrade
+from . import shipped
 
 TOUCHED_H = 24
 # ...asked as JOIN OR RESTATE (a live replay over the 32 graded ideas, 2026-11-01): "would the owner already know this?" held half the
 # useful lines and kept most of the obvious ones - a model cannot know what a person knows. What separated them in the audit is checkable
 # in the note itself: every useful one joined two things, every obvious one said one thing again.
-SYSTEM = ("You check an assistant's notes to a busy owner before they are shown. For each note you get what it says, why, the "
-          "workstream it is under and what the owner last did on the item. A note EARNS its place only when it JOINS things the owner "
-          "could not see in one place: two threads or two people asking about the same thing, an answer in one thread that settles "
-          "another, the same failure across several runs or days, a promise or ask against a date or a meeting, a date a message "
-          "named that has now passed or is about to, a second ask buried "
-          "beside a reply, a draft that leaves part of an ask out, two commitments that collide. A note RESTATES when it tells one "
-          "thing a single message, report row, auto-reply or failure notice already says - however it is worded, and whatever it "
-          "suggests doing about it. A note about something the owner ASKED to be brought up (listed first, when there is any) never "
-          "only restates. Answer which notes only restate. "
-          'Answer JSON: {"known": [<the numbers of the notes that only restate one thing>]}')
+SYSTEM = shipped.prompt('ideacheck')
 WANT = {'name': 'known', 'schema': {'type': 'object', 'additionalProperties': False, 'required': ['known'],
                                     'properties': {'known': {'type': 'array', 'items': {'type': 'integer'}}}}}
 
@@ -77,7 +69,8 @@ def check(store, say: list, llm=None, memo: str = None) -> tuple:
     for s in say:
         if not _model(s): keep.append(s); continue
         a, k = s.get('action') or {}, s.get('kind') or 'idea'
-        if k in spent: held.append((s['key'], f"its kind ({k}) is under 80% useful lately - one a day")); continue
+        # ...a line the look already landed was counted when it landed (spent_today reads the idea rows): its day's one is itself
+        if k in spent and not s.get('landed'): held.append((s['key'], f"its kind ({k}) is under 80% useful lately - one a day")); continue
         if k in quiet: spent.add(k)
         if (t := touched(store, a)): held.append((s['key'], f'the owner acted on it in the last day ({t})')); continue
         # ...a line the OWNER'S OWN MEMORY asks for (a What to bring up or a Promises line it rests on) and an unkept promise are

@@ -14,8 +14,9 @@ def _post(body, status=200):
 def test_ask_stronger_runs_once_on_the_strong_gear_with_no_cap_and_is_on_the_fold():
     s = MemoryStore(); cid = s.get_connector_by_type('openai')['ConnectorId']
     s.save_connector({'ConnectorId': cid, 'Secret': 'sk-test-0123456789', 'Active': 1,
-                      'ConfigJson': json.dumps({'model': 'gpt-5-mini', 'strong_model': 'gpt-5-pro'})}, 'owner')
+                      'ConfigJson': json.dumps({'model': 'gpt-5-mini'})}, 'owner')
     s.set_setting('assistant_ai', f'connector:{cid}', 'owner')
+    brainroute.save_by_level(s, {'hard': {'pick': f'connector:{cid}', 'model': 'gpt-5-pro'}})     # hard work's one place
     s.set_setting(brainroute.CAP_KEY, '0', 'owner')                     # the day's cap is spent: the agent's own ask is not under it
     tid = s.create_task({'Title': 'Which contract wins', 'Status': 'open', 'Kind': 'general'}, 'owner')
     sent = []
@@ -38,8 +39,9 @@ def test_ask_stronger_with_nothing_stronger_says_so_and_the_tool_is_listed():
     tid = s.create_task({'Title': 'Hard call', 'Status': 'open', 'Kind': 'general'}, 'owner')
     out = askstronger.ask(s, tid, 'Which one?')
     assert not out['ok'] and 'no brain here has a stronger model' in out['says']
-    assert 'ask_stronger' in {t['name'] for t in agenttools.listing()}
-    assert agenttools.call(s, tid, 'ask_stronger', {'question': 'q'}, {'ask_stronger': lambda t, q, c: {'ok': True, 'answer': 'A'}}) == 'A'
+    # ...reachable: the core is listed, every other tool is found by its name through the one door (find_tools, docs/AGENT-DESIGN.md pillar 3)
+    assert 'ask_stronger' in agenttools.TOOLS and 'find_tools' in {t['name'] for t in agenttools.listing()}
+    assert agenttools.call(s, tid, 'ask_stronger', {'question': 'q'}, {'ask_stronger': lambda t, q, c: {'ok': True, 'answer': 'A'}}) == agenttools.DONE + 'A'
     # ...and no answer is the tool's failure, with the way on - never handed back as if it were the stronger model's word
     import pytest
     with pytest.raises(ValueError, match='own judgement'):
@@ -55,7 +57,7 @@ def test_several_searches_in_one_call_run_together():
     from taskuary import agenttools, apiagent
     from taskuary.store import MemoryStore
     s = MemoryStore(); tid = s.create_task({'Title': 'Chair prices', 'Kind': 'general', 'Status': 'in_progress'}, 'owner')
-    def slow(store, t, q, *a, **k): _t.sleep(0.5); return f'price for {q}'
+    def slow(store, t, q, *a, **k): _t.sleep(0.5); return f'price for {q}'      # the sleep is the point: three slow searches must take one's time, not three
     with mock.patch.object(apiagent, 'search', side_effect=slow), mock.patch('taskuary.harness.searcher', return_value=None):
         t0 = _t.time(); out = agenttools.call(s, tid, 'web_search', {'queries': ['Aeron new price', 'Aeron used price', 'Leap price']}, {})
     assert _t.time() - t0 < 1.2 and all(f'SEARCH: {q}' in out and f'price for {q}' in out for q in ('Aeron new price', 'Aeron used price', 'Leap price'))

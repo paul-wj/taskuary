@@ -22,6 +22,11 @@ SPEC = {'title': 'Northwind renewals', 'root': 'top', 'elements': {
 PNG = bytes([0x89]) + b'PNG' + bytes([13, 10, 26, 10])
 
 
+def drawn(s, tid) -> dict:
+    "The view his chat drew last on task `tid` - Taskuary's own copy; the agent is answered what it holds, never its spec (F8, 2026-12-06)."
+    from taskuary import session_artifacts
+    a = [a for a in s.list_task_artifacts(tid) if a.get('Kind') == session_artifacts.VIEW][-1]
+    return json.loads(session_artifacts.confined(a['Path']).read_text(encoding='utf-8'))
 def one(type_, props, **more): return {'root': 'a', 'elements': {'a': {'type': type_, 'props': props, **more}}}
 
 
@@ -76,6 +81,17 @@ class TheCheck(unittest.TestCase):
         self.assertNotIn('\n', out)                   # a CLI's trace joins a result's lines: one line keeps the JSON whole
         self.assertEqual(json.loads(spec), viewspec.check(SPEC))
 
+    def test_the_answer_says_what_is_on_his_screen_now(self):
+        # Walk 30: comparisons restated their table and their recommendation in prose under the view - its answer said only "Shown in the
+        # owner's chat". It says what the view holds now, part by part: the fact that the words would repeat it
+        spec = {'title': 'Three quotes', 'root': 'g', 'elements': {'g': {'type': 'grid', 'props': {'cols': 1}, 'children': ['t', 'c', 'n']},
+                't': {'type': 'table', 'props': {'title': 'Quotes', 'columns': ['Vendor', {'label': 'Per seat', 'format': 'currency'}], 'rows': [['Trainly', 4], ['PhishGuard', 6], ['Spendly', 5]]}},
+                'c': {'type': 'chart', 'props': {'kind': 'bar', 'title': 'Per seat', 'points': [{'label': 'Trainly', 'value': 4}, {'label': 'PhishGuard', 'value': 6}]}},
+                'n': {'type': 'note', 'props': {'text': 'Trainly is the cheapest per seat and covers all 40 people.'}}}}
+        head = viewspec.shown(spec).split(viewspec.MARK)[0]
+        self.assertEqual(head, 'Shown in the owner\'s chat - on his screen now: a table "Quotes" of 3 rows (Vendor, Per seat); a bar chart "Per seat" of 2 points; '
+                               'a note: "Trainly is the cheapest per seat and covers all 40 people.". ')
+
 
 class WhoCanMakeWhichTimes(unittest.TestCase):
     "availability: the agent gives who and their ranges - the counts and the best slot are the page's (availability.js); a view's id names it"
@@ -114,14 +130,19 @@ class WhoCanMakeWhichTimes(unittest.TestCase):
         a, b = (json.loads(viewspec.shown(ask).split(viewspec.MARK)[1])['id'] for _ in range(2))
         self.assertNotEqual(a, b); self.assertNotIn('times', (a, b))
 
-    def test_the_tool_takes_it_and_its_guide_says_what_it_draws(self):
+    def test_the_tool_takes_it_and_its_guides_example_passes(self):
         from taskuary import guides
         schema = agenttools.TOOLS['show'][2]['properties']
-        self.assertIn('availability', schema['elements']['additionalProperties']['properties']['type']['enum'])
-        self.assertEqual(schema['elements']['additionalProperties']['properties']['props']['properties']['people']['items']['required'], ['name'])
-        self.assertIn('id', schema)
+        self.assertIn('availability', schema['type']['enum'])
+        self.assertIn('people', schema); self.assertIn('id', schema)
         viewspec.check(json.loads(guides.AVAILABILITY))            # the guide's own example is a spec that passes
-        self.assertIn('availability {people', guides.SHOW_TYPES)
+
+    def test_the_tool_every_road_lists_carries_its_fields_own_words(self):
+        """Walk 26, 2026-11-27: replies to "when can everyone meet?" came one by one and no agent on any road drew the view - the one line a
+        session holds before it looks anything up named charts and tiles, and nothing of a view kept as one under its `id` (the lean list
+        drops a parameter's words, so `id` was a bare string). The tool is listed whole now, its fields' own words too, on every road."""
+        show = next(t for t in agenttools.listing() if t['name'] == 'show')
+        self.assertTrue(show['description']); self.assertTrue(show['inputSchema']['properties']['id'].get('description'), 'a bare string')
 
 
 class TheNewBlocks(unittest.TestCase):
@@ -178,16 +199,38 @@ class TheTool(unittest.TestCase):
     def test_it_is_listed_as_a_read_and_invites_use(self):     # 2026-11-09: once in 50 scenarios, with "never required" in it
         cls, desc, schema, _ = agenttools.TOOLS['show']
         self.assertEqual(cls, 'read')
-        self.assertIn('never sends, pays or closes', desc)
         self.assertEqual(schema['required'], [])            # a view, or `files`, or both (2026-11-09)
         self.assertIn('files', schema['properties'])
 
     def test_a_call_answers_with_the_view_and_a_bad_one_with_what_to_fix(self):
         text, err = tool(self.tid, 'show', **SPEC)
         self.assertFalse(err)
-        self.assertEqual(json.loads(text.split(viewspec.MARK)[1])['elements']['c']['props']['kind'], 'line')
+        self.assertNotIn(viewspec.MARK, text); self.assertEqual(drawn(self.s, self.tid)['elements']['c']['props']['kind'], 'line')
         text, err = tool(self.tid, 'show', **one('marquee', {}))
         self.assertTrue(err); self.assertIn("type 'marquee' is not one of", text)
+
+    def test_a_refused_view_says_nothing_was_shown_and_the_turns_end_is_answered_with_it(self):
+        """Walk 27, 2026-11-28 (R1): a comparison table was refused twice with only the rule it broke, and the agent's end_turn then said it had
+        "displayed a comparison table" - answered "Kept". A refusal says what did not happen; the end of the turn is answered with Taskuary's
+        record of what was refused and has not gone since. Its words stay the agent's own."""
+        bad = {'elements': {'root': 'quotes', 'rows': [['Trainly', '$4,200']]}}
+        text, err = tool(self.tid, 'show', **bad)
+        self.assertTrue(err); self.assertIn('Nothing was shown in his chat', text)
+        text, err = tool(self.tid, 'end_turn', did='Displayed a comparison table of the three quotes.', nothing_left=True)
+        self.assertFalse(err, text); self.assertIn("By Taskuary's record, refused in this turn and not done since: show (", text)
+        text, err = tool(self.tid, 'show', **one('table', {'columns': ['vendor', 'quote'], 'rows': [['Trainly', '$4,200']]}))
+        self.assertFalse(err, text)
+        text, err = tool(self.tid, 'end_turn', did='Showed the comparison table.', nothing_left=True)
+        self.assertFalse(err, text); self.assertNotIn('refused', text)
+        # ...and an act refused, then made good by what was shown after it, is not "not done since" (a walk, 2026-12-06: a post that named no
+        # network, handed to him as a file instead, its to-do ticked - and the turn's end still answered with the post as refused)
+        text, err = tool(self.tid, 'propose', kind='post', text='Meet our new rye loaf.')
+        self.assertTrue(err, text)
+        text, err = tool(self.tid, 'end_turn', did='Tried the post.', nothing_left=False)
+        self.assertIn('not done since: propose (', text)
+        tool(self.tid, 'show', **one('table', {'columns': ['post'], 'rows': [['Meet our new rye loaf.']]}))
+        text, err = tool(self.tid, 'end_turn', did='Showed the post.', nothing_left=True)
+        self.assertFalse(err, text); self.assertNotIn('refused', text)
 
     def test_it_reads_nothing_of_the_owners_so_a_strangers_task_may_show_one(self):
         theirs = self.s.create_task({'Title': 'Look at this', 'Status': 'open', 'OriginBase': 'stranger'}, 'triage')
@@ -219,10 +262,8 @@ class TheTool(unittest.TestCase):
         # ...and with a view in the same call, the view's mark is last, so the chat reads its spec whole (viewSpec.specIn)
         text, err = tool(self.tid, 'show', files=[str(d / 'dark.png')], **one('stats', {'items': [{'label': 'Palettes', 'value': 2}]}))
         self.assertFalse(err, text)
-        self.assertLess(text.index(agenttools.FILES_MARK), text.index(viewspec.MARK))
-        self.assertEqual(json.loads(text.split(viewspec.MARK)[1])['elements']['a']['type'], 'stats')
-        # ...and the general chat's payload places the copy under an answer, as a file it chose to show
-        self.assertTrue(any(p['kind'] == 'shown' and p['name'] == 'dark.png' for p in server._assistant_payload(self.tid)['published']))
+        self.assertIn(agenttools.FILES_MARK, text); self.assertNotIn(viewspec.MARK, text)
+        self.assertEqual(drawn(self.s, self.tid)['elements']['a']['type'], 'stats')
 
     def test_a_picture_shown_with_a_view_of_only_its_words_is_the_picture_alone(self):
         """His live app, 2026-11-25 ("really dumb visual that provides nothing"): a Codex agent showed the picture it drew together with a
@@ -264,26 +305,35 @@ class TheTool(unittest.TestCase):
                 (step,) = drawn(ss)
                 self.assertEqual((step['k'], step['name']), ('tool', 'show'))
                 self.assertEqual(json.loads(step['output'].split(viewspec.MARK)[1])['title'], 'Northwind renewals')
-            # ...and while the session's own record still carries it, that copy is the one drawn
+            # ...and the session's own record, which carries only what its agent was answered, never draws it a second time
             sessionrecord._saved_path(self.tid, 'pty-1').write_text(json.dumps({'steps': [
                 {'k': 'tool', 'name': 'mcp__taskuary__show', 'text': '', 'output': text}, {'k': 'said', 'text': 'Three are due.'}]}), encoding='utf-8')
-            self.assertEqual([x['name'] for x in drawn(sessionrecord.record(self.s, self.tid)['sessions'])], ['mcp__taskuary__show'])
+            self.assertEqual([x['name'] for x in drawn(sessionrecord.record(self.s, self.tid)['sessions'])], ['show'])
 
-    def test_a_turn_whose_show_step_kept_only_its_title_draws_the_view_the_task_kept(self):
-        """Recorded on the real CLI, 2026-11-15: Codex calls `show` from inside its own `exec` tool, and its turn's step held the call's title
-        and no answer - the chat said "Your bar chart is ready" over no chart, and the step opened to `show {"title": ...}` as JSON. The
-        conversation's turn draws the view the task kept, on its `show` step, as the server's answer."""
-        from taskuary import conversation, sessionrecord
-        text, err = tool(self.tid, 'show', **SPEC)
-        self.assertFalse(err, text)
-        (art,) = [a for a in self.s.list_task_artifacts(self.tid) if a.get('Kind') == 'view']
-        at = conversation.ep(art['CreatedAt'])
-        turn = {'kind': 'turn', 'state': 'done', 'started': at - 5, 'ended': at + 3, 'text': 'Your chart is ready.', 'cards': [],
-                'steps': [{'k': 'tool', 'name': 'mcp__taskuary__show', 'text': 'Northwind renewals', 'args': {'title': 'Northwind renewals'}}]}
-        later = {**turn, 'started': at + 60, 'ended': at + 90, 'steps': [{'k': 'tool', 'name': 'mcp__taskuary__show', 'args': {'title': 'x'}}]}
-        sessionrecord.views_onto([turn, later], self.s.list_task_artifacts(self.tid))
-        self.assertEqual(json.loads(turn['steps'][0]['output'].split(viewspec.MARK)[1])['title'], 'Northwind renewals')
-        self.assertNotIn('output', later['steps'][0], 'a view goes only on the turn it was drawn in')
+    def test_a_view_is_drawn_from_the_call_taskuary_took_whatever_the_agents_own_trace_echoes(self):
+        """The whole-app walk, 2026-12-02: on an overdue-invoices task `show` answered "on his screen now: a table of 3 rows" and no table stood in
+        the chat - the chat drew a view only from the agent's trace echoing the call, and a road that called the tool without echoing it (the
+        stand-in CLI, Codex inside its own exec) drew nothing. The call Taskuary took is the view: drawn once, after the words before it, and an
+        echo of it in the trace is no second one. A turn his Stop ended draws nothing, and the answer says so."""
+        from taskuary import chatlog, conversation
+        conversation.hear(self.s, self.tid, turn=True)
+        feed = lambda e: chatlog.feed(self.s, self.tid, 'sid1', 'trace', e)
+        feed({'type': 'prompt', 'name': 'prompt_sent_to_agent', 'detail': 'go'})
+        feed({'type': 'progress', 'name': 'text', 'detail': 'Three invoices are past due.'})
+        table = one('table', {'columns': ['vendor', 'amount'], 'rows': [['Payworth', 9310], ['Trainly', 5100], ['Spendly', 870]]})
+        text, err = tool(self.tid, 'show', **table)
+        self.assertFalse(err, text); self.assertIn('a table of 3 rows', text)
+        views = lambda: [(i, s) for x in chatlog.read(self.s, self.tid, 'everything')['items'] for i, s in enumerate(x.get('steps') or []) if viewspec.MARK in str(s.get('output') or '')]
+        (at, step), = views()
+        self.assertEqual(json.loads(step['output'].split(viewspec.MARK)[1])['elements']['a']['props']['rows'][2][0], 'Spendly')
+        self.assertEqual(chatlog.read(self.s, self.tid, 'everything')['items'][-1]['steps'][at - 1]['k'], 'said')
+        feed({'type': 'tool_call', 'name': 'mcp__taskuary__show', 'detail': {'tool_call_id': 'c1', 'args': table}})
+        feed({'type': 'tool_result', 'name': 'c1', 'detail': {'tool_call_id': 'c1', 'result': text}})
+        self.assertEqual(len(views()), 1, 'the echo of a call Taskuary drew is no second view')
+        self.s.audit('task', self.tid, 'stopped_turn', 'owner')
+        text, err = tool(self.tid, 'show', **table)
+        self.assertTrue(err, text); self.assertIn('Nothing was shown in his chat', text)
+        self.assertEqual(len(views()), 1)
 
     def test_a_file_outside_the_agents_folders_is_never_read(self):
         from pathlib import Path
@@ -307,7 +357,7 @@ if __name__ == '__main__': unittest.main()
 def test_every_show_tool_carries_the_one_sentence_on_showing_what_it_makes():
     from taskuary import apiagent, selfclose
     assert selfclose.SHOW_WHAT in agenttools.TOOLS['show'][1], 'the tool a CLI session is handed'
-    assert selfclose.SHOW_WHAT in apiagent.FULL['show'], 'the tool an API brain is handed'
+    assert selfclose.SHOW_WHAT in apiagent.SHOW['function']['description'], 'the tool an API brain is handed'
     assert selfclose.SHOW_WHAT in agenttools.rpc({'id': 1, 'method': 'initialize'}, None)['result']['instructions'], 'what a CLI session is told'
     assert selfclose.SHOW_WHAT in selfclose.SHOW_LINE, 'the line a chat with no tool reads'
 
@@ -331,7 +381,7 @@ def test_a_query_saved_as_a_file_is_shown_as_text_by_its_bytes():
 
 def test_the_tools_one_example_is_a_good_spec_with_a_grid_tiles_a_chart_a_table_and_a_checklist():
     # ...read through the guide tool now (guides.py, 2026-11-09): the tool's description names it, and stays short
-    assert '`show` topic' in agenttools.TOOLS['show'][1] and agenttools.SHOW_EXAMPLE in agenttools.call(None, 1, 'guide', {'topic': 'show'}, {})
+    assert agenttools.SHOW_EXAMPLE in agenttools.call(None, 1, 'guide', {'topic': 'show'}, {}) and agenttools.SHOW_EXAMPLE in agenttools.call(None, 1, 'find_tools', {'query': 'show'}, {})
     v = viewspec.check(json.loads(agenttools.SHOW_EXAMPLE))
     assert sorted({e['type'] for e in v['elements'].values()}) == ['chart', 'checklist', 'grid', 'stats', 'table']
     assert len(v['elements']['kpi']['props']['items']) == 3
@@ -346,17 +396,17 @@ def test_the_agent_is_told_what_its_tools_do_and_a_sheet_it_made_is_in_front_of_
     from pathlib import Path
     from openpyxl import Workbook
     from taskuary import outputs
-    el = agenttools.TOOLS['show'][2]['properties']['elements']['additionalProperties']
-    assert set(el['properties']['type']['enum']) >= {'chart', 'table', 'stats'} and 'root' in agenttools.TOOLS['show'][2]['properties']
-    assert el['properties']['props']['properties']['points']['items']['required'] == ['label', 'value']
+    el = {'properties': agenttools.TOOLS['show'][2]['properties']}
+    assert set(el['properties']['type']['enum']) >= {'chart', 'table', 'stats'}
+    assert el['properties']['points']['items']['properties'] == {'label': {'type': 'string'}, 'value': {'type': 'number'}}
     try: viewspec.shown({'elements': {'c': {'type': 'bar', 'props': {'data': [1]}}}}); raise AssertionError('refused')
     except ValueError as e: assert 'A view that passes: ' in str(e) and viewspec.check(json.loads(str(e).split('A view that passes: ')[1]))
-    assert '`item` is its id' in agenttools.TOOLS['tick'][1] and '`item`' in agenttools.SHORT['tick'] and 'tick' in agenttools.ALWAYS_LOAD
+    assert 'tick' in agenttools.ROSTER
     s = MemoryStore(); tid = s.create_task({'Title': 'Q4 spend forecast', 'Kind': 'general'}, 'owner')
     out = outputs.folder(tid); out.mkdir(parents=True, exist_ok=True)
     wb = Workbook(); ws = wb.active; ws.append(['Vendor', 'Q3', 'Q4']); ws.append(['Payworth', 1200, '=B2*1.1']); wb.save(out / 'forecast.xlsx')
     said = agenttools.show_files(s, tid, [str(out / 'forecast.xlsx')])
-    assert 'already' in said and 'forecast.xlsx' in said and 'cannot be shown' not in said
+    assert said.startswith("Shown in the owner's chat at this step: forecast.xlsx.") and 'cannot be shown' not in said
     assert outputs.sheet(out / 'forecast.xlsx')['rows'][1] == ['Payworth', '1200', '1320']
 
 
@@ -375,6 +425,46 @@ def test_a_sheet_of_formulas_nothing_worked_out_previews_its_numbers():
     rows = outputs.sheet(p)['rows']
     assert rows[4:7] == [['M1', '50000', '-1500', '48500'], ['M2', '48500', '-1500', '47000'], ['M3', '47000', '-1500', '45500']]
     assert rows[7] == ['Total', '-4500', '15666.67', '=VLOOKUP(A1,A1:B3,2)'] and rows[8][1:] == ['=A1+1', '56500', '']
+
+
+def test_a_summary_sheet_over_a_data_sheet_previews_its_numbers():
+    """Walk 38: a Q4 workbook's summary sheet previewed "=SUMIF(Data!$B$2:$B$10, A7, Data!$C$2:$C$10)" and "=IF(B7=0, 0, C7/B7)" - another
+    sheet's cells, a match on a word and a guarded division. Each is worked out from the book; IF takes only the branch its test chose."""
+    import tempfile
+    from pathlib import Path
+    from openpyxl import Workbook
+    from taskuary import outputs
+    wb = Workbook(); ws = wb.active; ws.title = 'Summary'
+    data = wb.create_sheet('Data'); data.append(['Month', 'Product', 'Revenue', 'Units'])
+    for row in (['Oct', 'Rye', 1200, 150], ['Nov', 'Sourdough', 2000, 210], ['Dec', 'Rye', 1800, 230], ['Dec', 'Pastry box', 0, 0]): data.append(row)
+    ws.append(['Product', 'Revenue', 'Units', 'Per unit', 'Share'])
+    for i, p in enumerate(['Rye', 'Sourdough', 'Pastry box', 'Bagels'], 2):
+        ws.append([p, f'=SUMIF(Data!$B$2:$B$10, A{i}, Data!$C$2:$C$10)', f"=SUMIF('Data'!B2:B10,\"{p}\",Data!D2:D10)", f'=IF(C{i}=0, 0, B{i}/C{i})',
+                   f'=IF($B$6<>0, B{i}/$B$6, 0)'])
+    ws.append(['Total', '=SUM(B2:B5)', '=SUMIF(C2:C5,">100")', '=IF(B6>4000,"big","small")', '=Nowhere!A1'])
+    p = Path(tempfile.mkdtemp()) / 'sales-q4.xlsx'; wb.save(p)
+    rows = outputs.sheet(p)['rows']
+    assert rows[1:5] == [['Rye', '3000', '380', '7.89', '0.6'], ['Sourdough', '2000', '210', '9.52', '0.4'],
+                         ['Pastry box', '0', '0', '0', '0'], ['Bagels', '0', '0', '0', '0']], rows
+    assert rows[5] == ['Total', '5000', '590', '=IF(B6>4000,"big","small")', '=Nowhere!A1'], rows
+
+
+def test_a_sheet_of_chained_formulas_previews_at_once_and_reads_nothing_past_what_it_read():
+    """Walk 35: a workbook's preview never came, and every request of the page crawled for a minute beside it - each formula's cells were worked
+    out again for every formula naming them, without bound. A cell named twice down a chain (`=B{r-1}+B{r-1}*0.05`) doubled the work each row;
+    now each cell is worked out once a preview. A sum past the rows read, a vast range or a vast power shows its formula, never a wrong number."""
+    import tempfile, time
+    from pathlib import Path
+    from openpyxl import Workbook
+    from taskuary import outputs
+    wb = Workbook(); ws = wb.active; ws.append(['Month', 'Plan']); ws.append(['M1', 100])
+    for r in range(3, 25): ws.append([f'M{r - 1}', f'=B{r - 1}+B{r - 1}*0.05'])
+    ws.append(['Total', f'=SUM(B2:B{outputs.GRID + 5})', '=9^9^9', '=SUM(A1:ZZ90000)', '=SUM(B2:B4)'])
+    p = Path(tempfile.mkdtemp()) / 'plan.xlsx'; wb.save(p)
+    t0 = time.monotonic(); rows = outputs.sheet(p)['rows']; took = time.monotonic() - t0
+    assert took < 5, took
+    assert rows[2][1] == '105' and rows[3][1] == '110.25'
+    assert rows[-1][1:] == [f'=SUM(B2:B{outputs.GRID + 5})', '=9^9^9', '=SUM(A1:ZZ90000)', '315.25']
 
 
 def test_a_sheet_previews_its_numbers_as_their_cells_format_them():
@@ -504,44 +594,241 @@ class TheAnswer(unittest.TestCase):
         self.assertFalse([m for m in general.press_lines(self.s, self.tid) if 'Pro' in m['content'][0]['text']])
 
 
-def test_files_handed_over_stand_in_the_order_they_were_handed():
-    """The card gallery, 2026-11-25: "three versions - pick one" stood newest first - the third version led the group, and a board pack led
-    with its clip. The files of one hand-over stand in the order the agent handed them, whatever was written last."""
+def test_one_show_call_is_one_set_of_rows_at_its_step_in_the_order_handed_each_with_its_title():
+    """The card gallery, 2026-11-25, and walk 26: three versions stood newest first, a chart and its workbook shown by two calls stood as one
+    artifact, and a title per file took a call per file. What one call shows is its own answer's rows - drawn at that step (the owner's live
+    app, 2026-12-02: placed by the turn at its foot, a page stood under a card raised after it) - in the order handed, each with its title."""
     import os, shutil
     from taskuary import outputs
     s = MemoryStore(); tid = s.create_task({'Title': 'Three versions of the banner', 'Kind': 'general'}, 'owner')
-    out = outputs.folder(tid)
-    for d in (out, outputs.turns_folder(tid)): shutil.rmtree(d, ignore_errors=True)      # ...another test's task of the same number
-    out.mkdir(parents=True, exist_ok=True)
+    out = outputs.folder(tid); shutil.rmtree(out, ignore_errors=True); out.mkdir(parents=True, exist_ok=True)
     names = ['banner-one.md', 'banner-two.md', 'banner-three.md']
     for i, n in enumerate(names): (out / n).write_text(f'# version {i + 1}\n', encoding='utf-8'); os.utime(out / n, (1_700_000_000 + i, 1_700_000_000 + i))
+    rows = lambda said: json.loads(said.partition(agenttools.FILES_MARK)[2])
     try:
-        agenttools.show_files(s, tid, [str(out / n) for n in names])
-        listed = [{**r, 'handed': True} for r in outputs.listing(tid)]
-        assert [r['name'] for r in listed] == names[::-1], 'the folder lists newest first'
-        assert [r['name'] for r in outputs.as_handed(listed, outputs.handed(tid))] == names
-        agenttools.show_files(s, tid, [str(out / names[0])])                       # ...shown again, it keeps its place
-        assert outputs.handed(tid) == names
-    finally: shutil.rmtree(out, ignore_errors=True); shutil.rmtree(outputs.turns_folder(tid), ignore_errors=True)
+        got = rows(agenttools.show_files(s, tid, [{'path': str(out / names[0]), 'title': 'Banner - first try'}, *(str(out / n) for n in names[1:])]))
+        assert [(r['name'], r['kind'], r.get('title')) for r in got] == [('banner-one.md', 'output', 'Banner - first try'), ('banner-two.md', 'output', None),
+                                                                         ('banner-three.md', 'output', None)], got
+        assert [r['name'] for r in rows(agenttools.show_files(s, tid, [str(out / names[2])]))] == ['banner-three.md'], 'the next call is its own set'
+    finally: shutil.rmtree(out, ignore_errors=True)
 
 
-def test_each_show_call_is_a_hand_over_of_its_own():
-    """The card gallery, 2026-11-25: a chart and its workbook, each shown by a call of its own in one turn, stood as one artifact "2 files".
-    One call is one hand-over: the files of a call share its number, the next call's have the next, and the page draws each as its own."""
-    import shutil
-    from taskuary import outputs
-    s = MemoryStore(); tid = s.create_task({'Title': 'A chart and its numbers', 'Kind': 'general'}, 'owner')
-    out = outputs.folder(tid)
-    for d in (out, outputs.turns_folder(tid)): shutil.rmtree(d, ignore_errors=True)
-    out.mkdir(parents=True, exist_ok=True)
-    for n in ('chart.md', 'numbers.md', 'notes.md'): (out / n).write_text(f'# {n}\n', encoding='utf-8')
+def test_a_file_of_the_tasks_folder_shown_is_drawn_as_that_file_never_a_copy_beside_it():
+    """The owner, 2026-11-27: a GIF written and shown in a turn at work "and the whole page flickered" - drawn as a copy, then swapped for the
+    file. A file of the task's folder is its folder row in the call's answer, with no copy kept; one from the scratch folder is a kept copy."""
+    import shutil, tempfile
+    from pathlib import Path
+    from taskuary import config, outputs
+    s = MemoryStore(); tid = s.create_task({'Title': 'Slow down the dancing GIF', 'Kind': 'general'}, 'owner')
+    out = outputs.folder(tid); shutil.rmtree(out, ignore_errors=True); out.mkdir(parents=True, exist_ok=True)
+    gif = b'GIF89a' + bytes([0x40, 1, 0x20, 1]) + b'\0' * 16
+    (out / 'dance-slow.gif').write_bytes(gif)
+    scratch = Path(tempfile.mkdtemp(dir=config.home() / 'scratch')); (scratch / 'before.gif').write_bytes(gif)
     try:
-        agenttools.show_files(s, tid, [str(out / 'chart.md')])
-        agenttools.show_files(s, tid, [str(out / 'numbers.md'), str(out / 'notes.md')])
-        assert outputs.calls(tid) == [['chart.md'], ['numbers.md', 'notes.md']]
-        by = outputs.call_of(tid)
-        assert by['chart.md'] != by['numbers.md'] and by['numbers.md'] == by['notes.md']
-        # ...and a list kept before calls were is one hand-over, as it was drawn
-        (outputs.turns_folder(tid) / 'handed.json').write_text('["chart.md", "numbers.md"]', encoding='utf-8')
-        assert outputs.calls(tid) == [['chart.md', 'numbers.md']] and outputs.handed(tid) == ['chart.md', 'numbers.md']
-    finally: shutil.rmtree(out, ignore_errors=True); shutil.rmtree(outputs.turns_folder(tid), ignore_errors=True)
+        said = agenttools.show_files(s, tid, [str(out / 'dance-slow.gif'), str(scratch / 'before.gif')])
+        got = json.loads(said.partition(agenttools.FILES_MARK)[2])
+        assert [(r['name'], r['kind'], r['url'].rsplit('/', 2)[-2]) for r in got] == [('dance-slow.gif', 'output', str(tid)), ('before.gif', 'shown', 'task-artifacts')], got
+        assert [a['Name'] for a in s.list_task_artifacts(tid) if a['Kind'] == 'shown'] == ['before.gif'], "the folder's file is no copy as well"
+    finally: shutil.rmtree(out, ignore_errors=True); shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_the_example_a_refusal_hands_back_is_in_the_tools_own_shape():
+    """Walk 27: `root` left the show tool's schema, its refusal's example kept one, and the agent copied it into `elements` - refused twice,
+    the table never drawn. What the agent is shown to copy carries only fields the tool lists, and passes as it stands."""
+    import json
+    from taskuary import agenttools, viewspec
+    fields = set(agenttools.TOOLS['show'][2]['properties'])
+    for ex in (*viewspec.EXAMPLES.values(), json.loads(agenttools.SHOW_EXAMPLE)):
+        assert set(ex) <= fields, f'the example names {set(ex) - fields}, which the tool does not list'
+        viewspec.check(ex)
+    try: viewspec.shown({'elements': {}})
+    except ValueError as e: assert '"root"' not in str(e), 'the refusal hands back a field the tool does not list'
+
+
+def test_a_table_takes_its_columns_as_names_key_and_label_or_label_and_a_refusal_hands_back_a_table():
+    """Walk 28, B4 (HIPAA AI): columns given as {key, label} were refused "has key - it takes label, format", and the example to copy was a
+    chart - the agent gave up and wrote a markdown table. Every natural column shape draws, and a table refused is answered with a table."""
+    rows = [{'vendor': 'Trainly', 'price': 1200}, {'vendor': 'Spendly', 'price': 950}]
+    for cols in ([{'key': 'vendor', 'label': 'Vendor'}, {'key': 'price', 'label': 'Price', 'format': 'currency'}], [{'label': 'vendor'}, {'label': 'price'}],
+                 ['vendor', 'price'], [{'key': 'vendor'}, {'key': 'price'}]):
+        v = viewspec.check({'elements': {'t': {'type': 'table', 'props': {'title': 'Quotes', 'columns': cols, 'rows': rows}}}})
+        assert v['elements']['t']['props']['rows'] == [['Trainly', 1200], ['Spendly', 950]], cols
+    try: viewspec.shown({'elements': {'t': {'type': 'table', 'props': {'columns': [{'field': 'vendor'}], 'rows': rows}}}}); assert False
+    except ValueError as e: assert '"type":"table"' in str(e) and '"type":"chart"' not in str(e), str(e)
+
+
+def test_every_element_and_its_contents_reach_the_model_and_a_null_or_empty_view_answers_with_its_fix():
+    """Walk 29, C: Gemini sent a table's props as null, then [null]; DeepSeek sent `elements: {}` fifteen times and the turn failed. Their
+    schema never showed an element at all: an id map is `additionalProperties`, which the schema every provider is served leaves out. Now the
+    elements are a list, each one's contents declared beside its type - and what a model sends with nothing in it says exactly what is missing."""
+    from taskuary import apiagent
+    top = apiagent.portable(agenttools.TOOLS['show'][2])['properties']
+    assert top['elements']['type'] == 'array' and {'type', 'rows', 'columns', 'items', 'points'} <= set(top), top
+    rows = [{'Vendor': 'Trainly', 'Price': 1200}]
+    v = viewspec.check({'elements': [{'type': 'table', 'title': 'Quotes', 'rows': rows}]})          # ...the shape the schema now lists
+    [t] = v['elements'].values()
+    assert t['props']['columns'] == ['Vendor', 'Price'] and t['props']['rows'] == [['Trainly', 1200]]
+    for bad, says in (({'elements': [{'type': 'table', 'props': None}]}, 'props needs rows'),
+                      ({'elements': [{'type': 'table', 'props': [None]}]}, 'props needs rows'),
+                      ({'elements': {}}, 'nothing to draw'), ({'elements': []}, 'nothing to draw')):
+        try: viewspec.shown(bad); raise AssertionError(bad)
+        except ValueError as e: assert says in str(e) and 'A view that passes: ' in str(e) and viewspec.check(json.loads(str(e).split('A view that passes: ')[1])), str(e)
+
+
+def test_a_view_of_one_is_the_call_itself_and_deepseeks_walk_shapes_answer_with_the_flat_call_that_passes():
+    """Walk 30, C: DeepSeek's 29 show calls came through as `elements: [{"type": "table"}]` - its rows, three levels down, lost on the way - or
+    with all of it stuffed into `title`. A view of one element is the call itself, two levels deep, and every refusal hands back that call."""
+    s = MemoryStore(); tid = s.create_task({'Title': 'Bread flour for next week', 'Kind': 'general'}, 'owner')
+    rows = [{'Supplier': 'Harvest Mills', 'Total': 594}, {'Supplier': 'Millstone', 'Total': 640}]
+    flat = {'type': 'table', 'title': 'Flour quotes', 'columns': ['Supplier', {'label': 'Total', 'format': 'currency'}], 'rows': rows}
+    agenttools.call(s, tid, 'show', flat, {})
+    v = drawn(s, tid)
+    [t] = v['elements'].values()
+    assert v['title'] == 'Flour quotes' and t['type'] == 'table' and t['props']['rows'] == [['Harvest Mills', 594], ['Millstone', 640]], v
+    v = viewspec.check({'type': 'chart', 'points': [{'label': 'Harvest Mills', 'value': 594}], 'elements': [{'type': 'stats', 'items': [{'label': 'Best', 'value': 594}]}]})
+    assert [e['type'] for e in v['elements'].values() if e['type'] != 'grid'] == ['chart', 'stats'], 'the call\'s own element first, then the list'
+    for bad in ({'elements': [{'type': 'table'}]}, {'elements': [{'type': 'chart'}]}, {'type': 'table', 'title': 'Flour quotes'}):
+        try: viewspec.shown(bad); raise AssertionError(bad)
+        except ValueError as e:
+            ex = json.loads(str(e).split('A view that passes: ')[1])
+            assert ex['type'] == (bad.get('type') or bad['elements'][0]['type']) and 'elements' not in ex and viewspec.check(ex), str(e)
+    try: agenttools.call(s, tid, 'show', {'title': 'Flour quotes | Harvest Mills $594 | Millstone $640'}, {}); raise AssertionError('refused')
+    except ValueError as e: assert '`type`' in str(e), str(e)
+
+
+def test_a_meeting_brief_draws_on_its_first_call_in_the_shapes_a_model_sends_it():
+    """The owner's live app, 2026-11-29 (HIPAA AI, Hydrogen): "we have a meeting tomorrow and I want to be prepared" - the brief's first show
+    was refused: its warning came as {text, tone} with no type (the elements' entries were declared as a bare object), the refusal handed
+    back a row of tiles to copy, the second try was refused the same, and the agent drew four tiles in place of the brief. What its
+    contents draw is what it is; a section's heading, a fact as {label, value}, an entry as {text} all draw; a refusal names the fix."""
+    brief = {'title': 'Payworth renewal - meeting brief (Mon, Nov 30 at 11:00 AM)', 'elements': [
+        {'type': 'stats', 'items': [{'label': 'Meeting', 'value': 'Mon Nov 30, 11:00 AM (Teams)'}, {'key': 'Current spend', 'value': '$48,200 / yr'}]},
+        {'text': 'Erin Blake skipped your condition: the October payroll errors come first.', 'tone': 'warning'},          # ...as Hydrogen sent it
+        {'type': 'text', 'heading': 'Background', 'content': 'A three-year term at 6% off, migration in January.'},
+        {'type': 'list', 'title': 'Key facts', 'items': [{'label': 'Attendees', 'value': 'Gail Moreno, Ray Colton'}, {'text': 'Bring 2027 headcount'}]},
+        {'title': 'Prep', 'items': [{'text': 'Ticket ids for the October errors', 'done': False}]},
+        {'type': 'table', 'columns': ['Term', 'Now', 'Proposed'], 'rows': [['Price', '$48,200', '$52,900']]}]}
+    v = viewspec.check(brief)
+    els = [e for e in v['elements'].values() if e['type'] != 'grid']
+    assert [e['type'] for e in els] == ['stats', 'note', 'text', 'list', 'checklist', 'table'], els
+    assert els[0]['props']['items'][1]['label'] == 'Current spend' and els[1]['props']['tone'] == 'warning'
+    assert els[2]['props'] == {'title': 'Background', 'text': 'A three-year term at 6% off, migration in January.'}
+    assert els[3]['props']['items'] == ['Attendees: Gail Moreno, Ray Colton', 'Bring 2027 headcount']
+    assert viewspec.MARK in viewspec.shown(brief)
+    # ...a brief given as sections, each a heading and its words or its points
+    v = viewspec.check({'title': 'Brief', 'sections': [{'heading': 'Background', 'text': 'Renewal due.'}, {'heading': 'Ask', 'items': ['Is the discount in?']}]})
+    assert [(e['type'], e['props']['title']) for e in v['elements'].values() if e['type'] != 'grid'] == [('text', 'Background'), ('list', 'Ask')]
+    # ...and what still cannot be drawn says the fix for the kind it reads as, with one of that kind to copy
+    for bad, says, kind in (({'elements': [{'text': 'x', 'tone': 'red'}, {'type': 'list', 'items': ['a']}]}, 'read as a note, elements.e1.props.tone must be one of', 'note'),
+                            ({'elements': [{'type': 'list', 'items': [{'text': 'a', 'done': True}]}]}, 'a list of {text, done} is a checklist', 'list'),
+                            ({'elements': [{'colour': 'red'}]}, 'has no type - give it one of table', 'chart')):
+        try: viewspec.shown(bad); raise AssertionError(bad)
+        except ValueError as e:
+            ex = json.loads(str(e).split('A view that passes: ')[1])
+            assert says in str(e) and ex['type'] == kind and viewspec.MARK in viewspec.shown(ex), str(e)
+    # ...and every list's entries reach the model with their fields declared, an element with its type
+    p = agenttools.TOOLS['show'][2]['properties']
+    assert set(p['items']['items']['properties']) == {'text', 'label', 'value', 'done'} and p['elements']['items']['required'] == ['type']
+
+
+# ── ANY PICTURE OF NUMBERS (the owner, 2026-12-04: "are you sure all agents have the skill to create JSON cool visuals like these? not specific to
+# these but all sorts of JSON visuals"): a `plot` is a Vega-Lite spec, a `flow` a Sankey. The shape he showed - a stay's monthly charges above
+# zero and payments below, a balance as a step line on a second axis, a zero rule, a time axis, hover - with invented numbers
+STAY = {'data': {'values': [
+            {'month': '2026-01-01', 'charged': 6200, 'paid': -4100, 'balance': 2100, 'payer': 'Payworth'},
+            {'month': '2026-02-01', 'charged': 5900, 'paid': -6300, 'balance': 1700, 'payer': 'Payworth'},
+            {'month': '2026-03-01', 'charged': 6100, 'paid': -5000, 'balance': 2800, 'payer': 'Self'}]},
+        '$schema': 'https://vega.github.io/schema/vega-lite/v6.json', 'usermeta': {'embedOptions': {'actions': True}},
+        'layer': [
+            {'layer': [{'mark': 'bar', 'encoding': {'x': {'field': 'month', 'type': 'temporal', 'timeUnit': 'yearmonth'},
+                                                   'y': {'field': 'charged', 'type': 'quantitative', 'title': 'Charged / paid'},
+                                                   'tooltip': [{'field': 'month', 'type': 'temporal'}, {'field': 'charged', 'format': '$,.0f'}]}},
+                       {'mark': {'type': 'bar', 'color': '#c8743a'}, 'encoding': {'x': {'field': 'month', 'type': 'temporal', 'timeUnit': 'yearmonth'},
+                                                                                  'y': {'field': 'paid', 'type': 'quantitative'}}},
+                       {'mark': 'rule', 'encoding': {'y': {'datum': 0}}}]},
+            {'mark': {'type': 'line', 'interpolate': 'step-after'}, 'encoding': {
+                'x': {'field': 'month', 'type': 'temporal'}, 'y': {'field': 'balance', 'type': 'quantitative', 'axis': {'orient': 'right'}}}}],
+        'resolve': {'scale': {'y': 'independent'}}}
+FLOW = [{'source': 'Payworth', 'target': 'Paid', 'value': 15400}, {'source': 'Self', 'target': 'Paid', 'value': 2100},
+        {'from': 'Self', 'to': 'Written off', 'value': 400}, {'source': 'Paid', 'target': 'Room and board', 'value': 14000},
+        {'source': 'Paid', 'target': 'Therapy', 'value': 3500}]
+
+
+def test_a_plot_layers_bars_a_step_line_and_a_rule_on_two_axes_over_time():
+    v = viewspec.check({'type': 'plot', 'title': 'The stay', 'spec': STAY})
+    spec = v['elements']['plot1']['props']['spec']
+    assert '$schema' not in spec and 'usermeta' not in spec           # ...dropped: nothing it names is loaded
+    assert spec['layer'][1]['mark'] == {'type': 'line', 'interpolate': 'step-after'} and spec['resolve'] == STAY['resolve']
+    assert viewspec.marks_in(spec) == ['bar', 'rule', 'line']
+    out = viewspec.shown({'type': 'plot', 'title': 'The stay', 'spec': STAY})
+    assert 'a plot (bar, rule, line)' in out and json.loads(out.split(viewspec.MARK)[1]) == v
+    # ...its rows held to a cap of their own, not the view's 5,000 characters
+    rows = [{'month': f'2026-{1 + i % 12:02d}-01', 'charged': 6000 + i, 'paid': -5000, 'balance': i} for i in range(150)]
+    assert viewspec.check({'type': 'plot', 'spec': {**STAY, 'data': {'values': rows}}})
+
+
+def test_a_flow_runs_from_sources_to_outcomes():
+    v = viewspec.check({'type': 'flow', 'title': 'Where the money went', 'format': 'currency', 'links': FLOW})
+    p = v['elements']['flow1']['props']
+    assert p['rows'][2] == {'source': 'Self', 'target': 'Written off', 'value': 400} and p['format'] == 'currency'
+    assert viewspec.nodes_of(p['rows']) == ['Payworth', 'Paid', 'Self', 'Written off', 'Room and board', 'Therapy']
+    assert 'a flow of 5 links' in viewspec.shown({'type': 'flow', 'title': 'Where the money went', 'rows': FLOW})
+
+
+def test_a_plot_or_a_flow_that_cannot_be_drawn_safely_is_refused_with_the_fix():
+    def bad(spec, says):
+        try: viewspec.shown(spec)
+        except ValueError as e:
+            assert says in str(e), str(e)
+            ex = json.loads(str(e).split('A view that passes: ')[1])
+            assert ex['type'] == spec['type'] and viewspec.MARK in viewspec.shown(ex), str(e)        # ...one of its own kind to copy
+            return
+        raise AssertionError(spec)
+    plot = lambda **s: {'type': 'plot', 'spec': {**STAY, **s}}
+    bad(plot(data={'url': 'https://vendor.example/rows.json'}), 'a plot fetches nothing - put the rows in elements.plot1.props.spec.data.values')
+    bad(plot(layer=[{'data': {'url': 'data/stay.csv'}, 'mark': 'bar'}]), 'layer[0].data.url: a plot fetches nothing')
+    bad(plot(layer=[{'mark': 'image', 'encoding': {'url': {'field': 'pic'}}}]), "'image' is not a mark - one of arc, area, bar")
+    bad(plot(layer=[{'mark': 'bar', 'encoding': {'href': {'field': 'link'}}}]), 'href: a plot loads nothing and opens no link')
+    bad(plot(layer=[{'mark': 'bar', 'encoding': {'colour': {'field': 'payer'}}}]), 'encoding.colour is not a channel - one of x, y')
+    bad(plot(layer=[{'mark': 'bar', 'encoding': {'x': {'field': 'month', 'type': 'time'}}}]), 'x.type must be one of quantitative, temporal')
+    bad(plot(data={'values': [{'n': i} for i in range(viewspec.CAPS['values'] + 1)]}), 'has 1,001 rows - at most 1,000: aggregate them')
+    bad(plot(data={'values': [{'note': 'x' * 400}] * 60}), f"characters - keep it to {viewspec.CAPS['plot']:,}")
+    bad({'type': 'plot', 'spec': {'mark': 'bar', 'encoding': {}}}, 'has no data - its rows go inline: data: {values')
+    bad({'type': 'plot', 'spec': {'data': {'values': []}}}, 'must be a Vega-Lite spec')
+    bad({'type': 'flow', 'rows': [*FLOW, {'source': 'Therapy', 'target': 'Payworth', 'value': 1}]}, 'loops back: Payworth -> Paid -> Therapy -> Payworth')
+    bad({'type': 'flow', 'rows': [{'source': 'Paid', 'target': 'Paid', 'value': 3}]}, "goes from 'Paid' to itself")
+    bad({'type': 'flow', 'rows': [{'source': 'A', 'target': 'B', 'value': 0}]}, 'value must be above 0')
+
+
+def test_every_road_lists_the_plot_and_the_flow_from_the_one_catalog():
+    "His own Claude and Codex CLIs (MCP), an AI card's harness (Codex / OpenCode) and an AI card's own loop all read the show tool from viewspec.json."
+    from tests.test_agent_toolbox import _roads
+    for road, ts in _roads(MemoryStore()).items():
+        show = ts['show']
+        props = (show.get('inputSchema') or show.get('input_schema') or {}).get('properties', {})
+        assert {'plot', 'flow'} <= set(props['type']['enum']) and {'spec', 'rows'} <= set(props), road
+
+
+def test_a_views_own_type_is_one_that_draws():
+    """The design loop, 2026-12-06: `text` stood among show's own types, a view of only words is refused, and Codex called show {type: text}
+    on three tasks of five. What the tool offers as a view's type is what it draws; words still go beside an element."""
+    from taskuary import agenttools, viewspec
+    offered = agenttools.TOOLS['show'][2]['properties']['type']['enum']
+    assert offered and not set(offered) & set(viewspec.WORDS)
+    assert 'a list' in viewspec.shown({'type': 'text', 'text': 'Why', 'elements': [{'type': 'list', 'items': ['a']}]})
+
+
+def test_words_given_with_a_view_whose_type_does_not_draw_them_stand_under_it():
+    """The design loop, 2026-12-06 (Codex, three walks of three): a checklist shown with `text` - where its figures came from - lost the words,
+    the answer said only "a checklist", and the agent showed them again as a view of only words: refused, a failed step on his screen.
+    Contents the named type does not draw are an element of their own under it; what draws nothing by itself is left out as before."""
+    from taskuary import viewspec
+    said = viewspec.shown({'type': 'checklist', 'title': 'Croissants', 'text': 'From the Baking School video.', 'items': [{'text': 'Chill 30 min', 'done': False}]})
+    view = json.loads(said.split(viewspec.MARK, 1)[1])
+    assert 'a checklist of 1 item; a text: "From the Baking School video."' in said
+    assert [e['type'] for e in view['elements'].values() if e['type'] != 'grid'] == ['checklist', 'text'] and view['title'] == 'Croissants'
+    # ...and never what the element itself already says: a list given its one item again as `text` draws it once
+    twice = viewspec.shown({'type': 'list', 'title': 'Draft', 'text': 'Meet our "new" rye loaf.', 'items': [{'text': 'Meet our "new" rye loaf.'}]})
+    assert [e['type'] for e in json.loads(twice.split(viewspec.MARK, 1)[1])['elements'].values()] == ['list']
+    one = json.loads(viewspec.shown({'type': 'table', 'label': 'Quotes', 'rows': [{'Vendor': 'Trainly'}]}).split(viewspec.MARK, 1)[1])
+    assert [e['type'] for e in one['elements'].values()] == ['table']

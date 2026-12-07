@@ -2,12 +2,14 @@
 inbound answers typed into a live agent session (terminal.say_to_task + the ingest attach
 hook) - plus the automation-ideas report. All faked; no network, no pty.
 """
-import json, time, unittest
+import json, unittest
 from unittest import mock
+from tests.waiting import until
 
-from taskuary import ingest, outbound, terminal, verdicts
+from taskuary import episodes, ingest, outbound, terminal, verdicts
 from taskuary.store import MemoryStore
 from taskuary.testing import Factory
+from tests.waiting import until
 
 
 def seed_review(s, draft='Hi Sarah - rerunning tonight.'):
@@ -26,12 +28,10 @@ class VerdictTests(unittest.TestCase):
 
     def test_edited_text_wins_and_teaches(self):
         s = MemoryStore(); _, _, rid = seed_review(s)
-        lessons = []
         with mock.patch.object(outbound, 'reply_to_message', return_value={'channel': 'email', 'to': []}):
-            out = verdicts.decide(s, s.get_review(rid), 'approve', 'Different words.',
-                                  learn_async=lambda fn, *a: lessons.append(a))
+            out = verdicts.decide(s, s.get_review(rid), 'approve', 'Different words.')
         self.assertEqual(out['status'], 'edited')
-        self.assertIn('SENT INSTEAD', lessons[0][1])
+        self.assertEqual([r['Status'] for r in episodes.own_verdicts(s, '')], ['edited'], 'an episode the reflection reads: the draft against what went')
 
     def test_failed_send_returns_to_queue(self):
         s = MemoryStore(); tid, _, rid = seed_review(s)
@@ -122,8 +122,7 @@ class SayToTaskTests(unittest.TestCase):
             ok = terminal.say_to_task(s, tid, {'FromName': 'Sarah', 'Channel': 'email',
                                                'BodyText': 'Use the 8/17 file, not 8/16.'})
             self.assertTrue(ok)
-            end = time.time() + 5          # the note is filed when the line LANDED, not when it was typed
-            while time.time() < end and not s.list_comments(tid): time.sleep(.1)
+            until(lambda: s.list_comments(tid), 5)          # the note is filed when the line LANDED, not when it was typed
         typed = ''.join(w for w in fake.writes if w not in ('\r', '\n'))
         self.assertIn('Sarah answered', typed); self.assertIn('8/17 file', typed)
         self.assertTrue(any('typed into the live session' in c['Body'] for c in s.list_comments(tid)))

@@ -44,7 +44,6 @@ class SinceTheSessionTests(unittest.TestCase):
         block = continuity.news_block(s, tid)
         self.assertIn('NEW SINCE YOUR LAST TURN (2026-10-13 15:04:16): 2 messages', block)
         self.assertIn('versus the vendor gateway', block)
-        self.assertIn('from BEFORE them', block)
 
     def test_the_card_says_the_conversation_is_from_before_the_mail_not_that_taskuary_stopped(self):
         s, tid = reopened()
@@ -66,7 +65,7 @@ class SinceTheSessionTests(unittest.TestCase):
         for body in ('Can we just build something ourselves?', 'What would building it take, versus the vendor gateway?'):
             self.assertEqual(user.count(body), 1, body)
         self.assertIn('NEW SINCE YOUR LAST TURN', user)
-        self.assertIn('- Paula Vance <paula@northwind.example>', user.split('SOURCE MATERIAL')[0])    # still named as new, above its material
+        self.assertIn('- Paula Vance <paula@northwind.example>', user.split('SOURCE MATERIAL')[1])    # still named as new, after its material (2026-11-30: the item, then his words)
         self.assertIn('versus the vendor gateway', continuity.news_block(s, tid), 'a conversation that goes on still hears the words')
 
     def test_with_nothing_new_the_card_only_says_it_is_saved(self):

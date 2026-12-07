@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dangerLine, dangerOf, strangerLine, trustInBox } from "../src/strangerLine.js";
+import { dangerLine, dangerOf, heldPointer, strangerLine, trustInBox } from "../src/strangerLine.js";
+
+// walk 28 J7: "Press Trust Vendor, first on the task's row." - a system's name read as a person's, in words nobody says (senders.trust_offer
+// names a system by nothing: "Trust this sender")
+test("the held line points at its Trust button the way a person would say it", () => {
+  assert.equal(heldPointer({ person: "Trust this sender" }), "Press “Trust this sender” at the top of this task to start it.");
+  assert.equal(heldPointer({}), "Press “Trust them” at the top of this task to start it.");
+});
 
 // B3 (the email walk, 2026-10-29): a phishing mail triage caught was filed FYI under its own subject with no warning - the danger line is
 // drawn wherever message.Danger is set, whoever sent it: the task page, the FYI card (FyiMessage / the card's note) and the rail row
@@ -12,7 +19,6 @@ test("the danger line is said for any sender, and nothing without a danger", () 
   assert.equal(dangerOf({ origin: { origin: "owner" } }), null);
 });
 
-
 test("a stranger's task gets the one line in plain words, with the reason for the tooltip", () => {
   const l = strangerLine({ origin: { origin: "stranger", why: "sent by someone not in your people" } });
   assert.equal(l.text, "From someone you haven't worked with here yet - anything risky waits for your OK");
@@ -20,11 +26,15 @@ test("a stranger's task gets the one line in plain words, with the reason for th
   assert.equal(l.why, "sent by someone not in your people");
   assert.doesNotMatch(l.text, /auto mode|stranger/i, "no coding-tool words for someone who never ran one");
 });
-test("words Taskuary wrote from what it read are not 'someone'", () => {
-  const l = strangerLine({ origin: { origin: "stranger", why: "written by Taskuary's report from what it read" } });
-  assert.equal(l.text, "Taskuary wrote this from a report - an agent asks before anything risky");
-  assert.equal(l.trust, null, "nobody to trust in Taskuary's own work (the owner, 2026-10-27)");
-  assert.equal(l.trustOrg, null);
+// THE RESTRICTED TASK SAYS WHY, WITH ITS TRUST (the owner, 2026-11-27: "it says no trust on own system"): an idea's task ran without his mail,
+// memory or history, and the page showed neither the reason nor a press - the server's trust offer is null (no sender), so nothing drew one
+test("words Taskuary wrote from what it read are not 'someone', and say what its agent goes without, with Trust", () => {
+  const l = strangerLine({ origin: { origin: "stranger", why: "written by Taskuary's report from 'Industry news', which is not marked as your own system", trust: null } });
+  assert.equal(l.text, "Taskuary wrote this from a report, so its agent works without your mail, memory or history");
+  assert.equal(l.why, "written by Taskuary's report from 'Industry news', which is not marked as your own system");
+  assert.equal(l.trust, "Trust this task");
+  assert.equal(l.trustOrg, null, "no organisation behind Taskuary's own words");
+  assert.equal(strangerLine({ origin: { origin: "stranger", why: "written by Taskuary's assistant from what it read", held: true } }), null);
 });
 test("owner, trusted and missing origin say nothing", () => {
   for (const o of ["owner", "trusted"]) assert.equal(strangerLine({ origin: { origin: o, why: "x" } }), null);

@@ -4,27 +4,25 @@
 // either works a sender's words or it does not.
 // ...ON THE TASK PAGE THE PRESS IS THE ROW'S (`onRow`, taskMoves.js trust): lit where he looks first, never only in a pane that may be folded
 // (walk 14, 2026-11-24) - the chat keeps the line why, one Trust on the page. A chat with no row of its own (the walk, the wall) keeps it here.
+// ...BY THE BOX, NEVER IN THE TRANSCRIPT (cards-stay A8): it is the task's state, not a row - in the chat, her next mail landed above it.
 import React, { useState } from "react";
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
-import api from "./api";
+import { TRUST_PRESS, trustTask } from "./trustTask.js";
+import { heldPointer } from "./strangerLine.js";
 import { t } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
-import { trustLabel } from "./strangerLine.js";
-
-// ...and where the press is the row's, the line says where it stands (walk 15 H2: "until you do" with no button in sight)
-export const heldPointer = (hold) => `Press ${hold.person || "Trust them"}, first on the task's row.`;
 export default function HeldStart({ taskId, hold, onChanged, onRow = false }) {
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const trust = async () => {
     setBusy(true); setErr("");
-    try { await api.post(`/api/tasks/${taskId}/trust`); onChanged?.(); }
+    try { await trustTask(taskId); onChanged?.(); }
     catch (e) { setErr(e?.response?.data?.detail || t("It was not trusted - try again.")); setBusy(false); }
   };
   return (
-    <Box data-tq-held-start="" className="tq-aui-summary" sx={{ mt: 1, mx: { xs: 1, sm: 2 } }}>
+    <Box data-tq-held-start="" className="tq-aui-summary" sx={{ mx: 0.5, mb: 0.75 }}>
       <Typography sx={{ fontSize: 13.5, color: "var(--tq-text, #292824)" }}>{hold.line}{onRow ? ` ${heldPointer(hold)}` : ""}</Typography>
       {!onRow && <Box sx={{ display: "flex", gap: 1, mt: 0.75, flexWrap: "wrap" }}>
-        <Button size="small" variant="contained" disableElevation disabled={busy} onClick={trust} data-tq-trust-sender=""
+        <Button size="small" variant="contained" disableElevation disabled={busy} onClick={trust} data-tq-trust-sender="" {...TRUST_PRESS}
           startIcon={busy ? <CircularProgress size={12} color="inherit" /> : null} sx={{ fontSize: 12.5, minHeight: 30, textTransform: "none" }}>
           {busy ? "Starting…" : hold.person || "Trust them"}</Button>
       </Box>}

@@ -11,20 +11,22 @@ import pytest
 from taskuary import agents, brainroute, config, general
 from taskuary.store import MemoryStore
 
-CFG = {'cli_connections': {'claude': {'cmd': 'claude', 'model': 'sonnet', 'strong_model': 'opus'}, 'codex': {'cmd': 'codex'}}}
+CFG = {'cli_connections': {'claude': {'cmd': 'claude', 'model': 'sonnet'}, 'codex': {'cmd': 'codex'}}}
 
 
-def _card(s, typ, **conf):
+def _card(s, typ, strong_model='', **conf):
+    "An AI card; `strong_model` is the Hard row under AI routing on it - hard work's one place (the owner, 2026-12-02)."
     cid = s.get_connector_by_type(typ)['ConnectorId']
     s.save_connector({'ConnectorId': cid, 'Secret': 'sk-test-0123456789', 'Active': 1, 'ConfigJson': json.dumps(conf)}, 'owner')
+    if strong_model: brainroute.save_by_level(s, {'hard': {'pick': f'connector:{cid}', 'model': strong_model}})
     return f'connector:{cid}'
 
 
 @pytest.fixture
 def s():
     s = MemoryStore()
-    s.a = _card(s, 'anthropic', model='claude-sonnet-5', strong_model='claude-opus-5', sensitive_ok='1')
-    for k, v in (('triage_ai', s.a), ('assistant_ai', s.a), ('default_brain', 'claude'), ('triage_backup_ai', '')): s.set_setting(k, v, 'owner')
+    s.a = _card(s, 'anthropic', model='claude-sonnet-5', sensitive_ok='1')         # no Hard row: hard work is its own model thinking hard
+    for k, v in (('triage_ai', s.a), ('assistant_ai', s.a), ('default_brain', 'claude')): s.set_setting(k, v, 'owner')
     with mock.patch.object(config, 'load', lambda: CFG), mock.patch.object(agents, 'runs_here', lambda prof: bool(prof)), \
          mock.patch.object(agents, 'connection_brains', agents.connection_brains.real): yield s
 
@@ -51,7 +53,7 @@ def test_set_and_available_routes_there_with_the_card_behind_it(s):
     _set(s, hard=('cli:claude', ''))
     r = brainroute.choose(s, 'general', task=_task(s))
     assert (r.pick, r.tier, r.gear, r.level, r.chain[0]) == ('cli:claude', 'strong', 'strong', 'hard', s.a)
-    assert r.why == 'General work judged hard: hard work -> Claude Code as set in AI routing (rule hard-work)'
+    assert r.why == 'General work judged hard: hard work -> Claude Code, sonnet, high effort as set in AI routing (rule hard-work)'
     assert brainroute.choose(s, 'general', task=_task(s, 'standard')).pick == s.a        # normal work keeps the card
     assert brainroute.choose(s, 'draft', task=_task(s)).pick == s.a                       # drafting keeps its own card
     # ...its model when the owner gave one, and a session the level opened carries it back each turn and stays the level's
@@ -144,7 +146,7 @@ def test_the_panel_saves_it_and_its_lines_say_it(s):
     assert p['by_level'] == {'hard': {'pick': 'cli:claude', 'model': ''}} and {'cli:claude', 'cli:codex', s.a} <= {b['pick'] for b in p['brains']}
     line = next(l for l in p['levels'] if l['pick'] == s.a)
     # the card also triages, so its own hard model stays said, and the agents' hard work names the AI set for it
-    assert line['hard'] == 'claude-opus-5; agents: Claude Code, opus' and line['normal'] == 'claude-sonnet-5'
+    assert line['hard'] == 'claude-sonnet-5, high effort; agents: Claude Code, sonnet, high effort' and line['normal'] == 'claude-sonnet-5'
     with pytest.raises(ValueError): brainroute.save_by_level(s, {'tricky': {'pick': 'cli:claude'}})
     with pytest.raises(ValueError): brainroute.save_by_level(s, {'hard': {'pick': 'claude'}})
     assert brainroute.set_panel(s, by_level_={})['by_level'] == {} and s.get_setting(brainroute.LEVEL_KEY) == ''
@@ -155,7 +157,7 @@ def test_settings_says_what_each_level_runs_on_right_now_and_why_in_the_router_s
     row is the router's own answer for work of that level this minute, with its reason where it is not the card's AI."""
     rows = lambda: {r['level']: r for r in brainroute.panel(s)['now']}
     assert {l: (r['pick'], r['model'], r['why']) for l, r in rows().items()} == \
-        {'quick': (s.a, 'claude-sonnet-5, low effort', ''), 'normal': (s.a, 'claude-sonnet-5', ''), 'hard': (s.a, 'claude-opus-5', '')}
+        {'quick': (s.a, 'claude-sonnet-5, low effort', ''), 'normal': (s.a, 'claude-sonnet-5', ''), 'hard': (s.a, 'claude-sonnet-5, high effort', '')}
     _set(s, hard=('cli:codex', 'gpt-5.5@high'))                               # an AI set for the level: said, with the router's reason
     hard = rows()['hard']
     assert (hard['pick'], hard['brain'], hard['model']) == ('cli:codex', 'OpenAI Codex CLI', 'gpt-5.5, high effort')
@@ -169,3 +171,152 @@ def test_settings_says_what_each_level_runs_on_right_now_and_why_in_the_router_s
     assert '(rule' not in hard['why'] and '->' not in hard['why']
     s.set_setting('ai_route_mode', 'fixed', 'owner')                            # Fixed: every level is the card, and nothing to explain
     assert {(r['pick'], r['model'], r['why']) for r in rows().values()} == {(s.a, 'claude-sonnet-5', '')}
+
+
+# ── TRIAGE SETS THE LEVEL (the owner, 2026-12-03: "we setup settings to map triage task level to ai ... but it does nothing???"). A level
+# only triage gave read as unjudged, so every arrival ran on his normal AI whatever AI routing said. Triage's level picks the AI again;
+# his own correction stands over it and no later triage writes over it.
+def _arrived(s, level):
+    "A task as an arrival lands it: triage's verdict, through the store's one door for it (add_route)."
+    tid = s.create_task({'Title': 'Partner day', 'Status': 'open'}, 'triage')
+    s.add_route(None, tid, 'create', None, 'w', [], 'triage', verdict={'intent': 'task', 'difficulty': level})
+    return tid
+
+
+def test_triage_s_quick_runs_on_his_quick_ai_and_its_hard_on_his_hard_ai(s):
+    _set(s, quick=('cli:codex', ''), hard=('cli:claude', 'opus@max'))
+    q, h, n = (brainroute.choose(s, 'general', task=_arrived(s, l)) for l in ('quick', 'hard', 'standard'))
+    assert (q.pick, q.level, q.rule) == ('cli:codex', 'quick', 'quick-work')
+    assert (h.pick, h.model, h.level, h.rule) == ('cli:claude', 'opus@max', 'hard', 'hard-work')
+    assert (n.pick, n.level) == (s.a, '')                                               # standard: his normal AI (the card, none set)
+    assert brainroute.level_pick(s, 'general', _arrived(s, 'quick')) == ('cli:codex', '')   # a new session opens there
+
+
+def test_his_correction_beats_triage_s_and_a_later_triage_never_overwrites_it(s):
+    _set(s, quick=('cli:codex', ''), hard=('cli:claude', ''))
+    tid = _arrived(s, 'quick')
+    s.judge_task(tid, {'difficulty': 'hard'}, 'owner')
+    assert brainroute.choose(s, 'general', task=tid).pick == 'cli:claude'
+    s.add_route(None, tid, 'attach', None, 'w', [], 'triage', verdict={'intent': 'task', 'difficulty': 'quick'})   # the sender writes again
+    assert (brainroute.judged(s, tid)['difficulty'], brainroute.judged(s, tid)['by']) == ('hard', 'owner')
+    assert brainroute.choose(s, 'general', task=tid).pick == 'cli:claude'
+    # ...and triage's own word moves with its next reading where he never said
+    other = _arrived(s, 'quick')
+    s.add_route(None, other, 'attach', None, 'w', [], 'triage', verdict={'intent': 'task', 'difficulty': 'hard'})
+    assert brainroute.choose(s, 'general', task=other).pick == 'cli:claude'
+
+
+def test_a_task_he_starts_himself_with_no_level_starts_on_the_standard_ai(s):
+    """The owner, 2026-12-04: no triage call before the start; a task nothing judged opens on the STANDARD AI (he picked standard over hard once
+    ask_stronger was named) and its agent sets the level. With no AI set per level it is today's standard, the card's."""
+    tid = s.create_task({'Title': 'Plan the offsite', 'Status': 'open'}, 'owner')
+    r = brainroute.choose(s, 'general', task=tid)
+    assert (r.pick, r.level, brainroute.judged(s, tid)['difficulty']) == (s.a, '', '')
+    _set(s, quick=('cli:codex', ''), hard=('cli:claude', 'opus@max'))
+    r = brainroute.choose(s, 'general', task=tid)
+    assert r.pick != 'cli:claude' and r.level != 'hard' and brainroute.judged(s, tid)['difficulty'] == ''
+    assert brainroute.choose(s, 'summary', task=tid).level == ''                    # ...an agent's work only: a one-message job is not stepped up
+
+
+def test_a_level_triage_gave_survives_a_restart(tmp_path):
+    """The migration that cleared every level but his on each open is gone: triage's level is the task's level."""
+    from taskuary.store import SQLiteStore
+    db = str(tmp_path / 'tq.db'); d = SQLiteStore(db)
+    tid = d.create_task({'Title': 'Lookup', 'Status': 'open'}, 'triage')
+    d.add_route(None, tid, 'create', None, 'w', [], 'triage', verdict={'intent': 'task', 'difficulty': 'quick', 'data_class': 'sensitive'})
+    d.cx.commit()
+    j = SQLiteStore(db).task_judged(tid)
+    assert (j.get('Difficulty'), j.get('DataClass'), j.get('By')) == ('quick', 'sensitive', 'triage')
+
+
+def test_a_task_he_starts_opens_on_the_standard_ai_with_no_model_call_before_it(s):
+    from taskuary import llm
+    _set(s, quick=('cli:codex', ''), hard=('cli:claude', 'opus@max'))
+    tid = s.create_task({'Title': 'Reconcile Q3 payroll across both entities', 'Status': 'open'}, 'owner')
+    mine = s.create_task({'Title': 'Rename a label', 'Status': 'open', 'Kind': 'coding'}, 'owner')
+    with mock.patch.object(llm, 'build_llm', lambda store, **kw: pytest.fail('no model call before the agent opens')), \
+         mock.patch('taskuary.terminal.resume_task', lambda *a, **k: None):
+        sess = general.start_session(s, tid)
+    try: assert sess.pick != 'cli:claude' and brainroute.judged(s, tid)['difficulty'] == ''
+    finally: general.drop_session(tid)
+    assert brainroute.for_session(s, mine) != ('claude', 'opus@max')            # ...and a coding start, the same one road
+    s.judge_task(mine, {'difficulty': 'hard'}, 'agent')
+    assert brainroute.for_session(s, mine) == ('claude', 'opus@max')            # ...until its agent sets it hard
+
+
+def test_the_agent_sets_its_level_and_the_next_turn_runs_on_that_level_s_ai_his_own_wins(s):
+    from taskuary import agenttools
+    _set(s, quick=('cli:codex', ''), hard=('cli:claude', 'opus@max'))
+    tid = s.create_task({'Title': 'What time is the offsite', 'Status': 'open'}, 'owner')
+    said = agenttools.call(s, tid, 'set_level', {'level': 'quick'}, {})
+    assert said.startswith(agenttools.DONE) and 'quick' in said
+    assert (brainroute.judged(s, tid)['difficulty'], brainroute.choose(s, 'general', task=tid).pick) == ('quick', 'cli:codex')
+    with pytest.raises(ValueError): agenttools.call(s, tid, 'set_level', {'level': 'huge'}, {})
+    # ...his own setting of the level is kept: the agent's call says so, and moves nothing
+    s.judge_task(tid, {'difficulty': 'hard'}, 'owner')
+    said = agenttools.call(s, tid, 'set_level', {'level': 'quick'}, {})
+    assert said.startswith(agenttools.NOT_DONE) and 'hard' in said and agenttools.NEXT_STEP in said
+    assert (brainroute.judged(s, tid)['by'], brainroute.choose(s, 'general', task=tid).pick) == ('owner', 'cli:claude')
+
+
+def test_a_session_set_hard_moves_to_the_quick_ai_at_its_next_turn_and_his_own_pick_stays(s):
+    from taskuary import agenttools
+    _set(s, quick=('cli:codex', ''), hard=('cli:claude', ''))
+    tid = s.create_task({'Title': 'What time is the offsite', 'Status': 'open'}, 'owner')
+    agenttools.call(s, tid, 'set_level', {'level': 'hard'}, {})
+    sess = general.GeneralSession(s, tid)
+    assert sess.pick == 'cli:claude'
+    sess._steer(); assert sess.pick == 'cli:claude'                              # ...nothing moved: it stays
+    agenttools.call(s, tid, 'set_level', {'level': 'quick'}, {})
+    sess._steer()
+    assert sess.pick == 'cli:codex' and s.saved_session(tid)['Pick'] == 'cli:codex'
+    assert 'quick work now' in s.list_comments(tid)[-1]['Body']
+    # ...an AI no level names is his own pick: it stays whatever the level
+    mine = general.GeneralSession(s, tid, pick=s.a)
+    s.judge_task(tid, {'difficulty': 'hard'}, 'owner')
+    mine._steer(); assert mine.pick == s.a
+
+
+# ---- the backups, set per level (the owner, 2026-12-04: the two Backup AI rows moved beside each level's AI) ---------------------------
+
+def test_each_level_falls_to_its_own_backups(s):
+    "Work of a level walks the backups set on that level's row, in his order - a quick job, normal work and hard work alike, in either mode."
+    o = _card(s, 'openai', model='gpt-4o')
+    brainroute.save_by_level(s, {'quick': {'backups': ['cli:codex']}, 'normal': {'backups': [o, 'cli:codex']}, 'hard': {'backups': ['cli:claude']}})
+    assert brainroute.choose(s, 'summary').chain == ['cli:codex']                              # a one-message job: quick work
+    assert brainroute.choose(s, 'general', task=_task(s, 'standard')).chain == [o, 'cli:codex']
+    assert brainroute.choose(s, 'general', task=_task(s, 'hard')).chain == ['cli:claude']
+    s.set_setting('ai_route_mode', 'fixed', 'owner')
+    assert brainroute.choose(s, 'general', task=_task(s, 'hard')).chain == [o, 'cli:codex'], 'Fixed: the card at its own gear, the normal row'
+    # ...a coding session takes the CLIs among them; a level with none named falls to every other CLI set up, as before
+    assert brainroute.session_chain(s, 'claude', 'normal') == ['claude', 'codex']
+    brainroute.save_by_level(s, {'normal': {'backups': [o]}})
+    assert brainroute.session_chain(s, 'claude', 'normal') == ['claude', 'codex']
+    brainroute.save_by_level(s, {'normal': {'backups': ['cli:claude']}})
+    assert brainroute.session_chain(s, 'codex', 'normal') == ['codex', 'claude']
+
+
+def test_the_panel_reads_and_saves_the_backups_on_each_row(s):
+    "A level may hold backups with its AI left on Default; his order is kept, a repeat once; a pick that is no AI is refused."
+    got = brainroute.set_panel(s, by_level_={'quick': {'pick': '', 'backups': ['cli:codex', 'cli:claude', 'cli:codex']}, 'hard': {'pick': 'cli:claude'}})
+    assert got['by_level'] == {'hard': {'pick': 'cli:claude', 'model': ''}} and got['backups'] == {'quick': ['cli:codex', 'cli:claude']}
+    with pytest.raises(ValueError): brainroute.save_by_level(s, {'quick': {'backups': ['codex']}})
+    assert brainroute.backups(s) == ['cli:codex', 'cli:claude']
+
+
+@pytest.mark.parametrize('every, coding, want', [
+    ('connector:7, cli:codex', '*', ['connector:7', 'cli:codex']),     # ...'*' was no list: every other CLI, which a coding pane still falls to
+    ('connector:7', 'gemini,codex', ['connector:7', 'cli:gemini', 'cli:codex']),
+    ('', 'codex', ['cli:codex']),
+    ('', '*', [])])
+def test_the_two_old_lists_become_every_levels_backups_once(tmp_path, every, coding, want):
+    from taskuary.store import SQLiteStore
+    db = str(tmp_path / 'tq.db')
+    v = SQLiteStore(db)
+    brainroute.save_by_level(v, {'hard': {'pick': 'cli:claude', 'model': 'opus'}})
+    v.set_setting('triage_backup_ai', every, 'owner'); v.set_setting('backup_brains', coding, 'owner'); v.close()
+    v = SQLiteStore(db)
+    assert [brainroute.backups(v, l) for l in ('quick', 'normal', 'hard')] == [want] * 3
+    assert brainroute.by_level(v) == {'hard': {'pick': 'cli:claude', 'model': 'opus'}}, 'the AI he set for a level stays'
+    assert not v._rows("SELECT Name FROM setting WHERE Name IN ('triage_backup_ai','backup_brains')")
+    v.close()

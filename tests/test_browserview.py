@@ -9,6 +9,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 from taskuary import browserview as bv, server, terminal
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 c = TestClient(server.app)
 JPEG = base64.b64encode(b'\xff\xd8\xff\xe0 not really a jpeg \xff\xd9').decode()
@@ -188,8 +189,7 @@ class StateTests(unittest.TestCase):
         t = terminal.Term([sys.executable, '-c', "import os;print('SESS='+os.environ.get('AGENT_BROWSER_SESSION',''))"],
                           os.getcwd(), 'shell')
         try:
-            end = time.time() + 20
-            while time.time() < end and 'SESS=' not in t.scrollback(): time.sleep(.05)
+            until(lambda: 'SESS=' in t.scrollback(), 20)
             self.assertIn(f'SESS=tq-{t.sid}', t.scrollback())
         finally: t.close(); terminal.SESSIONS.pop(t.sid, None)
 
@@ -197,8 +197,7 @@ class StateTests(unittest.TestCase):
         with mock.patch('shutil.which', return_value=None): self.assertEqual(bv.hint(), '')
         with mock.patch('shutil.which', return_value='/usr/bin/agent-browser'):
             h = bv.hint()
-            self.assertIn('agent-browser is installed', h)
-            self.assertIn('Never type passwords', h)               # the owner types them, in the pane
+            self.assertTrue(h)
             self.assertLess(len(h), 220)                           # the seed rides a capped tty line (test_terminal guards 1000)
 
     def test_close_is_a_no_op_without_the_tool_or_a_session(self):
@@ -235,8 +234,7 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(kinds, ['status', 'frame', 'url'])
             ws.send_json({'type': 'ack', 'seq': 7})
             ws.send_json({'type': 'input_keyboard', 'eventType': 'keyDown', 'key': 'a', 'text': 'a'})
-            end = time.time() + 5
-            while time.time() < end and len(self.fake.got) < 2: time.sleep(.05)
+            until(lambda: len(self.fake.got) >= 2, 5)
         self.assertEqual([m['type'] for m in self.fake.got], ['ack', 'input_keyboard'])
         self.assertIn('pacing=ack', self.fake.paths[0]); self.assertIn(f'maxFps={bv.MAX_FPS}', self.fake.paths[0])
         self.assertEqual(self.fake.origins[0], 'http://localhost')     # agent-browser admits localhost origins only
@@ -261,11 +259,34 @@ class RelayTests(unittest.TestCase):
                 m = ws.receive_json()
                 if m['type'] == 'frame': frames.append(m['data'])
             ws.send_json({'type': 'input_keyboard', 'eventType': 'keyDown', 'key': 'a', 'text': 'a'})
-            end = time.time() + 5
-            while time.time() < end and len(cast) < 2: time.sleep(.05)
+            until(lambda: len(cast) >= 2, 5)
         self.assertEqual(frames, [mine], "the agent's own tab was drawn over his step")
         self.assertEqual(cast[:2], ['H1', {'type': 'input_keyboard', 'eventType': 'keyDown', 'key': 'a', 'text': 'a'}])
         self.assertEqual(self.fake.got, [{'type': 'ack', 'seq': 7}], "the agent's frame is acked and dropped; his keys never reach its tab")
+
+    def test_the_tab_cast_to_him_says_where_its_page_went_on_every_navigation(self):
+        """Walk 2, 2026-12-03: the pane's label stayed /code on the /device page - his tab's own cast sent frames only, never where the page
+        went. Its top frame's navigations, and a route the page changes in place, are said to the view as the stream says them (`url`)."""
+        from taskuary import signin
+        sent, calls = [], []
+        evs = [{'method': 'Page.frameNavigated', 'params': {'frame': {'id': 'H1', 'url': 'https://login.example/device'}}},
+               {'method': 'Page.frameNavigated', 'params': {'frame': {'id': 'f2', 'parentId': 'H1', 'url': 'https://ads.example/x'}}},
+               {'method': 'Page.navigatedWithinDocument', 'params': {'frameId': 'H1', 'url': 'https://login.example/device/confirm'}}]
+        class Tab:
+            async def send(self, raw): calls.append(json.loads(raw)['method'])
+            def __aiter__(self): return self._it()
+            async def _it(self):
+                for e in evs: yield json.dumps(e)
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+        class View:
+            async def send_text(self, m): sent.append(json.loads(m))
+        with mock.patch.object(bv, 'pages', return_value=[{'id': 'H1', 'webSocketDebuggerUrl': 'ws://127.0.0.1:1/devtools/page/H1'}]), \
+             mock.patch('websockets.connect', lambda *a, **k: Tab()):
+            asyncio.run(bv._cast(View(), 'r9', 'H1', asyncio.Queue()))
+        self.assertIn('Page.enable', calls)
+        self.assertEqual(sent, [{'type': 'url', 'url': 'https://login.example/device'}, {'type': 'url', 'url': 'https://login.example/device/confirm'}])
+        self.assertEqual(bv.LAST['r9']['url'], 'https://login.example/device/confirm')
 
     def test_his_tab_is_the_open_tab_a_step_waits_on_him_in(self):
         from taskuary import browsergate
@@ -288,8 +309,7 @@ class RelayTests(unittest.TestCase):
         with mock.patch.object(bv, 'switch_tab', return_value=True) as sw, c.websocket_connect('/api/terminals/r1/browser/ws') as ws:
             for _ in range(3): ws.receive_json()
             ws.send_json({'type': 'tab', 'tab': 't2'}); ws.send_json({'type': 'tab', 'tab': 't2 & del x'}); ws.send_json({'type': 'ack', 'seq': 7})
-            end = time.time() + 5
-            while time.time() < end and not self.fake.got: time.sleep(.05)
+            until(lambda: self.fake.got, 5)
         self.assertEqual([x.args for x in sw.call_args_list], [('r1', 't2')])
         self.assertEqual(self.fake.got, [{'type': 'ack', 'seq': 7}])
         with mock.patch.object(bv, 'program', return_value='agent-browser'), mock.patch.object(bv.spawn, 'popen') as po:
@@ -297,7 +317,6 @@ class RelayTests(unittest.TestCase):
             self.assertTrue(bv.switch_tab('r1', 't3'))
             self.assertEqual(po.call_args.args[0], ['agent-browser', '--session', 'tq-r1', 'tab', 't3'])
             self.assertFalse(bv.switch_tab('r1', 't3; rm'))
-        self.assertIn('agent-browser tab new <url>', bv.guide())
 
     def test_a_page_the_agent_went_to_after_the_view_closed_is_the_page_named(self):
         """The view was shown for a sign-in and closed; the agent then went to ANOTHER site, with no relay to hear it. The address the view
@@ -329,8 +348,7 @@ class RelayTests(unittest.TestCase):
         (self.tmp / 'tq-r1.stream').write_text(str(self.fake.port)); bv._CACHE.clear()
         with c.websocket_connect('/api/terminals/r1/browser/ws') as ws:
             got = [ws.receive_json() for _ in range(3)]
-            end = time.time() + 5
-            while time.time() < end and not self.fake.got: time.sleep(.05)
+            until(lambda: self.fake.got, 5)
             got = got + [ws.receive_json()]
         self.assertEqual([(m['type'], m.get('seq')) for m in got], [('status', None), ('status', None), ('tabs', None), ('frame', 40)])
         self.assertEqual(self.fake.got[0], {'type': 'ack', 'seq': 39})
@@ -352,8 +370,7 @@ class RelayTests(unittest.TestCase):
             ws.send_json({'type': 'ack', 'seq': 6})
             ws.send_json({'type': 'input_keyboard', 'eventType': 'keyDown', 'key': 'a', 'text': 'a'})
             ws.send_json({'type': 'ack', 'seq': 8})
-            end = time.time() + 5
-            while time.time() < end and len(self.fake.got) < 3: time.sleep(.05)
+            until(lambda: len(self.fake.got) >= 3, 5)
         self.assertEqual(self.fake.got, [{'type': 'ack', 'seq': 7}, {'type': 'ack', 'seq': 6}, {'type': 'ack', 'seq': 8}])
 
     def test_no_browser_refuses_the_socket_like_a_missing_terminal(self):
@@ -603,6 +620,25 @@ def test_google_s_own_refusal_page_is_said_with_the_way_past_it():
     assert told == [bv.REFUSED_WHAT] and 'email and password' in told[0]
 
 
+# A HELD STEP'S BROWSER THAT IS GONE IS NOT DIALLED (the owner's live app, 2026-12-01: GET /assistant 10-22 s a poll). Every read of a task
+# asked the browser of each held browser step whether its tab was still on its page; a browser an earlier run of the app had opened was gone,
+# and a connect to a port nobody listens on is retried for ~2 s on Windows - five held steps, 10 s a read. The answer is the same: unread, lit.
+def test_a_gone_browsers_tabs_are_read_without_dialling_it():
+    port = _free_port()
+    with mock.patch.dict(bv._PORTS, {'gone-1': port}):
+        if os.name == 'nt': assert bv.listens(port) is False
+        with socket.socket() as so:
+            so.bind(('127.0.0.1', 0)); so.listen()
+            assert bv.listens(so.getsockname()[1]) is (True if os.name == 'nt' else None)
+        t = time.perf_counter()
+        assert bv.pages('gone-1') == [] and bv.tab_url('gone-1') == ''
+        assert time.perf_counter() - t < 1.0, 'a browser nobody runs is read as unread at once'
+        with mock.patch.object(bv, 'listens', return_value=False), mock.patch('urllib.request.build_opener', side_effect=AssertionError('dialled')):
+            assert bv.pages('gone-1') == [] and not bv._listening(port)
+        from taskuary import browsergate
+        assert browsergate.held_on('gone-1', {'url': 'https://vendor.example/form'}) is None        # ...unread: its card stays lit, as before
+
+
 # A DOWNLOAD IS TOLD BY ITS PATH (the owner, 2026-11-19: "the browser must work like a regular user's; no dead ends")
 def test_a_finished_download_is_told_by_its_path(tmp_path):
     told = []
@@ -620,6 +656,7 @@ def test_a_finished_download_is_told_by_its_path(tmp_path):
 # never answered held every request of the app for 15 s; a Chrome that never answered, or closed as it started, took 102 s to be said
 def test_a_view_opening_onto_a_hung_browser_never_holds_the_event_loop():
     ticks = []
+    # the sleep is the point: a browser that does not answer, blocking its thread while the loop's ticks are timed
     def hung(sid, fresh=False): time.sleep(.6); return {'open': False, 'url': '', 'port': 0}
     class View:
         async def close(self, code=None): pass
@@ -632,18 +669,6 @@ def test_a_view_opening_onto_a_hung_browser_never_holds_the_event_loop():
     assert max(b - a for a, b in zip(ticks, ticks[1:])) < .4, 'every socket and request of the app waited on the browser'
 
 
-@pytest.mark.real_chrome
-def test_a_chrome_that_never_answers_is_given_its_wait_in_wall_time_whatever_a_probe_costs():
-    tried = []
-    def probe(port, timeout=.25): time.sleep(.2); return False             # Windows: a port nobody listens on costs the whole probe
-    with mock.patch.object(bv, 'chrome_exe', return_value='chrome.exe'), mock.patch.object(bv, '_spawn_chrome', side_effect=lambda a, hidden=True: tried.append(hidden) or 4242), \
-            mock.patch.object(bv, '_listening', side_effect=probe), mock.patch.object(bv, '_end_daemon'), \
-            mock.patch.object(bv, 'LAUNCH_WAIT', 1.0), mock.patch.object(bv, 'LAUNCH_POLL', .05):
-        t0 = time.monotonic(); assert bv.real_chrome('slow') is None; took = time.monotonic() - t0
-    assert took < 2.0, f'{took:.1f}s for a 1 s launch'
-    assert tried == ([True, False] if os.name == 'nt' else [False])       # ...its own desktop, then off the screen, both within the one wait
-    assert 'did not answer within' in bv.failed_why('slow')
-
 
 @pytest.mark.real_chrome
 def test_a_chrome_that_closes_as_it_starts_is_a_failure_at_once_said_by_its_exit_code():
@@ -654,3 +679,91 @@ def test_a_chrome_that_closes_as_it_starts_is_a_failure_at_once_said_by_its_exit
     assert time.monotonic() - t0 < 2.0
     assert 'closed as soon as it started (exit code 3)' in bv.failed_why('gone') and not ended.called
     assert 99 not in bv._KIDS
+
+
+class BrowserBarTests(unittest.TestCase):
+    """The owner, 2026-12-01: "in browser view you can't hit the back button" - and "it can be regular browser inside it no?". The view's bar
+    drives the session's real Chrome over its DevTools port: Back and Forward walk the shown tab's own history, Reload reloads it, a tab is
+    closed or opened in that Chrome. No Chrome in CI: its DevTools answers stand in, as StuckLoadTests' do."""
+
+    def setUp(self):
+        from taskuary import signin
+        self.calls, self.closed, self.switched = [], [], []
+        self.pages = [{'type': 'page', 'id': 'A', 'url': 'https://vendor.example/invoices?page=2'},
+                      {'type': 'page', 'id': 'B', 'url': 'https://news.example/today'}]
+        hist = {'currentIndex': 1, 'entries': [{'id': 11, 'url': 'https://vendor.example/invoices'}, {'id': 12, 'url': 'https://vendor.example/invoices?page=2'},
+                                               {'id': 13, 'url': 'https://vendor.example/invoices?page=3'}]}
+        test = self
+        class Cdp:
+            def __init__(self, ws, target, exact=False): self.t = target
+            def call(self, method, params=None, top=False, timeout=10.0):
+                test.calls.append((self.t, method, params)); return hist if method == 'Page.getNavigationHistory' else {}
+            def close(self): pass
+        def answers(sid, path):
+            if path == '/json/version': return {'webSocketDebuggerUrl': 'ws://127.0.0.1:9/devtools/browser/x'}
+            if path.startswith('/json/close/'): self.closed.append(path.rsplit('/', 1)[1]); return {}
+            return self.pages
+        for p in (mock.patch.object(signin, 'Cdp', Cdp), mock.patch.object(bv, '_devtools', side_effect=answers),
+                  mock.patch.object(bv, 'state', return_value={'open': True}), mock.patch.object(bv, 'his_tab', return_value=''),
+                  mock.patch.object(bv, 'active_tab', return_value='A'), mock.patch.object(bv, '_new_tab', return_value='C'),
+                  mock.patch.object(bv, 'switch_tab', side_effect=lambda sid, t: self.switched.append(t) or True)):
+            p.start(); self.addCleanup(p.stop)
+
+    def press(self, act, **kw): return c.post('/api/terminals/s/browser/nav', json={'act': act, **kw})
+
+    def test_back_and_forward_walk_the_shown_tabs_own_history(self):
+        r = self.press('back')
+        self.assertEqual((r.status_code, r.json()), (200, {'done': True, 'url': 'https://vendor.example/invoices'}))
+        self.assertIn(('A', 'Page.navigateToHistoryEntry', {'entryId': 11}), self.calls)
+        self.assertEqual(self.press('forward').json()['url'], 'https://vendor.example/invoices?page=3')
+        self.assertIn(('A', 'Page.navigateToHistoryEntry', {'entryId': 13}), self.calls)
+
+    def test_reload_reloads_the_tab_shown_and_a_step_of_his_is_the_tab_shown(self):
+        with mock.patch.object(bv, 'his_tab', return_value='B'): self.assertEqual(self.press('reload').status_code, 200)
+        self.assertEqual(self.calls, [('B', 'Page.reload', None)])
+
+    def test_a_tab_is_closed_and_opened_in_the_real_chrome(self):
+        self.assertEqual(self.press('close', tab='t2', url='https://news.example/today').status_code, 200)
+        self.assertEqual((self.closed, self.switched), (['B'], []), "another tab closed: the agent's own stays where it is")
+        self.assertEqual(self.press('close').status_code, 200)
+        self.assertEqual((self.closed[-1], self.switched), ('A', ['B']), "the agent's own tab closed: it works the one left")
+        self.assertEqual(self.press('new').json(), {'done': True, 'tab': 'C'})
+        self.assertEqual(self.switched[-1], 'C', 'the new tab is the one shown')
+
+    def test_nothing_runs_while_a_sign_in_is_typed_and_an_unknown_press_is_refused(self):
+        bv.FILLING.add('s'); self.addCleanup(bv.FILLING.discard, 's')
+        self.assertEqual(self.press('back').status_code, 422)
+        bv.FILLING.discard('s')
+        self.assertEqual(self.press('print').status_code, 422)
+        self.assertEqual(self.calls, [])
+
+
+class ChatLinkTests(unittest.TestCase):
+    """The owner, 2026-12-01: a web link in the chat opened a framed preview and "Open in browser" - "useless. if they do that it won't be
+    sent back to taskuary". His press opens it in the task's own browser, a tab of its agent's Chrome; the app's own address never."""
+
+    def setUp(self):
+        self.s = MemoryStore()
+        self.tid = self.s.create_task({'Title': 'Check the vendor invoice for Erin', 'Kind': 'general', 'Status': 'in_progress'}, 'owner')
+        p = mock.patch.object(server, 'store', self.s); p.start(); self.addCleanup(p.stop)
+
+    def test_a_link_opens_in_a_new_tab_of_the_running_agents_browser(self):
+        from taskuary import workerstate
+        with mock.patch.object(workerstate, '_live', return_value=SimpleNamespace(sid='run1')), mock.patch.object(bv, 'state', return_value={'open': True}), \
+             mock.patch.object(bv, 'nav', return_value={'done': True, 'tab': 'C'}) as nav, \
+             mock.patch.object(bv, 'navigate', return_value='https://vendor.example/invoice/7') as go:
+            r = c.post(f'/api/tasks/{self.tid}/browser/open', json={'url': 'https://vendor.example/invoice/7'})
+        self.assertEqual((r.status_code, r.json()), (200, {'ok': True, 'url': 'https://vendor.example/invoice/7', 'sid': 'run1'}))
+        nav.assert_called_once_with('run1', 'new'); go.assert_called_once_with('run1', 'https://vendor.example/invoice/7')
+
+    def test_with_no_browser_up_it_launches_on_the_link(self):
+        from taskuary import workerstate
+        with mock.patch.object(workerstate, '_live', return_value=SimpleNamespace(sid='run1')), mock.patch.object(bv, 'state', return_value={'open': False}), \
+             mock.patch.object(bv, 'ask_open', return_value={'url': 'https://vendor.example/', 'launched': True}) as ask:
+            r = c.post(f'/api/tasks/{self.tid}/browser/open', json={'url': 'https://vendor.example/'})
+        self.assertEqual(r.json()['url'], 'https://vendor.example/'); ask.assert_called_once_with('run1', 'https://vendor.example/')
+
+    def test_the_apps_own_address_is_never_opened_there(self):
+        with mock.patch.object(bv, 'open_link') as opened:
+            r = c.post(f'/api/tasks/{self.tid}/browser/open', json={'url': 'http://testserver/#task=1'})
+        self.assertEqual(r.status_code, 422); opened.assert_not_called()

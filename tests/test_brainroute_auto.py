@@ -8,11 +8,14 @@ import pytest
 
 from taskuary import agents, brainroute, config, llm
 from taskuary.store import MemoryStore
+from backups_fixture import set_backups
 
 
-def _card(s, typ, **conf):
+def _card(s, typ, strong_model='', **conf):
+    "An AI card; `strong_model` is the Hard row under AI routing on it - hard work's one place (the owner, 2026-12-02)."
     cid = s.get_connector_by_type(typ)['ConnectorId']
     s.save_connector({'ConnectorId': cid, 'Secret': 'sk-test-0123456789', 'Active': 1, 'ConfigJson': json.dumps(conf)}, 'owner')
+    if strong_model: brainroute.save_by_level(s, {'hard': {'pick': f'connector:{cid}', 'model': strong_model}})
     return f'connector:{cid}'
 
 
@@ -54,7 +57,7 @@ def test_the_rules_pick_the_tier_in_order(s):
     quick, hard, plain = brainroute.choose(s, 'triage'), brainroute.choose(s, 'draft', task=_task(s, 'hard')), brainroute.choose(s, 'draft', task=_task(s))
     assert (quick.tier, quick.gear, quick.rule) == ('light', 'light', 'quick-jobs')
     assert (hard.tier, hard.gear, hard.pick, hard.rule) == ('strong', 'strong', s.a, 'hard-work')
-    assert hard.why == 'A redraft judged hard -> strong on Anthropic API (rule hard-work)'
+    assert hard.why == 'A redraft judged hard -> strong on Anthropic API, claude-opus-5 (rule hard-work)'
     assert (plain.tier, plain.gear, plain.rule) == ('standard', 'main', 'work')
     assert brainroute.choose(s, 'assistant').tier == 'fixed'                    # the Assistant keeps its own model
 
@@ -90,9 +93,9 @@ def test_an_explicit_pick_or_model_always_wins(s):
 
 
 def test_hard_work_moves_to_the_first_backup_with_a_strong_model(s):
-    s.set_setting('ai_route_mode', 'auto', 'owner'); s.set_setting('triage_ai', s.o, 'owner'); s.set_setting('triage_backup_ai', s.a, 'owner')
+    s.set_setting('ai_route_mode', 'auto', 'owner'); s.set_setting('triage_ai', s.o, 'owner'); set_backups(s, s.a)
     r = brainroute.choose(s, 'draft', task=_task(s, 'hard'))
-    assert (r.pick, r.tier, r.chain) == (s.a, 'strong', [s.o]) and r.why == 'A redraft judged hard -> strong on Anthropic API (rule hard-work); OpenAI API has no strong model'
+    assert (r.pick, r.tier, r.chain) == (s.a, 'strong', [s.o]) and r.why == 'A redraft judged hard -> strong on Anthropic API, claude-opus-5 (rule hard-work); OpenAI API has no strong model'
 
 
 def test_no_strong_model_anywhere_stays_standard_and_says_so(s):
@@ -131,12 +134,13 @@ def test_a_coding_pane_opens_on_the_strong_gear_only_in_auto(s):
     tid = _task(s, 'hard')
     with mock.patch.object(brainroute, 'strong_of', lambda store, p, cfg=None: 'opus@high' if p == 'cli:claude' else ''), \
          mock.patch('taskuary.agents.resolve_brain', lambda store, role, cli_only=False: 'cli:claude'), \
-         mock.patch.object(brainroute, 'session_chain', lambda store, brain=None: [brain or 'claude']):
+         mock.patch.object(brainroute, 'session_chain', lambda store, brain=None, level='normal': [brain or 'claude']):
         s.set_setting('ai_route_mode', 'fixed', 'owner')
         assert brainroute.for_session(s, s.get_task(tid), 'claude') == ('claude', None)        # fixed: today's choice
         s.set_setting('ai_route_mode', 'auto', 'owner')
         assert brainroute.for_session(s, s.get_task(tid), 'claude') == ('claude', 'opus@high')
-        assert brainroute.for_session(s, s.get_task(_task(s)), 'claude') == ('claude', None)
+        assert brainroute.for_session(s, s.get_task(_task(s, 'standard')), 'claude') == ('claude', None)
+        assert brainroute.for_session(s, s.get_task(_task(s)), 'claude') == ('claude', None)     # nothing judged it: standard (he chose it, 2026-12-04)
 
 
 def test_a_reply_to_a_hard_task_is_written_on_the_strong_model(s):
@@ -155,9 +159,27 @@ def test_general_work_triage_judged_quick_runs_light_in_auto(s):
     s.set_setting('ai_route_mode', 'fixed', 'owner')
     assert brainroute.choose(s, 'general', task=_task(s, 'quick')).tier == 'fixed'
     s.set_setting('ai_route_mode', 'auto', 'owner')
-    q, p, h = (brainroute.choose(s, 'general', task=_task(s, d)) for d in ('quick', None, 'hard'))
+    q, p, h = (brainroute.choose(s, 'general', task=_task(s, d)) for d in ('quick', 'standard', 'hard'))
     assert (q.tier, q.rule) == ('light', 'quick-work') and (p.tier, p.rule) == ('standard', 'work') and (h.tier, h.rule) == ('strong', 'hard-work')
 
+
+def test_a_quick_triage_wrote_runs_quick_and_his_word_stands_over_it(s, tmp_path):
+    """Triage's level is the task's level again (the owner, 2026-12-03: "we setup settings to map triage task level to ai ... but it does
+    nothing???"): a row triage wrote routes on it, his correction stands over it, and opening the store clears neither."""
+    s.set_setting('ai_route_mode', 'auto', 'owner')
+    old, his = _task(s), _task(s, 'quick')
+    s.cx.execute("INSERT OR REPLACE INTO task_judged (TaskId,Difficulty,Sure,DataClass,By,At) VALUES (?,'quick',1,'ordinary','triage','2026-11-11')", (old,))
+    r = brainroute.choose(s, 'general', task=old)
+    assert (r.tier, r.rule, brainroute.judged(s, old)['difficulty']) == ('light', 'quick-work', 'quick')
+    assert (brainroute.choose(s, 'general', task=his).rule, brainroute.judged(s, his)['difficulty']) == ('quick-work', 'quick')
+    from taskuary.store import SQLiteStore as Store
+    db = str(tmp_path / 'tq.db'); d = Store(db)
+    a, b = (d.create_task({'Title': t, 'Status': 'open'}, 'owner') for t in ('Lookup', 'Short answer'))
+    d.cx.execute("INSERT INTO task_judged (TaskId,Difficulty,Sure,DataClass,By,At) VALUES (?,'quick',1,'sensitive','triage','2026-11-11')", (a,))
+    d.judge_task(b, {'difficulty': 'quick'}, 'owner'); d.cx.commit()
+    d = Store(db)
+    assert (d.task_judged(a).get('Difficulty'), d.task_judged(a).get('DataClass')) == ('quick', 'sensitive')
+    assert d.task_judged(b).get('Difficulty') == 'quick'
 
 # ── one model, three steps: effort instead (the owner, 2026-11-06) ─────────────────────────────────────────────────────────────
 def _cli(s, cli='claude', **conn):
@@ -166,20 +188,22 @@ def _cli(s, cli='claude', **conn):
     return mock.patch.object(config, 'load', lambda: cfg)
 
 
-def test_hard_work_on_claude_with_no_strong_box_is_its_opus_at_high_effort_and_says_so(s):
-    """THREE GEARS BY TRIAGE'S CLASS (the owner, 2026-11-20: quick = Haiku low, normal = Sonnet medium, hard = Opus high): a blank strong box
-    on Claude Code is its opus thinking hard - no longer its one model at high effort."""
+def test_hard_work_on_claude_with_no_hard_row_is_its_own_model_at_high_effort_and_says_so(s):
+    """No model is named for a level (the owner, 2026-12-02: "never name models"): hard work on Claude Code is its own model thinking
+    hard, and the Hard row under AI routing is where he names another."""
+    s.a = ''; s.set_setting(brainroute.LEVEL_KEY, '', 'owner')
     with _cli(s, model='sonnet'):
         r = brainroute.choose(s, 'draft', task=_task(s, 'hard'))
-        assert (r.pick, r.tier, r.model) == ('cli:claude', 'strong', 'opus@high')
-        assert r.why == 'A redraft judged hard -> strong on Claude Code, opus, high effort (rule hard-work)'
+        assert (r.pick, r.tier, r.model) == ('cli:claude', 'strong', 'sonnet@high')
+        assert r.why == 'A redraft judged hard -> strong on Claude Code, sonnet, high effort (rule hard-work)'
         assert brainroute.choose(s, 'draft', task=_task(s))[2:5] == ('cli:claude', '', 'main')   # normal: the card's own model, as before
-    with _cli(s):                                                                    # no model box at all: the three gears
-        assert [brainroute.choose(s, 'draft', task=_task(s, d)).model for d in ('standard', 'hard')] == ['sonnet@medium', 'opus@high']
-        assert brainroute.choose(s, 'general', task=_task(s, 'quick'), want_pick='cli:claude').model == 'haiku@low'
-    with _cli(s, model='sonnet', strong_model='opus'):                               # a strong model of its own wins
+    with _cli(s):                                                                    # no model box at all: its own default, by effort
+        assert [brainroute.choose(s, 'draft', task=_task(s, d)).model for d in ('standard', 'hard')] == ['', '@high']
+        assert brainroute.choose(s, 'general', task=_task(s, 'quick'), want_pick='cli:claude').model == '@low'
+    brainroute.save_by_level(s, {'hard': {'pick': 'cli:claude', 'model': 'opus'}})
+    with _cli(s, model='sonnet'), mock.patch.object(agents, 'runs_here', lambda prof: True):      # the Hard row names its model
         r = brainroute.choose(s, 'draft', task=_task(s, 'hard'))
-        assert (r.tier, r.model, r.gear) == ('strong', '', 'strong')
+        assert (r.tier, r.model, r.gear) == ('strong', 'opus', 'strong')
 
 
 def test_the_effort_reaches_the_cli_in_its_own_flag(s):
@@ -197,20 +221,18 @@ def test_a_brain_without_an_effort_setting_keeps_today_s_answer(s):
 
 
 def test_light_on_one_model_is_low_effort_where_the_cli_ships_no_quick_gear(s):
-    from taskuary import climodels
-    with _cli(s, model='sonnet'), mock.patch.dict(llm.LIGHT_DEFAULT, {'claude': ''}), mock.patch.dict(climodels.GEARS, {'claude': {}}):
-        r = brainroute.choose(s, 'triage')
-        assert (r.tier, r.model) == ('light', 'sonnet@low') and 'sonnet, low effort' in r.why
-    with _cli(s, model='sonnet'):                                                    # claude's own quick model - triage at its own effort
-        assert brainroute.choose(s, 'triage').model == 'haiku'                       # (the owner, 2026-11-20: accuracy over speed for triage)
-        assert brainroute.choose(s, 'general', task=_task(s, 'quick'), want_pick='cli:claude').model == 'haiku@low'
+    with _cli(s, model='sonnet'):
+        r = brainroute.choose(s, 'triage')                                           # triage on a CLI thinks as it will
+        assert (r.tier, r.model) == ('light', 'sonnet')                              # (the owner, 2026-11-20: accuracy over speed for triage)
+        assert brainroute.choose(s, 'general', task=_task(s, 'quick'), want_pick='cli:claude').model == 'sonnet@low'
 
 
 def test_settings_says_what_each_level_runs_on_in_plain_words(s):
+    hard = brainroute.by_level(s); s.set_setting(brainroute.LEVEL_KEY, '', 'owner')       # no Hard row: each brain's own model, thinking hard
     with _cli(s, model='sonnet'):
         lv = brainroute.levels(s)
     assert {k: lv[0][k] for k in ('brain', 'quick', 'normal', 'hard')} == \
-        {'brain': 'Claude Code', 'quick': 'haiku, low effort', 'normal': 'sonnet', 'hard': 'opus, high effort'}
+        {'brain': 'Claude Code', 'quick': 'sonnet, low effort', 'normal': 'sonnet', 'hard': 'sonnet, high effort'}
     # EVERY LEVEL NAMES ITS MODEL (the owner, 2026-11-11: "settings are not clear" over "same model" and "its own model"): the one
     # the CLI's own config is set to, and "its default model" only where nothing here names one
     from taskuary import climodels
@@ -220,8 +242,8 @@ def test_settings_says_what_each_level_runs_on_in_plain_words(s):
     with _cli(s, 'codex'), mock.patch.object(climodels, 'codex_current', lambda: {}):
         assert {k: brainroute.levels(s)[0][k] for k in ('quick', 'normal', 'hard')} == \
             {'quick': 'its default model, low effort', 'normal': 'its default model', 'hard': 'its default model, high effort'}
-    s.set_setting('triage_ai', s.a, 'owner')
-    assert brainroute.levels(s)[0]['hard'] == 'claude-opus-5' and brainroute.levels(s)[0]['quick'] == 'claude-sonnet-5, low effort'
+    s.set_setting('triage_ai', s.a, 'owner'); brainroute.save_by_level(s, hard)
+    assert brainroute.levels(s)[0]['hard'] == 'claude-opus-5; agents: Anthropic API, claude-opus-5' and brainroute.levels(s)[0]['quick'] == 'claude-sonnet-5, low effort'
     s.set_setting('triage_ai', s.o, 'owner')                                          # one model on an API card: effort both ways
     assert {k: brainroute.levels(s)[0][k] for k in ('quick', 'normal', 'hard')} == \
         {'quick': 'gpt-5, low effort', 'normal': 'gpt-5', 'hard': 'gpt-5, high effort'}
@@ -311,3 +333,15 @@ def test_a_rule_sentence_never_repeats_its_job():
     from taskuary import brainroute
     assert brainroute.sentence({'when': {'job': ['general', 'quick_work'], 'difficulty': ['quick']}, 'use': {'tier': 'light'}}) == \
         'Quick general work -> the quick model'
+
+
+def test_the_judged_mark_says_where_hard_work_goes_by_his_settings(s):
+    """Triage's "hard work" mark said "in Auto, hard work runs on the strong model" whatever his settings were (2026-12-03). It says the AI
+    and model hard work goes to, read off AI routing - and in Fixed, that the level moves nothing."""
+    s.set_setting('ai_route_mode', 'auto', 'owner')
+    tid = _task(s, 'hard')
+    assert brainroute.judged(s, tid)['hard'] == 'In AI routing, hard work runs on Anthropic API, claude-opus-5'
+    brainroute.save_by_level(s, {'hard': {'pick': s.o, 'model': 'gpt-5-pro'}})
+    assert brainroute.judged(s, tid)['hard'] == 'In AI routing, hard work runs on OpenAI API, gpt-5-pro'
+    s.set_setting('ai_route_mode', 'fixed', 'owner')
+    assert brainroute.judged(s, tid)['hard'].startswith('AI routing is Fixed: hard work runs on Anthropic API')

@@ -9,7 +9,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from taskuary import channels, concierge, funnel, general, llm as llm_mod, messengers, \
+from taskuary import channels, concierge, funnel, general, lanes, llm as llm_mod, messengers, \
     remote_assistant, server, terminal
 from taskuary.store import MemoryStore
 
@@ -351,10 +351,7 @@ class SameWalkTests(unittest.TestCase):
              mock.patch.object(concierge, 'brain', return_value=brain), \
              mock.patch.object(messengers, 'wa_send') as send:
             remote_assistant.respond(store, 'whatsapp', JID, 'what needs me?', connector['ConnectorId'])
-        # the phone is told it is a phone - no cards, no buttons, no "click"
-        self.assertIn('on their phone', seen['system'])
-        self.assertNotIn('Assistant tab', seen['system'])
-        # ...and it is the SAME conversation the tab reads
+        # it is the SAME conversation the tab reads
         rows = general.chat_rows(store, general.dock_task(store)[0]['TaskId'])
         # ...the answer, then Dana's waiting draft it names brought up under it (named_drafts)
         self.assertEqual([r['ActorType'] for r in rows], [general.USER_TYPE, general.ASSISTANT_TYPE, general.ASSISTANT_TYPE])
@@ -419,12 +416,11 @@ class SameWalkTests(unittest.TestCase):
         store, connector = armed_store()
         _t, m, _r = waiting(store)
         turn = {'say': "I'll draft that.", 'chips': [], 'decision': {'verb': 'reply', 'text': 'tell her it is sent'}}
-        with mock.patch.object(remote_assistant, '_draft', return_value=77) as draft, \
-             mock.patch.object(concierge, 'surface', return_value={'say': 'Here is the draft.', 'chips': []}) as nxt:
-            text = remote_assistant.carry_out(store, turn, {'mid': m})
-        draft.assert_called_once()
-        self.assertEqual(nxt.call_args.args[1], 'review:77')
-        self.assertIn('Here is the draft.', text)
+        # ...his ask to the task's agent (the owner, 2026-11-27: "side model should never work in agent canvas"), never a writer of its own
+        with mock.patch.object(remote_assistant, '_ask', return_value='Asked the agent on TQ-0001 - its card lands in the task.') as ask, \
+             mock.patch('taskuary.responder.draft_reply', side_effect=AssertionError('a side model wrote it')):
+            remote_assistant.carry_out(store, turn, {'mid': m})
+        self.assertEqual(ask.call_args.args[1:4], ({'mid': m}, 'reply', 'tell her it is sent'))
 
     def test_a_reply_aimed_at_someone_else_drafts_to_them_not_to_what_is_on_the_table(self):
         """"reply to Erin ..." while Dovid's mail is on the table drafted to DOVID: the phone read the
@@ -434,9 +430,9 @@ class SameWalkTests(unittest.TestCase):
         elsewhere = {'mid': m + 900, 'key': f'message:{m + 900}', 'ref': 'TQ-0099'}
         turn = {'say': "I'll draft that.", 'chips': [],
                 'decision': {'verb': 'reply', 'text': 'tell her it is sent', 'target': elsewhere}}
-        with mock.patch.object(remote_assistant, '_draft', return_value=77) as draft,              mock.patch.object(concierge, 'surface', return_value={'say': 'Here is the draft.', 'chips': []}):
+        with mock.patch.object(remote_assistant, '_ask', return_value='Asked.') as ask:
             remote_assistant.carry_out(store, turn, {'mid': m})
-        self.assertEqual(draft.call_args.args[1]['mid'], m + 900)
+        self.assertEqual(ask.call_args.args[1]['mid'], m + 900)
 
 
 class HandoffTests(unittest.TestCase):
@@ -702,7 +698,7 @@ class CardParityTests(unittest.TestCase):
                         'why': 'handed to an agent, not started yet'}}
         text = remote_assistant.turn_text(out)
         # the lane's word heads the card; why it waits is the move's to say
-        self.assertTrue(text.startswith(f'⏳ {funnel.LANE_WORDS["queued"][0]}'), text)
+        self.assertTrue(text.startswith(f'⏳ {lanes.word("queued")}'), text)
         self.assertIn('Why it has not started: handed to an agent, not started yet', text)
 
     def test_a_body_that_looks_like_our_own_numbering_cannot_hijack_the_reply(self):

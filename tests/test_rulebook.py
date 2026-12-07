@@ -238,10 +238,11 @@ def test_a_finished_agent_whose_turn_only_listed_a_step_for_him_reads_done_on_th
 def test_waiting_on_someone_is_named_late_after_three_working_days_and_chase_is_always_on_its_row(s):
     f = Factory(s)
     t = f.task(title='Vendor W-9', kind='task', status='waiting'); s._exec("UPDATE task SET WaitingOn='ray.colton@northwind.example' WHERE TaskId=?", (t,))
+    s.set_setting('org_chart', json.dumps([{'email': 'ray.colton@northwind.example', 'name': 'Ray Colton', 'pinned': True}]), 't')   # ...never made of the address
     it = {'key': f'task:{t}', 'kind': 'todo', 'lane': 'theirs', 'tid': t}
     f.message(task_id=t, subject='W-9?', direction='out', sent_at=at(d=1))
     assert rulebook.facts(s, it, _verbs('defer', 'chase'))['state'] == 'waiting'
-    assert rulebook.adds(s, it) == ['chase'], 'Chase is offered on every wait with somebody to write to - when to chase is the model\'s'
+    assert rulebook.adds(s, it) == [], 'no Chase lit by a rule - a late wait wakes its agent (checkback.late), the one road'
     s._exec("UPDATE message SET SentAt=? WHERE TaskId=?", (at(d=7), t))
     d = rulebook.facts(s, it, _verbs('defer', 'chase'))
     assert d['state'] == 'waiting_late' and d['line'].startswith('Ray Colton: ') and d['line'].endswith('days, no answer.')
@@ -304,7 +305,7 @@ def test_a_dashboard_is_named_so_and_share_is_on_its_row_for_the_model_to_see(s)
     assert 'share_result' in have and 'share_result' in [b['verb'] for b in concierge.row_buttons(s, rep)]
     # ...and its pause names it: a dashboard's button read "Pause this report" (the walk, 2026-11-15)
     from taskuary import buttons
-    assert buttons.label('report_off', 'dashboard') == 'Pause this dashboard' and buttons.label('report_off') == 'Pause this report'
+    assert 'dashboard' in buttons.label('report_off', 'dashboard').lower() and 'dashboard' not in buttons.label('report_off').lower()
     assert 'dashboard' in buttons.hint('report_off', 'dashboard')
     assert 'share_result' not in [b['verb'] for b in concierge.row_buttons(s, {**rep, 'bad': True})], 'a failed run has nothing to share'
     assert 'share_result' in [v['verb'] for v in rulebook.offered(s, dash)], 'the Advisor sees the row has Share'

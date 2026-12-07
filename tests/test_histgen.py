@@ -103,7 +103,7 @@ class HistgenTests(unittest.TestCase):
         self.assertIn('paula@corp.example: 1 mails, 1 answered', seen['u'])    # who writes in, and whether answered
         self.assertIn('gail@corp.example: 1 mails', seen['u'])                 # who the owner writes to
         self.assertIn('THREADS THE OWNER STARTED', seen['u'])                   # a sent mail on no inbound thread
-        self.assertIn('never say what is a task', seen['s'])                   # importance, not intent
+        self.assertIn('The job defines IMPORTANCE, not intent', seen['s'])    # importance, not intent
         ev = histgen.STATUS['evidence']
         self.assertTrue(any(l.startswith('writes to you') for l in ev) and any(l.startswith('you write to') for l in ev))
 
@@ -153,7 +153,7 @@ class TopicRollUpTests(unittest.TestCase):
     REFUNDS = [{'id': f'r{i}', 'subject': f'Re: Resident Refund Request - {name}',
                 'receivedDateTime': f'2026-08-{10 + i:02d}T09:00:00Z', 'conversationId': f'rc{i}',
                 'from': {'emailAddress': {'address': f'{name.split(",")[0].lower()}@riverbend.example'}}}
-               for i, name in enumerate(['Doe, Jane', 'PAYNE, MICHAEL', 'Watson, Lisa',
+               for i, name in enumerate(['Doe, Jane', 'PAYNE, MICHAEL', 'Hale, Nora',
                                          'Foote, Marie Grace', 'Smith, Rosemary'])]
 
     def _payload(self, sent, inbox):

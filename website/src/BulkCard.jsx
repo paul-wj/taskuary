@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Box, LinearProgress, Typography } from "@mui/material";
-import ReviewDecision, { ActReview } from "./ReviewDecision.jsx";
+import ReviewDecision, { ActReview, useNewestViews } from "./ReviewDecision.jsx";
 import { cardOf, isCardReview } from "./actionCard.js";
-import { countOf, pressOf, progress, rowOf, rowOpens, rowState, running, tabsOf } from "./bulkCard.js";
+import { countOf, drawnRow, pressOf, progress, rowOf, rowOpens, running, tabsOf } from "./bulkCard.js";
+import { rowState } from "./cardView.js";
 import { MovedPast } from "./PassedCard.jsx";
-import { CardLine, ReviewCard } from "./Artifact.jsx";
+import { CardLine, InBulk, ReviewCard } from "./Artifact.jsx";
 import { DIM, FAINT } from "./theme.jsx";
 import api from "./api";
 import { savedEdit } from "./heldEdits.js";
+import { cardWhy } from "./reviewProposal.js";
 
 // WHAT ONE CALL RAISED TOGETHER IS ONE CARD (the owner, 2026-11-26; taskuary/cardqueue.py sets): DIFFERENT acts - the same post for X, for Reddit,
 // for LinkedIn - are a tab each in the one frame (CardLine), each tab the card of its own act with its own press; the server says which
@@ -18,6 +20,7 @@ import { savedEdit } from "./heldEdits.js";
 const SAMPLE = 2;      // ...review a few: the first ones stand open in their single form
 // `step`: the step held on the browser road of one of its tabs (chatlog.advance) - drawn on that tab's own card, its next press
 export default function BulkReview({ rows = [], tid, onChanged, past: given = false, step = null }) {
+  useNewestViews();
   const key = rows[0]?.Batch, [run, setRun] = useState(null), [skip, setSkip] = useState(() => new Set()), [open, setOpen] = useState(() => new Set());
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const read = useCallback(() => api.get(`/api/reviews/batch/${key}`).then(({ data }) => setRun(data)).catch(() => {}), [key]);
@@ -34,7 +37,9 @@ export default function BulkReview({ rows = [], tid, onChanged, past: given = fa
     setBusy(true); setErr("");
     // ...each row goes as he left it: what he typed into one is on the server before the run reads it (heldEdits.js)
     try { await Promise.all(waiting.map(([r]) => savedEdit(r.ReviewId)));
-      const { data } = await api.post(`/api/reviews/batch/${key}/run`, { skip: [...skip].filter((id) => waiting.some(([r]) => r.ReviewId === id)) }); setRun(data); }
+      // ...and each row as this card drew it, held to it as one card's press is (bulkcard.unlike_drawn): a row changed since waits as changed
+      const { data } = await api.post(`/api/reviews/batch/${key}/run`, { skip: [...skip].filter((id) => waiting.some(([r]) => r.ReviewId === id)),
+        shown: Object.fromEntries(waiting.map(([r]) => [r.ReviewId, drawnRow(r)])) }); setRun(data); }
     catch (e) { setErr(e?.response?.data?.detail || "It did not start - try again"); }
     finally { setBusy(false); onChanged?.(); }
   };
@@ -47,22 +52,25 @@ export default function BulkReview({ rows = [], tid, onChanged, past: given = fa
     mark: s.done ? "✓" : s.failed ? "!" : "–", struck: skip.has(r.ReviewId), ...(s.waiting ? { checked: !skip.has(r.ReviewId), locked: live, onCheck: () => flip(setSkip, r.ReviewId) } : {}),
       open: shownRow(r, i), onOpen: () => flip(setOpen, shownRow(r, i) ? -r.ReviewId : r.ReviewId),
       // ...while the run is at work an open row is looked at, never pressed: the run does it
-      body: <div {...(live ? { inert: "" } : {})}>{own(r)}</div> }; });
+      body: <div {...(live ? { inert: "" } : {})}><InBulk.Provider value>{own(r)}</InBulk.Provider></div> }; });
   const tabs = tabsOf(rows, run, step);
   if (tabs) return <MovedPast on={past}><CardLine tabs={tabs}>{rows.map((r) => <div key={r.ReviewId}>{own(r)}</div>)}</CardLine></MovedPast>;
   const ran = live || ["finished", "stopped"].includes(run?.state);
+  // ...and the call's why, said once on its face where every row shares it (agenttools._many: the call's own fields ride on every item)
+  const why = rows.every((r) => cardWhy(r) === cardWhy(rows[0])) ? cardWhy(rows[0]) : "";
   return (<MovedPast on={past}>
     <ReviewCard id={key} kind="bulk" state={live ? "going" : waiting.length ? "waiting" : "done"} data-tq-bulk-card={key} label={`${countOf(rows)} - review a few, then do them all`}
       // ...ITS BAR HAS ITS ROOM FROM THE FIRST FRAME (the owner, 2026-11-26: nothing on a card moves at his press - the rows dropped 37 px as the
       // bar came in over them): kept empty and unseen until the run begins
-      before={<Box {...(ran ? { "data-tq-bulk-progress": "" } : { "aria-hidden": true, "data-tq-bulk-room": "" })} sx={{ mb: 1, visibility: ran ? "visible" : "hidden" }}>
+      why={why} before={<><Box {...(ran ? { "data-tq-bulk-progress": "" } : { "aria-hidden": true, "data-tq-bulk-room": "" })} sx={{ mb: 1, visibility: ran ? "visible" : "hidden" }}>
         <LinearProgress variant="determinate" value={ran ? progress(run) : 0} sx={{ height: 6, borderRadius: 3 }} />
         <Typography variant="caption" sx={{ color: DIM }}>{!ran ? `0 of ${rows.length}`
           : <>{`${(run.done || 0) + (run.failed || 0) + (run.left || 0)} of ${run.total} · ${run.done || 0} done`}{run.failed ? ` · ${run.failed} failed` : ""}{run.left ? ` · ${run.left} left out` : ""}
           {run.state === "stopped" ? ` · stopped${waiting.length && !past ? " - the rest still waits" : ""}` : run.state === "cancelling" ? " · stopping after this one" : run.state === "finished" ? " · finished" : ""}</>}</Typography>
-      </Box>} items={items}
+      </Box></>} items={items}
       press={live ? [{ id: "stop", label: "Stop the rest", tone: "s", disabled: run.state === "cancelling", run: stop, attrs: { "data-tq-bulk-stop": "" } }]
-        : waiting.length ? [{ id: "run", label: pressOf(rows, n), tone: "p", disabled: busy || !n, run: go, attrs: { "data-tq-bulk-press": "" } }] : []}
+        : [{ id: "run", label: pressOf(rows, waiting.length ? n : rows.length), tone: "p", disabled: busy || !n, run: go, attrs: { "data-tq-bulk-press": "" } }]}
+      settled={!live && !waiting.length && (states.some(([, s]) => s.done) ? "approved" : true)}
       tail={<>{!!err && <Typography variant="caption" role="alert" sx={{ color: "var(--tq-danger, #7a2f3c)" }}>{err}</Typography>}
         {!live && skip.size > 0 && <Typography variant="caption" sx={{ color: FAINT, ml: "auto" }}>{skip.size} left out</Typography>}</>} />
   </MovedPast>);

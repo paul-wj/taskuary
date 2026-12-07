@@ -28,6 +28,15 @@ def source_types() -> tuple:
                  and c['type'] not in reads())
 
 
+def lists(t: str) -> dict:
+    """HOW A CONNECTOR LISTS ITS OWN OBJECTS (the owner, 2026-12-04: "it should work on all tools of course"): {word, tool, with, rows, name,
+    where} - one read of its own (`tool` with `with`), the rows under `rows` (a dotted path; the answer itself where none), each object's
+    `name` (a dotted key, or keys joined with '.'), only those matching `where` (true: the key is there), each called by its `word` ('project',
+    'repo', 'folder'). Its card's own `lists`, else a database's tables by its catalogue query (databases.lists); {} - it lists nothing."""
+    from .databases import lists as tables
+    return (by_type(t) or {}).get('lists') or tables(t)
+
+
 def own_groups() -> tuple:
     "The groups whose cards sign into the owner's own systems (the catalogue's `own_systems`): a report source on one is theirs by default."
     return tuple(_raw().get('own_systems', {}).get('groups') or ())
@@ -124,15 +133,23 @@ def signed_out(c: dict) -> bool:
 
 
 LINES = {'connected': 'Connected', 'not_signed_in': 'Not signed in', 'signed_out': 'Needs sign-in',
-         'failing': 'Not answering - open it to fix it', 'off': 'Not set up'}
+         'failing': 'Not answering - open it to fix it', 'off': 'Not set up', 'needs_model': 'Needs its model - pick one it lists'}
+def needs_model(c: dict) -> bool:
+    "An AI card whose provider runs only the model he names (llm.needs_model) and whose box names none."
+    from .llm import needs_model as named_only
+    if not named_only((c or {}).get('Type') or ''): return False
+    try: cfg = json.loads(c.get('ConfigJson') or '{}')
+    except (TypeError, ValueError): cfg = {}
+    return not str((cfg if isinstance(cfg, dict) else {}).get('model') or '').strip()
 def state(c: dict, srcs=()) -> dict:
-    """{state, line, fix}: 'connected' | 'not_signed_in' | 'signed_out' | 'failing' | 'off', its plain line, and the card's link. `srcs`
-    are the store's sources: a card a source of its own reads through is signed in by it."""
+    """{state, line, fix}: 'connected' | 'not_signed_in' | 'signed_out' | 'needs_model' | 'failing' | 'off', its plain line, and the
+    card's link. `srcs` are the store's sources: a card a source of its own reads through is signed in by it. An AI card on with no model
+    (saved before setup asked for one) is lit as needing it, never read as connected while every call on it fails."""
     k = ('off' if not c.get('Active') else 'signed_out' if signed_out(c) else 'not_signed_in' if not signed_in(c, srcs)
-         else 'failing' if c.get('LastError') else 'connected')
+         else 'needs_model' if needs_model(c) else 'failing' if c.get('LastError') else 'connected')
     return {'state': k, 'line': LINES[k], 'fix': '' if k == 'connected' else f"#connector={c.get('Type') or ''}"}
 def is_connected(c: dict, srcs=()) -> bool: return state(c, srcs)['state'] == 'connected'
-SIGNED_IN = ('connected', 'failing', 'signed_out')     # signed in once: a card failing for a moment is still his system, said as failing
+SIGNED_IN = ('connected', 'failing', 'signed_out', 'needs_model')     # signed in once: a card failing for a moment is still his system, said as failing
 def connected(store, failing=False) -> list:
     """The cards that are connected, each with its State: what Connections counts and the phone says. failing=True keeps a card that is
     signed in but failing or lapsed right now - triage and the agents are still told of it, with its line, never as if it were gone."""
@@ -210,6 +227,11 @@ def head(act: dict, p: dict) -> str:
     "An act's card title in plain words ('Bill for Payworth - $200.00 on QuickBooks'), from its `head`; '' where it declares none."
     fs = {f['key']: f for f in (act or {}).get('fields') or []}
     return re.sub(r'\{(\w+)\}', lambda m: shown(fs.get(m[1]) or {'key': m[1]}, p, False), str((act or {}).get('head') or ''))
+def missing(act: dict, p: dict) -> list:
+    "The fields act `act` cannot be a card without that `p` leaves empty: each its title names (`head`) - what the card says it does."
+    named = set(re.findall(r'\{(\w+)\}', str((act or {}).get('head') or '')))
+    has = lambda f: any(str((p or {}).get(k) or '').strip() for k in (f['key'], f.get('id')) if k)      # ...by its name, or its id
+    return [f['key'] for f in (act or {}).get('fields') or [] if f['key'] in named and not has(f)]
 def choice_ok(f: dict, v) -> bool: return f.get('type') != 'choice' or str(v) in {str(c['value']) for c in f.get('choices') or []}
 
 

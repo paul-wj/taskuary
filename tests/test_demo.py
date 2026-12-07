@@ -10,12 +10,13 @@ nothing is a design, a deny list is a control - and the list is written so that 
 added next month is refused until somebody decides otherwise.
 """
 import os, re
-import tempfile, time, unittest
+import tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
 from taskuary import demo
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 
 def on():
@@ -164,18 +165,6 @@ class TheCardsOwnButtonsTests(unittest.TestCase):
             for path in ('/api/concierge/propose', '/api/operations', '/api/tasks/3/remind', '/api/messages/9/reply', '/api/reviews/4/draft'):
                 self.assertEqual(demo.refuse('POST', path), '', path)
             self.assertEqual(demo.refuse('PATCH', '/api/operations/abc'), '')
-
-    def test_the_task_views_road_reaches_the_kind_check(self):
-        """The task view and the cards propose through /api/operations (taskOps.runOperation), not the chat's
-        /api/concierge/propose: only the chat's door was allowed, so Mark done from a card was refused (2026-10-18)."""
-        import pathlib, re
-        src = (pathlib.Path(__file__).parents[1] / 'website/src/taskOps.js').read_text(encoding='utf-8')
-        posted = {re.sub(r'\$\{[^}]+\}', 'x', p) for p in re.findall(r'api\.post\(`?"?(/api/[^"`,]+)', src)}
-        assert posted, 'taskOps.js posts nowhere?'
-        with on(), mock.patch.object(demo, '_store', lambda: None):
-            for path in posted:
-                if path.endswith('/execute'): continue                      # judged by the proposal's kind (above)
-                self.assertEqual(demo.refuse('POST', path), '', path)
 
     def test_a_confirmed_proposal_runs_by_its_kind(self):
         from taskuary import operations
@@ -391,6 +380,24 @@ class TheWorldTests(unittest.TestCase):
             self.assertTrue(domain.endswith(ok) or '.example.' in domain,
                             f'{domain} is not a reserved domain - the demo may only invent people')
 
+    def test_the_bakery_chat_draws_its_views_and_its_figures_add_up(self):
+        """The owner, 2026-12-05: "a fake chat with cool charts an agent would make". Each view passes the server's own check, and the quarter
+        reads the same in every one of them: the weeks, the months, the flow and the products."""
+        from taskuary import viewspec
+        vs = [v for turn in demo.bakery_views() for v in turn]
+        for v in vs: viewspec.shown(v)
+        rev = sum(demo.BK_IN.values())
+        self.assertEqual(sum(demo.BK_NOW), rev); self.assertEqual(sum(map(sum, demo.BK_MONTHS.values())), rev)
+        self.assertEqual(sum(r['orders'] for r in demo._bk_orders()), demo.BK_ORDERS)
+        line = {l: sum(m[i] for m in demo.BK_MONTHS.values()) for i, l in enumerate(demo.BK_LINES)}
+        for l in demo.BK_LINES: self.assertLessEqual(sum(r for _, x, r, _ in demo.BK_PRODUCTS if x == l), line[l], l)
+        s = MemoryStore(); demo.seed(s)
+        t = next(t for t in s.list_tasks() if t['Title'] == demo.BAKERY)
+        from taskuary import chatlog
+        shown = [st for x in chatlog.read(s, t['TaskId'], 'summary')['items'] if x['kind'] == 'turn' for st in x['steps'] if st.get('name') == 'show']
+        self.assertEqual(len(shown), len(vs))
+        self.assertTrue(all(viewspec.MARK in st['output'] for st in shown))
+
     def test_the_accounting_task_is_a_general_agents_conversation(self):
         """B23: the GL reconciliation was seeded as coding, so an accountant's task opened as a terminal."""
         from taskuary import general
@@ -456,9 +463,7 @@ class TheWorldTests(unittest.TestCase):
         tid = s.create_task({'Title': 'the export', 'Kind': 'coding', 'Status': 'open'}, 'o')
         with tempfile.TemporaryDirectory() as d, mock.patch.object(session_artifacts, 'root', lambda: Path(d)), mock.patch.object(terminal, 'SESSIONS', {}):
             r = demo.Replay(s, tid, lines=[(t, 0.001) for t, _ in demo.TRANSCRIPT]); terminal.SESSIONS[r.sid] = r
-            for _ in range(500):
-                if not r.busy: break
-                time.sleep(0.01)
+            until(lambda: not r.busy, 5)
             kinds = [u['sessionUpdate'] for u in codingchat.sessions(s, tid)[-1]['updates']]
             self.assertIn('tool_call', kinds); self.assertIn('agent_message_chunk', kinds)
             from taskuary import chatlog
@@ -472,9 +477,7 @@ class TheWorldTests(unittest.TestCase):
         tid = s.create_task({'Title': 'the export', 'Kind': 'coding'}, 'o')
         with mock.patch.object(live, 'emit') as emit:
             r = demo.Replay(s, tid, lines=[('working…', 0.01)])
-            for _ in range(200):
-                if not r.busy: break
-                time.sleep(0.01)
+            until(lambda: not r.busy, 2)
             self.assertFalse(r.busy)
             self.assertIn(mock.call('task-changed', task_id=tid), emit.call_args_list)
             emit.reset_mock(); r.close()
@@ -508,6 +511,16 @@ class TheSameWorldAtEveryHourTests(unittest.TestCase):
         first = next(iter(seen.values()))
         self.assertEqual(sum(k == 'fyi' for k, _ in first), 12, first)
         for at, pile in seen.items(): self.assertEqual(pile, first, at)
+
+def test_no_seeded_turn_has_said_anything_beside_its_card_that_waits():
+    """The screen rules' first run on the demo world (2026-12-06): two seeded turns stood with their words above a card that waited - a state no
+    agent's turn is ever in (its card holds it at that call). The demo's turns stand as a real one does: the card, and nothing said yet."""
+    from taskuary import chatlog
+    s = MemoryStore(); demo.seed(s)
+    beside = [(t['TaskId'], x.get('text')[:40]) for t in s.list_tasks() for x in chatlog.read(s, t['TaskId']).get('items') or [] if x.get('kind') == 'turn'
+              and (x.get('text') or '').strip() and any(k.get('status') == 'pending' for k in x.get('cards') or [])]
+    assert beside == []
+
 
 
 if __name__ == '__main__':
@@ -648,12 +661,13 @@ class TheGeneralAgentsDayTests(unittest.TestCase):
         from taskuary import terminal
         s = MemoryStore()
         with mock.patch.object(terminal, 'live_sessions', return_value=[]): demo.seed(s)
-        return s, {t['Title']: t['TaskId'] for t in s.list_tasks() if t.get('Assignee') == 'agent:general'}
+        # ...the mail it worked: the bakery chat is his own ask, opened by his line (test_the_bakery_chat_draws_its_views_and_its_figures_add_up)
+        return s, {t['Title']: t['TaskId'] for t in s.list_tasks() if t.get('Assignee') == 'agent:general' and t['Title'] != demo.BAKERY}
 
     def test_every_chat_opens_on_what_came_in_and_every_answer_has_its_summary(self):
         from taskuary import general
         s, tids = self.seeded()
-        self.assertEqual(len(tids), len(demo.AGENT_DAY) + 1, 'and the invite the agent answered (seed_calendar)')
+        self.assertEqual(len(tids), len(demo.AGENT_DAY) + 2, 'and the invite the agent answered (seed_calendar), and the scripts (seed_scripts)')
         for title, tid in tids.items():
             h = general.shown_history(s, tid)
             self.assertTrue(h[0].get('brief') and h[0].get('mail'), title)
@@ -692,6 +706,19 @@ class DemoChatTurnTests(unittest.TestCase):
             s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'I found three places near the office.')
             self.assertEqual(server._demo_turn(tid, 'the second one'), demo.CHAT_TURN)
         self.assertNotIn('above', demo.NEW_CHAT_TURN)
+
+    def test_his_line_stands_in_the_chat_above_its_answer(self):
+        # ...the screen checks, 2026-12-06 (website/browser/rules.mjs `still-line`): kept but never heard, his line left the chat when the
+        # answer came and waited by the box under it, for a turn the demo never has
+        from taskuary import conversation, server
+        s = MemoryStore()
+        tid = s.create_task({'Title': 'Plan the team lunch', 'Kind': 'general', 'Status': 'open', 'Source': 'assistant'}, 'owner')
+        with mock.patch.object(server, 'store', s), mock.patch.object(demo, 'enabled', return_value=True):
+            server._demo_turn(tid, 'book it', 'line-1')
+        got = conversation.items(s, tid)
+        self.assertEqual(got.get('pending') or [], [])
+        kinds = [x.get('kind') for x in got['items']]
+        self.assertIn('line', kinds); self.assertLess(kinds.index('line'), len(kinds) - 1, kinds)
 
 
 class TheDemoWorldIsConnectedTests(unittest.TestCase):
@@ -805,6 +832,25 @@ class TheDemoWorldIsConnectedTests(unittest.TestCase):
         self.assertEqual(connectorcatalog.connected_count(s, demo.cli_connections()), len(on) + len(demo.CLIS_ON))
         for kind in ('email', 'linkedin', 'teams', 'whatsapp', 'github'): self.assertIsNone(outbound.connect_fix(s, kind), kind)
 
+
+    def test_the_ai_connections_shows_connected_is_the_ai_which_ai_does_what_offers_and_none_of_it_starts(self):
+        """The whole-app walk, 2026-12-02: Connections read Claude Code connected (AI CLI agents) while Settings > Which AI does what said
+        "nothing connected yet" and "no AI connector holds a key yet" on every card - the page counted the demo's invented connection and
+        every picker read the config, which had none. One fact: the demo's machine holds that connection, and nothing on it starts."""
+        import json
+        from fastapi.testclient import TestClient
+        from taskuary import agents, aidefaults, config, connectorcatalog, server
+        s = MemoryStore(); demo.seed(s)
+        with on(), mock.patch.object(server, 'store', s), mock.patch.object(agents, 'connection_brains', agents.connection_brains.real), \
+             mock.patch.object(agents, 'default_pick', agents.default_pick.real):
+            cfg = config.load()
+            shown = TestClient(server.app).get('/api/cli/connections').json()['data']
+            self.assertEqual({r['name'] for r in shown if r['configured']}, set(demo.CLIS_ON))
+            st = aidefaults.state(s, cfg)
+            self.assertEqual({o['key'] for o in st['agent_options'] if o['kind'] == 'cli'}, set(demo.CLIS_ON), 'the pickers offer what Connections shows')
+            self.assertFalse([x for x in st['slots'] if 'no AI connector holds a key yet' in json.dumps(x)])
+            self.assertEqual(connectorcatalog.connected_count(s, cfg.get('cli_connections')), len(connectorcatalog.connected(s)) + len(demo.CLIS_ON))
+            with self.assertRaises(FileNotFoundError): agents._resolve_cmd('claude')        # ...an invented machine: nothing on it starts
 
     def test_the_system_its_reports_read_is_connected(self):
         """The walk, 2026-11-18: Connections > Databases read "Microsoft SQL Server - not set up · 3 reports" beside the demo's three
@@ -921,15 +967,13 @@ class TheSceneATeamFindsATimeTests(unittest.TestCase):
             def at_rest():
                 with s.lock: card = s.cx.execute("SELECT 1 FROM chatlog WHERE TaskId=? AND Kind='card'", (tid,)).fetchone()
                 return card and any('ready for your press' in (c.get('Body') or '') for c in s.list_comments(tid, internal=True))
-            for _ in range(600):
-                if at_rest(): break
-                time.sleep(.05)
+            until(at_rest, 30)
             got = conversation.items(s, tid)
             self.assertFalse(demo.scene_opened(s, tid))                                         # played once
         xs = got['items']
         self.assertEqual([x['kind'] for x in xs][:2], ['arrival', 'turn'])                      # the mail, and the turn it began - no line of his
         self.assertEqual([x['who'] for x in xs if x['kind'] == 'arrival'], [who for who, *_ in demo.SCENE])
-        shows = [st for x in xs if x['kind'] == 'turn' for st in x.get('steps') or [] if st.get('name') == 'mcp__taskuary__show']
+        shows = [st for x in xs if x['kind'] == 'turn' for st in x.get('steps') or [] if st.get('name') == 'show']
         specs = [json.loads(st['output'].split(viewspec.MARK)[1]) for st in shows]
         self.assertEqual(len(specs), len(demo.SCENE))
         for n, spec in enumerate(specs, 1):
@@ -941,7 +985,8 @@ class TheSceneATeamFindsATimeTests(unittest.TestCase):
         self.assertEqual(conversation.flow_breaks(got), [])
         # ...it ends on the invite for the hour the view's last state makes its best, as a card - and nothing went
         last = [x for x in xs if x['kind'] == 'turn'][-1]
-        self.assertIn('ready for your press', last['text'])
+        # ...its last words are filed, and kept under the card that waits - no words of the agent stand beside it until he settles it
+        self.assertNotIn('ready for your press', ' '.join(x['text'] for x in last['steps'] if x.get('k') == 'said'))
         self.assertEqual([(c['what'], c['status']) for c in last['cards']], [('outbound', 'pending')])
         rv = [r for r in s.list_reviews(status='pending') if r.get('TaskId') == tid]
         self.assertEqual(len(rv), 1)

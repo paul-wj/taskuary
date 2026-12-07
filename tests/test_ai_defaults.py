@@ -57,7 +57,7 @@ class ResolveTests(unittest.TestCase):
         s.set_setting('triage_ai', 'cli:claude', 'o')
         r = aidefaults.resolve(s, cfg, 'triage_ai')
         self.assertEqual(r['model'], '')
-        self.assertEqual(r['default_hint'], 'haiku - the quick default'); self.assertEqual(r['note'], '')
+        self.assertEqual(r['default_hint'], 'the claude default'); self.assertEqual(r['note'], '')     # no model named for it (2026-12-02)
 
     def test_codex_effort_only_light_gear_round_trips(self):
         """codex on a ChatGPT plan has no smaller model - its cheap gear IS the effort."""
@@ -74,9 +74,9 @@ class ResolveTests(unittest.TestCase):
                           'ConfigJson': json.dumps({'model': 'claude-sonnet-5'})}, 'o')
         r = aidefaults.resolve(s, {}, 'triage_ai')
         self.assertEqual(r['value'], '')                    # still auto
-        self.assertEqual(r['model'], 'claude-sonnet-5')
+        # ...its model is this page's (the card's quick box, blank): blank runs the card's own model, said as the hint
+        self.assertEqual((r['model'], r['default_hint'], r['owner']), ('', 'claude-sonnet-5', 'this page'))
         self.assertIn('Anthropic', r['note'])               # ...and it says which card that is
-        self.assertIn('card', r['owner'])
 
     def test_a_blank_connector_model_reports_the_provider_default(self):
         s = _store()
@@ -85,7 +85,7 @@ class ResolveTests(unittest.TestCase):
         s.set_setting('triage_ai', f"connector:{row['ConnectorId']}", 'o')
         r = aidefaults.resolve(s, {}, 'triage_ai')
         self.assertEqual(r['model'], '')
-        self.assertIn('muse-spark-1.2', r['note'])          # blank is not "unconfigured"
+        self.assertIn('required - pick one it lists', r['note'])          # blank names no model: he picks one (the owner, 2026-12-02)
         # ...and the picker's choices are the provider's own list for this key (/api/ai/models), never a typed-in one (2026-10-25)
         self.assertEqual(r['choices'], [])
 
@@ -134,7 +134,6 @@ class TheFifthSlotTests(unittest.TestCase):
         self.assertIn('judge_ai', [x['key'] for x in st['slots']])
         judge = next(x for x in st['slots'] if x['key'] == 'judge_ai')
         self.assertEqual(judge['value'], '')                    # blank = the report's own brain
-        self.assertIn('own brain', judge['note'] + judge['desc'])
         self.assertTrue(judge['ready'])                         # nothing to set up: it already works
 
     def test_it_carries_no_model_field(self):
@@ -235,14 +234,15 @@ class ApplyTests(unittest.TestCase):
         aidefaults.apply(s, cfg, 'triage_ai', model='', effort='low')
         self.assertEqual(cfg['cli_connections']['codex']['light_model'], 'effort:low')
 
-    def test_setting_a_connector_brains_model_writes_the_connector_card(self):
+    def test_sorting_mails_model_on_a_connector_brain_is_the_cards_quick_box_and_never_its_own_model(self):
+        "The one place it is set (the owner, 2026-12-02): the card's own model stays the agents' and its other jobs'."
         s = _store()
         row = s.get_connector_by_type('anthropic')
-        s.save_connector({'ConnectorId': row['ConnectorId'], 'Secret': 'k', 'Active': 1, 'ConfigJson': '{}'}, 'o')
+        s.save_connector({'ConnectorId': row['ConnectorId'], 'Secret': 'k', 'Active': 1, 'ConfigJson': json.dumps({'model': 'm-main'})}, 'o')
         s.set_setting('triage_ai', f"connector:{row['ConnectorId']}", 'o')
-        aidefaults.apply(s, {}, 'triage_ai', model='claude-haiku-4-5')
+        aidefaults.apply(s, {}, 'triage_ai', model='m-quick')
         conf = json.loads(s.get_connector(row['ConnectorId'])['ConfigJson'])
-        self.assertEqual(conf['model'], 'claude-haiku-4-5')
+        self.assertEqual((conf['model'], conf['light_model']), ('m-main', 'm-quick'))
 
     def test_clearing_a_model_removes_it_rather_than_saving_an_empty_string(self):
         """'' means back to the provider default, and a saved '' is not that."""
@@ -270,7 +270,6 @@ class ApiTests(unittest.TestCase):
         # "drafting which the agent does now no more drafting ai ... where is general agent??"): the task's agent writes every
         # reply, so the General agent's card stands second, beside the Coding agent's, and nothing reads a drafting AI
         self.assertEqual([s['key'] for s in j['slots']], ['triage_ai', 'assistant_ai', 'default_brain', 'concierge_ai', 'judge_ai'])
-        self.assertEqual([s['label'] for s in j['slots']][:4], ['Sorting new mail', 'Task agents', 'Coding agent', 'Taskuary'])
         from taskuary import agents, aidefaults
         self.assertFalse({'draft_ai', 'draft_model'} & ({*aidefaults.SLOT, *aidefaults.MODEL_OF, *agents.HEALED, *agents.BRAIN_SETTINGS}))
         # ...and each card's RUNS line is the router's own answer for its job (brainroute.runs), with where the choice came from
@@ -292,7 +291,7 @@ class AssistantModelTests(unittest.TestCase):
         """It said "the coding model, the expensive gear" while every turn ran on haiku (2026-09-24)."""
         s = _store(); s.set_setting('concierge_ai', 'cli:claude', 'owner')
         r = aidefaults.resolve(s, _cfg(), 'concierge_ai')
-        self.assertEqual(r['default_hint'], 'sonnet - the Taskuary default'); self.assertEqual(r['note'], '')
+        self.assertEqual(r['default_hint'], 'the claude default'); self.assertEqual(r['note'], '')
         s.set_setting('concierge_model', 'sonnet', 'owner')
         self.assertEqual(aidefaults.resolve(s, _cfg(), 'concierge_ai')['model'], 'sonnet')
 

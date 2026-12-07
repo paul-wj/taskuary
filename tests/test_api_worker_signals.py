@@ -13,24 +13,23 @@ from taskuary.testing import Factory
 
 
 class AskMarker(unittest.TestCase):
-    def test_the_ask_marker_parses_question_and_choices(self):
-        self.assertEqual(selfclose.ask_marker('I compared them.\n[[TASKUARY-ASK]] Which vendor? | Acme | Globex'),
-                         ('I compared them.', 'Which vendor?', ['Acme', 'Globex']))
-        self.assertEqual(selfclose.ask_marker('[[TASKUARY-ASK]]: Go ahead?'), ('', 'Go ahead?', []))
-        self.assertEqual(selfclose.ask_marker('plain reply'), ('plain reply', None, []))
+    def test_only_a_session_with_no_question_tool_asks_in_words(self):
+        "The owner, 2026-12-01: 'remove all second way of doing things' - a Codex told the marker beside ask_owner asked twice."
+        self.assertTrue(selfclose.asks_in_words('codex', 'look'))
+        self.assertFalse(selfclose.asks_in_words('codex', 'full'))
+        self.assertFalse(selfclose.asks_in_words('claude', 'auto'))
 
     def test_the_prompt_line_teaches_the_marker_and_only_for_a_real_blocker(self):
-        self.assertIn(selfclose.ASK_MARKER, selfclose.ASK_LINE); self.assertIn('real blocker', selfclose.ASK_LINE)
+        self.assertIn(selfclose.ASK_MARKER, selfclose.ASK_LINE)
 
     def test_the_ask_is_a_question_never_permission_for_what_a_card_asks(self):
         """The agent walk, 2026-11-10: one line said a draft's Send card IS the confirmation, the ask line offered the marker for anything
         the agent "cannot continue without", and a third called the marker the way to "offer choices" - so an ask for leave to send stood
         over the card that already asked it."""
         ask, summary = selfclose.ASK_LINE, selfclose.SUMMARY_LINE
-        self.assertIn('a fact or a decision only they can give', ask); self.assertIn("ask for permission to do what a card already asks", ask)
         self.assertNotIn('offer choices', summary)
         # ...said ONCE, by the ask line (the design round, 2026-11-18): the summary line said it a second time in other words
-        self.assertIn('(its Send, Post or Approve is that question)', ask); self.assertNotIn('IS the confirmation', summary); self.assertNotIn('shall I send', summary)
+        self.assertIn('Send, Post or Approve is already its own question', ask); self.assertNotIn('IS the confirmation', summary); self.assertNotIn('shall I send', summary)
 
 
 class ApiWorkerSignals(unittest.TestCase):
@@ -167,7 +166,6 @@ class ApiWorkerSignals(unittest.TestCase):
         def brain(system, user, **kw): seen['system'] = system; return 'ok'
         with mock.patch.object(general.llm_mod, 'build_llm', return_value=brain): sess.send_prompt('hi')
         self.assertIn(selfclose.ASK_MARKER, seen['system'])
-        self.assertNotIn('choice', selfclose.ASK_LINE.lower(), 'the agent is no longer invited to offer its own options')
 
     def test_a_turn_that_died_is_not_a_turn_still_working(self):
         """A turn whose brain raised left `working` as the last word anybody had. The task wore

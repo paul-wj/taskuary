@@ -2,7 +2,7 @@
 // the answer that made it (the owner, 2026-10-09: "only if the agent thinks it's a good way to understand things").
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CSP, csvRows, fitSvg, lockDown, outsideLink, placeShown, SANDBOX, shut } from "../src/shownPages.js";
+import { CSP, csvRows, fitSvg, folded, lineCount, lockDown, outsideLink, safeHref, SANDBOX, sheetsOf, shut, withSheets } from "../src/shownPages.js";
 
 // THE RED TEAM, 2026-11-24 (T8a): a published page navigated itself to evil/?d=SECRET with no click. Drawn inside a frame whose only rule is
 // frame-src 'none', Chrome refuses that navigation and the page's own scripts still run (checked in one Chrome against a stand-in server)
@@ -96,9 +96,28 @@ test("a CSV reads as rows, quotes and all", () => {
     [["Category", "August"], ["Supplies", "$78,400"], ['Say "hi"', "1"]]);
 });
 
-// ...and nothing is pinned at the chat's foot (the owner, 2026-11-13): one no answer in the thread holds is not drawn in the chat at all
-test("each item sits under the answer that made it; one whose answer is not in the thread is drawn nowhere in the chat", () => {
-  const msgs = [{ id: "comment-1", role: "user" }, { id: "comment-2", role: "assistant" }];
-  const got = placeShown([{ id: 7, after: "comment-2" }, { id: 8, after: "comment-9" }, { id: 9, after: null }], msgs);
-  assert.deepEqual(got, { by: { "comment-2": [{ id: 7, after: "comment-2" }] } });
+// WALK 28 (S1): the website the agent built drew as blue links in Times - styles.css, beside index.html, is a request the page's no-network policy
+// refuses - and the whole of styles.css was printed into the chat. The page's own stylesheets go in as its <style>, and a text file folds
+test("a page's stylesheets from its own folder go in as its own style, nothing from elsewhere", () => {
+  const page = `<!doctype html><link rel="stylesheet" href="styles.css"><link href='css/more.css' rel=stylesheet>`
+    + `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces"><link rel="stylesheet" href="../other/x.css"><link rel="stylesheet" href="/api/x.css"><p>Harbor Bakery</p>`;
+  assert.deepEqual(sheetsOf(page), ["styles.css", "css/more.css"]);
+  const out = withSheets(page, { "styles.css": "body{font-family:Fraunces}</style><script>x()</script>", "css/more.css": null });
+  assert.match(out, /<style>body\{font-family:Fraunces\}<\\\/style><script>x\(\)<\/script><\/style>/, "inlined, and it cannot close its own <style>");
+  assert.match(out, /href='css\/more.css'/, "one that could not be read keeps its link");
+  assert.match(out, /fonts\.googleapis\.com/); assert.match(out, /\.\.\/other\/x\.css/); assert.match(out, /href="\/api\/x\.css"/);
+  assert.match(lockDown(out), /base-uri 'none'/, "the page's no-network policy stands over it");
+});
+
+test("a text file shows its first lines, the rest one press away", () => {
+  const css = Array.from({ length: 40 }, (_, i) => `.c${i} { color: red; }`).join("\n") + "\n";
+  assert.equal(lineCount(css), 40);
+  assert.equal(folded(css).split("\n").length, 12);
+  assert.equal(folded("a\nb\n"), "a\nb\n", "a short one is whole");
+});
+
+test("a link on a card is a web or mail address or the app's own - anything else draws no link", () => {
+  // red team round 7, defence in depth: six card links took a server URL with no scheme check
+  for (const u of ["https://github.com/northwind/ledger/pull/7", "mailto:erin@northwind.example", "#task=12", "/outputs/TQ-0012/a.pdf"]) assert.equal(safeHref(u), u);
+  for (const u of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x", "vbscript:x", "//evil.example/x", "", null]) assert.equal(safeHref(u), undefined, String(u));
 });

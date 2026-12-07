@@ -41,15 +41,25 @@ class LiveWork(unittest.TestCase):
             out = concierge.close_after_send(self.s, self.tid)
         self.assertTrue(out['closed']); self.assertEqual(out['kept_open'], []); self.assertTrue(job.called)
 
+    def test_mark_done_on_a_live_agent_stops_it_and_closes_with_no_write_up(self):
+        "The owner, 2026-11-27: Mark done just stops the agent and closes the task - no app write-up runs behind the press; the chat is the record."
+        term.SESSIONS['run1'] = SimpleNamespace(sid='run1', task_id=self.tid, alive=True, started=1)
+        from taskuary import wrapup
+        with mock.patch.object(wrapup, 'wrap', side_effect=AssertionError('a write-up ran at the close')), \
+             mock.patch.object(term, 'close') as stop:
+            self.assertTrue(concierge.close_task(self.s, self.tid, 'owner'))
+        stop.assert_called_once_with('run1')
+        self.assertEqual(self.s.get_task(self.tid)['Status'], 'done')
+
     def test_send_with_nothing_live_still_closes(self):
         self.assertTrue(concierge.close_after_send(self.s, self.tid)['closed'])
         self.assertEqual(self.s.get_task(self.tid)['Status'], 'done')
 
-    def test_a_skill_answer_does_not_close_under_a_live_agent(self):
+    def test_the_old_skill_mark_taken_off_closes_nothing_under_a_live_agent(self):
         self.s.update_task(self.tid, {'Status': 'waiting', 'Tags': proposals.HELD}, 'owner')
         term.SESSIONS['run1'] = SimpleNamespace(sid='run1', task_id=self.tid, alive=True)
-        with mock.patch.object(proposals, 'owed', return_value=False):
-            proposals.skill_answered(self.s, self.tid, 'owner')
+        with mock.patch('taskuary.card.holds_close', return_value=False):
+            proposals.retire_skill_cards(self.s)
         t = self.s.get_task(self.tid)
         self.assertNotEqual(t['Status'], 'done'); self.assertNotIn(proposals.HELD, str(t.get('Tags') or ''))
 

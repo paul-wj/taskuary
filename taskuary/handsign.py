@@ -13,13 +13,52 @@ import io, os, re, struct, zlib
 from datetime import date
 from pathlib import Path
 
-from . import config, words
+from . import config
 
 MAX_BYTES, MAX_SIDE, MAX_PX = 2 * 1024 * 1024, 2000, 1_200_000
-NONE = (f"There is no saved signature yet, so nothing was signed. Ask the owner to add one in {words.name('replies')} - Your signature (draw it, or "
-        "upload a picture of it), then sign again. Never draw, type or imitate a signature in its place.")
+# ...ADDING ONE IS HIS STEP, AND A STEP OF HIS IS HIS CARD (walk 34: told it in prose, the task read "agent done" while the slip stood unsigned;
+# the owner, 2026-11-30: "yes to all of them" - the agent could only ask in words): the sign-form door raises it (asked), its one move opens
+# Settings at Your signature, and his save settles it as his press (saved) - its agent woken once, to sign (its `then`)
+CARD = 'add_signature'
+NONE = "There is no saved signature yet, so nothing was signed. Never draw, type or imitate a signature in its place."
 NO_PYPDF = "Filling a PDF needs pypdf, which this install does not have - tell the owner: pip install pypdf"
 _PNG = b'\x89PNG\r\n\x1a\n'
+
+
+def where() -> str:
+    "Settings at Your signature - the address his card's one move opens."
+    from .settings_schema import href
+    return href('panel:handsig')
+
+
+def waiting(store, tid=None) -> list:
+    "The cards asking for his signature that still wait - on task `tid`, or on every task."
+    from .proposals import _action
+    rows = store._rows("SELECT * FROM review WHERE Kind='action' AND Status='pending'" + (' AND TaskId=?' if tid else ''), (int(tid),) if tid else ())
+    return [r for r in rows if _action(r) == CARD]
+
+
+def asked(store, tid: int, form: str) -> str:
+    "No signature is saved: his card asking for one on task `tid` (one while one waits), and what its agent is told."
+    from . import proposals
+    if not waiting(store, tid):
+        miss = []
+        if not proposals.queue(store, int(tid), {'action': CARD, 'form': form, 'then': f'sign {form} with his saved signature'}, 'taskuary', refused=miss):
+            return f"{NONE} His card asking for one could not go up ({miss[0] if miss else 'refused'}): ask him in this task to add it under Settings, Your signature."
+    return (f"{NONE} His card asking for it stands in this chat - its press opens Settings at Your signature, and you are woken to sign {form} "
+            "once he saves one.")
+
+
+def saved(store, actor: str = 'owner') -> list:
+    "His signature is saved: every card that asked for it is settled by that, as his press (verdicts.decide) - each agent woken once to sign."
+    from . import verdicts
+    out = []
+    for r in waiting(store):
+        try: out.append(verdicts.decide(store, r, 'approve', actor=actor))
+        except Exception as e:
+            from loguru import logger
+            logger.warning(f"rv{r['ReviewId']}: the card asking for his signature was not settled - {e}")
+    return out
 
 
 def folder() -> Path: return config.home() / 'signature'
@@ -32,6 +71,48 @@ def load() -> tuple | None:
     "(bytes, media type) of the saved signature, or None."
     p = stored()
     return (p.read_bytes(), 'image/png' if p.suffix == '.png' else 'image/jpeg') if p else None
+
+
+# HIS SIGNATURE IS IN NO FILE A SESSION CAN READ, AND WHAT HE IS SHOWN SIGNED IS WHAT GOES (red team round 7: sign_form on a PDF the agent
+# wrote handed it his handwriting, no press; the owner, 2026-11-29: "yes show the signed preview"). The form a task fills is kept filled and
+# unsigned in its folder; its signed copy is made once, here in Taskuary's own folder, keyed by the filled copy's content and pinned by its own
+# hash and his signature's. His screen is shown that copy (server._signed_for_owner) and his press sends those same bytes (outbound.read_attachments).
+def _sha(b: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(b).hexdigest()
+def _due_file() -> Path: return folder() / 'due.json'
+def _form(key: str) -> Path: return folder() / 'forms' / f'{key}.pdf'
+def _dues() -> dict:
+    import json
+    try: return json.loads(_due_file().read_text(encoding='utf-8')) or {}
+    except (OSError, ValueError): return {}
+
+
+def due(filled: bytes, at: dict, when) -> None:
+    "Make the filled form `filled` signed now, once, as his press will send it (signed). `when`: True dates it; a field name was filled already."
+    import json
+    when = when is True or (isinstance(when, str) and when.strip().lower() in _TRUE)
+    out, key = sign(filled, None, at, when)[0], _sha(filled)
+    _form(key).parent.mkdir(parents=True, exist_ok=True); _form(key).write_bytes(out)
+    d = {**_dues(), key: {'signed': _sha(out), 'hand': _sha(load()[0])}}
+    _due_file().write_text(json.dumps(d), encoding='utf-8')
+
+
+def signed(data: bytes) -> bytes | None:
+    """The form `data` as his press sends it - signed, the very bytes its card showed; None for a file sign_form did not fill.
+    RuntimeError, and nothing sent, where that copy or his signature changed after it was shown."""
+    if not (d := _dues().get(_sha(data))): return None
+    p = _form(_sha(data)); b = p.read_bytes() if p.is_file() else b''
+    again = 'so nothing was sent - the form needs signing again'
+    if _sha(b) != d.get('signed'): raise RuntimeError(f'the signed form changed after its card showed it, {again}')
+    if _sha((load() or (b'',))[0]) != d.get('hand'): raise RuntimeError(f'the saved signature changed after this form was shown signed, {again}')
+    return b
+
+
+def at_press(data: bytes) -> bytes:
+    "`data` as it leaves on his press: a form sign_form filled, as its card showed it signed (signed); any other file as it is."
+    got = signed(data)
+    return data if got is None else got
 
 
 def info() -> dict:
@@ -180,6 +261,37 @@ def _say(ws) -> str: return '; '.join(f"{n or '(unnamed)'} ({'signature' if t ==
                                       for n, t, p, _, _ in ws) or 'none - this PDF has no fields to fill'
 
 
+def fields_said(pdf: bytes) -> str:
+    """A PDF's form fields as sign_form names them - '' for a flat form, or one that cannot be opened (the walks, 2026-12-07: agents ran
+    scripts to find a slip's fields before sign_form, its text read out with none of them)."""
+    try:
+        from pypdf import PdfReader
+        ws = widgets(PdfReader(io.BytesIO(pdf)))
+    except Exception: return ''
+    return _say(ws) if ws else ''
+
+
+def _value(a) -> str:
+    "What a field already holds, off its widget or the field over it: '' for none, an unticked box's /Off included."
+    o, v = a, None
+    while o is not None:
+        if '/V' in o: v = o['/V']; break
+        o = o['/Parent'].get_object() if '/Parent' in o else None
+    else: v = a.get('/AS')
+    v = str(v if v is not None else '').strip()
+    return '' if v in ('', '/Off') else v
+
+
+def _empty(ws, done: set, at: str) -> str:
+    """THE FIELDS IT LEFT EMPTY, as the form names them (walk 36: the agent filled nothing, signed, and told the sender the slip had no box for
+    the child's name - it had): every field neither filled now nor holding a value already, the signature's own place left out. '' for none."""
+    seen, out = {*done, at}, []
+    for x in ws:
+        if x[1] == '/Sig' or x[0] in seen or _value(x[4]): continue
+        seen.add(x[0]); out.append(x)
+    return _say(out) if out else ''
+
+
 def _find(ws, name: str):
     k = str(name or '').strip().lower()
     for test in (lambda n: n.lower() == k, lambda n: n.lower().rsplit('.', 1)[-1] == k):
@@ -215,10 +327,11 @@ def _near(reader, words: str):
     return None
 
 
-def sign(pdf: bytes, fields: dict = None, at: dict = None, when=None, today: date = None) -> tuple:
+def sign(pdf: bytes, fields: dict = None, at: dict = None, when=None, today: date = None, place: bool = True) -> tuple:
     """Fill `fields` and put the saved signature where `at` says - {field}, {page, box: [x, y, width, height]} (points, from the
     bottom left) or {near: the words by the line}; with none, the form's one signature field. `when`: True writes today's date beside
-    it, a field name puts it in that field. (signed PDF bytes, what was done). LookupError(NONE) with no saved signature."""
+    it, a field name puts it in that field. (signed PDF bytes, what was done). LookupError(NONE) with no saved signature.
+    `place` False: filled, and where it signs found, with no signature on it yet (due - it goes on at his press)."""
     try: from pypdf import PdfReader, PdfWriter
     except ImportError: raise RuntimeError(NO_PYPDF)
     from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
@@ -263,6 +376,11 @@ def sign(pdf: bytes, fields: dict = None, at: dict = None, when=None, today: dat
         cand = [x for x in ws if x[1] == '/Sig'] or [x for x in ws if 'sign' in x[0].lower()]
         if len(cand) != 1: raise ValueError(f'say where it signs - sign: {{"field": ...}}, {{"page", "box"}} or {{"near": "the words by the line"}}. Its fields: {_say(ws)}')
         pi, box = cand[0][2], cand[0][3]
+    done = sorted(vals) + [_name(a) for a, _ in ticks]
+    empty = _empty(widgets(w_), done, next((x[0] for x in ws if x[2] == pi and x[3] == box), ''))
+    if not place:
+        out = io.BytesIO(); w_.write(out)
+        return out.getvalue(), {'page': pi + 1, 'box': [round(v, 1) for v in box], 'filled': done, 'empty': empty, 'date': ''}
     pg = w_.pages[pi]
     ref, (iw, ih) = _xobject(w_, sig[0])
     x0, y0, x1, y1 = box; pad = 1.5
@@ -286,5 +404,5 @@ def sign(pdf: bytes, fields: dict = None, at: dict = None, when=None, today: dat
     body = DecodedStreamObject(); body.set_data(b'q\n' + old + b'\nQ\n' + ops.encode('latin-1'))
     pg.replace_contents(body)
     out = io.BytesIO(); w_.write(out)
-    return out.getvalue(), {'page': pi + 1, 'box': [round(v, 1) for v in box], 'filled': sorted(vals) + [_name(a) for a, _ in ticks],
+    return out.getvalue(), {'page': pi + 1, 'box': [round(v, 1) for v in box], 'filled': done, 'empty': empty,
                             'date': said if when or said in fields.values() else ''}

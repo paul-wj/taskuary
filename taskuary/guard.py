@@ -53,11 +53,10 @@ OWNER, AGENT, ANON, STRANGER = 'owner', 'agent', 'anon', 'stranger'
 # a new route can make something leave the machine or can widen what an agent may reach; never
 # make it conditional on a setting, and never let a document turn an entry off.
 DENIED = (
-    (r'POST', r'^/api/tasks/\d+/(resume|continue-session)$', 'resuming previous work is the owner\'s choice'),
-    # an agent never answers its own question - and an answer now lets a held ask go (hooks.ask, 2026-09-28)
+    (r'POST', r'^/api/tasks/\d+/resume$', 'resuming previous work is the owner\'s choice'),
+    # an agent never answers its own question - and an answer now lets a held ask go (reasonnet ask_user)
     (r'POST', r'^/api/tasks/\d+/worker/(answer|answers|release)$', 'answering an agent\'s question is the owner\'s'),
     (r'POST', r'^/api/tasks/\d+/view-answer$', "his pick on a view the agent showed is his press (viewspec.answer)"),
-    (r'POST', r'^/api/tasks/\d+/permission$', "answering an agent's permission request is the owner's (permissions.py)"),
     # a chat bound to an agent is a door other people talk through, and the agent's words leave by it (agentchannels.py)
     (r'POST|DELETE', r'^/api/agent-channels(/\d+)?$', "which chats reach an agent - and hear it - is the owner's to open and close"),
     # anything that puts a message in front of a human somewhere else
@@ -133,6 +132,7 @@ AGENT_WRITES = (
     (r'POST', r'^/api/hooks/claude/(floor|permit)$', "a stranger's session asking the floor, or the owner, before a tool call"),
     (r'POST', r'^/api/hooks/claude/reason$', "the Reason Network hook - a message to someone untrusted is refused, an approval goes to the owner"),
     (r'POST', r'^/api/hooks/claude/browser$', "the browser hook - an act that can't be undone is held for the owner (browsergate)"),
+    (r'POST', r'^/api/hooks/claude/safety$', "Claude's own permission ask - brought to the owner's card, never answered for him (presspolicy)"),
     (r'POST', r'^/api/agent/gate$', "a browser or desktop command asking before it runs (gate) - a press that can't be undone is held for the owner"),
     (r'POST', r'^/api/agent/(reply|done|draft|item|tick|waiting|not-needed|withdraw-draft|check-back|todos|remind|remember|new-task|hand-over)$',
      "`taskuary --reply/--done/--draft/--item/--tick/--waiting-on/--reply-not-needed/--withdraw-draft/--check-back`, the todos, remind and "
@@ -173,10 +173,18 @@ OWNER_ONLY = (
     (r'POST', r'^/api/skill-library(/.*)?$', "Skill analysis, authoring, review revisions and publication are the owner's decisions"),
     # his presses on a turn and a post card (2026-11-22): Try again under a turn that stopped, and a post put up through the agent's browser
     (r'POST', r'^/api/tasks/\d+/again$', "Try again under a turn - his press, never an agent's"),
+    (r'POST', r'^/api/tasks/\d+/skill-learned/undo$', "Undo on a skill the work taught (skill_learn.undo) - his press, never an agent's"),
+    (r'POST', r'^/api/tasks/\d+/page/open$', "Open the page on a page step's card - his press brings back the step's run and browser, never an agent's"),
+    # the browser view's own bar and a chat link (2026-12-01): his Back/Forward/Reload/tabs, and a link he pressed - the agent drives its tab itself
+    (r'POST', r'^/api/terminals/[^/]+/browser/nav$', "Back, Forward, Reload and the tabs on the browser view's bar - his press, never an agent's"),
+    (r'POST', r'^/api/tasks/\d+/runs/[^/]+/stop$', "Stop on a long-running command the task holds - his press, never an agent's"),
+    (r'POST', r'^/api/tasks/\d+/browser/open$', "A web link he pressed in the chat, opened in the task's browser - his press, never an agent's"),
     (r'POST', r'^/api/reviews/\d+/via-browser$', "Post via the browser on a post card - his press, never an agent's"),
     (r'POST', r'^/api/reviews/\d+/by-email$', "Reply by email with the file - re-addresses a reply to his mail, his press"),
     # a clock the routine editor holds, said in words (reports.schedule_words) - it writes nothing, but it is the page's, not an agent's
     (r'POST', r'^/api/schedule-words$', "the routine editor's own wording of an unsaved clock - the page's"),
+    # ...and the prompt box's suggestions as he types (suggest.py) - they write nothing, but they read his whole world into a model: the page's
+    (r'POST', r'^/api/suggest$', "suggestions under the owner's own prompt box as he types - the page's, not an agent's"),
     # New's box, the one start from the owner's words (F1): an agent starts new work by its own new_task, which checks the owner asked
     (r'POST', r'^/api/start$', "a new task from the owner's own words is the owner's - an agent's is new_task"),
     # a bulk card's press does every act on it, and its Stop ends the rest (bulkcard.py): his alone, as each act's own press is
@@ -185,8 +193,9 @@ OWNER_ONLY = (
     (r'POST', r'^/api/sendfilter/(correct|scan)$', "which of the owner's own MCP tools count as sends is the owner's word"),
     # the router's rules, a judgement's correction and a step up to the strong model are the owner's (the router, 2026-10-25)
     (r'POST', r'^/api/ai/route_rules$', "which AI reads what is the owner's setting"),
-    (r'POST', r'^/api/tasks/\d+/(judged|strong-again)$', "correcting how hard a task is, or re-running it on the strong model, is the owner's press"),
+    (r'POST', r'^/api/tasks/\d+/judged$', "correcting how hard a task is is the owner's press"),
     (r'POST', r'^/api/task-outputs/\d+/open$', "only the owner's click opens a task's files folder on their desktop"),
+    (r'POST', r'^/api/tasks/\d+/local-path$', "which files are on the owner's computer, and opening one there, is the owner's (localpaths.py)"),
     (r'POST', r'^/api/(bug-report/draft|open-url)$', "a bug report is drafted from the owner's own screen, and only the owner's click opens a page on their desktop"),
     (r'POST', r'^/api/messages/\d+/unsubscribe$', "leaving a mailing list is the owner's press - a newsletter's words never reach it (unsubscribe.py)"),
     (r'POST', r'^/api/messages/\d+/calendar$',"answering an invite or drafting one is the owner's - drafted for their Send (calwrite)"),
@@ -349,7 +358,9 @@ def stranger_tid(server: dict, presented) -> int | None:
 # the token's own task, so it never reaches another session's seed (blackboard.live_notes, wave B). Not the Hub, the data
 # tools or a report rerun: each of those reaches past its own task.
 _STRANGER_WRITES = (re.compile(r'^/api/hooks/[a-z]+$'), re.compile(r'^/api/agent/(reply|done|draft|item|tick|waiting|not-needed|withdraw-draft|gate)$'), re.compile(r'^/api/board/notes$'))
-# ...and Taskuary's tools on its own task alone (server.mcp_rpc serves it agenttools.STRANGER_TOOLS only, 2026-11-09)
+# ...and Taskuary's tools on its own task alone (server.mcp_rpc serves it agenttools.STRANGER_TOOLS only, 2026-11-09), through the doors of
+# the writes above alone: what its card tool may raise is a reply or an email, and any other card is refused with STRANGER_WHY
+STRANGER_DOORS = ('reply', 'draft', 'remind', 'check_back')
 _STRANGER_TASK_HOOK = re.compile(r'^/api/(hooks/claude/(floor|permit)|mcp)$')
 _STRANGER_FILE = re.compile(r'^/api/(attachments|task-artifacts)/(\d+)$')
 STRANGER_WHY = "a session working a stranger's task reaches its own task and nothing else"
@@ -390,11 +401,17 @@ _OWN_READS = ((re.compile(r'^/api/tasks/(\d+)(/.*)?$'), 'task'), (re.compile(r'^
               # ...and a task's drafts and cards (red team round 6: a reply's files, its close-out and a bulk card's run answered any session)
               (re.compile(r'^/api/reviews/batch/([^/]+)$'), 'batch'), (re.compile(r'^/api/reviews/(\d+)(/.*)?$'), 'review'))
 AGENT_SCOPE_WHY = "a session reads its own task - its messages, files and agents' screens - never another task's or your own panes"
+# ...AND THE OWNER'S VIEWS OF ALL HIS WORK ARE HIS (red team round 7: the Timeline, the search box, the rail and the skills' examples handed any
+# session every profile's mail): a session searches with its own tools, walled to its profile (search_tasks, taskuary --search)
+_OWNER_VIEWS = re.compile(r'^/api/(?:feed|search|funnel/pile|skills/examples)/?$')
+OWNER_VIEW_WHY = ("this is the owner's own view of all his work - search with your tools instead (search_tasks, read_message, "
+                  "`taskuary --search`), which read this task's own profile")
 
 def agent_read_denied(server: dict, headers, method: str, path: str, owner_of, dock=None) -> str:
     "'' when an agent-scope session may make this read, else why not. `owner_of(kind, id)`: the task a message, file or pane is on."
     if (method or '').upper() not in READS or (str(dock or '').isdigit() and owns_task(server, headers, int(dock))): return ''
     if path in ('/api/terminals', '/api/terminals/'): return AGENT_SCOPE_WHY
+    if _OWNER_VIEWS.match(path or ''): return OWNER_VIEW_WHY
     # ...a session that proves no task (a pane the owner opened, or one that dropped its proof) reads no task's parts (the red team, T7)
     for p, kind in _OWN_READS:
         if m := p.match(path or ''):

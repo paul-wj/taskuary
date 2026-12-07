@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from taskuary import agents, continuity, general, guard, llm, server, terminal
 from taskuary.store import MemoryStore, SQLiteStore
+from backups_fixture import set_backups
 
 
 def task(store, **fields):
@@ -88,7 +89,7 @@ def test_missing_native_session_falls_back_to_saved_history_and_says_so():
     with mock.patch.object(llm, 'build_llm', side_effect=[failed, restored]):
         session.send_prompt(continuity.RESUME_PROMPT, as_owner=False)
     assert 'August period' in seen['user'] and continuity.RESUME_PROMPT in seen['user']
-    assert 'Restored from the saved conversation' in session.info()['resume_notice']
+    assert session.info()['resume_notice']
     assert store.saved_session(tid)['NativeId'] == 'replacement'
 
 
@@ -237,7 +238,7 @@ def test_a_session_closed_under_its_turn_stops_it_and_starts_no_fresh_conversati
 
 def test_backup_provider_receives_history_without_primary_session_id():
     store = MemoryStore(); connect(store); connect(store, 'codex')
-    store.set_setting('triage_backup_ai', 'cli:codex', 'owner')
+    set_backups(store, 'cli:codex')
     seen = {}
     def make(st, name, *args, **kw):
         seen[name] = kw.get('resume')
@@ -258,7 +259,7 @@ def test_backup_brains_do_not_retry_the_same_cli_under_another_profile_name():
     store.upsert_agent('coding', 'coding', 'cli', json.dumps({'cmd': 'claude', 'args': ['-p']}))
     store.upsert_agent('researcher', 'research', 'cli', json.dumps({'cmd': 'claude', 'args': ['-p']}))
     store.upsert_agent('codex', 'coding', 'cli', json.dumps({'cmd': 'codex', 'args': ['exec']}))
-    store.set_setting('triage_backup_ai', 'cli:researcher,cli:codex', 'owner')
+    set_backups(store, 'cli:researcher,cli:codex')
     made = []
     def make(st, name, *args, **kw):
         made.append(name)

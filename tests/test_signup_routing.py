@@ -40,7 +40,6 @@ def owner_store():
 class TheVerdictSaysIt(unittest.TestCase):
     def test_needs_browser_is_asked_for_and_kept_on_a_task_only(self):
         self.assertIn('needs_browser', triage.verdict_schema()['schema']['properties']['more']['properties'])
-        self.assertIn('**needs_browser**', triage.SHIPPED)
         self.assertTrue(triage.classify_intent({'body': FWD}, llm=verdict(needs_browser=True)).get('needs_browser'))
         fyi = triage.classify_intent({'body': FWD}, llm=verdict(intent='fyi', needs_browser=True))
         self.assertNotIn('needs_browser', fyi)
@@ -80,7 +79,7 @@ class EveryDoorGetsTheBrowser(unittest.TestCase):
         with mock.patch.object(terminal.shutil, 'which', return_value='agent-browser'):
             text = terminal.seed_text(self.s, self.tid, cli='claude')
         self.assertTrue(browserview.wanted(self.s.get_task(self.tid)))
-        self.assertIn('agent-browser', text)
+        self.assertIn('`browser`', text)                                # ...the one browser tool, as every road is told
 
 
 class WhatTheVerdictDidNotSay(unittest.TestCase):

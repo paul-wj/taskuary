@@ -146,13 +146,11 @@ class HowATurnReadsIsSaidOnce(unittest.TestCase):
 
     def test_the_instructions_carry_how_a_turn_reads_and_the_turn_does_not(self):
         system = concierge.turn_system(self.s)
-        for said in ('Act from it first', 'only to find the one the owner names', 'WHAT THEIR WORDS ARE ABOUT', 'CALL next', 'no words before it'):
-            self.assertIn(said, system)
         llm, seen = scripted()
         concierge.say(self.s, 'what is this', key='msg:1', llm=llm)
-        for said in ('Act from it first', 'only to find the one', 'WHAT THEIR WORDS ARE ABOUT', 'If a look-up would answer'):
-            self.assertNotIn(said, seen[0])
-        self.assertTrue(seen[0].rstrip().endswith(f"{concierge.OWNER_SAYS}what is this\nAnswer them, briefly."), seen[0][-200:])
+        said = [l for l in system.splitlines() if len(l) > 80]                 # ...the instructions' own lines, whatever they say
+        self.assertTrue(said); self.assertEqual([l for l in said if l in seen[0]], [])
+        self.assertTrue(seen[0].rstrip().endswith(f"{concierge.OWNER_SAYS}what is this"), seen[0][-200:])
 
     def test_a_chat_s_instructions_never_change_and_what_changed_leads_its_next_turn_once(self):
         """A memory kept or a document changed rebuilt the chat's instructions, the CLI was swapped and the whole chat cached again (the
@@ -205,6 +203,7 @@ class TheTurnBuildsNoPipeItDoesNotNeed(unittest.TestCase):
         with mock.patch.object(terminal, 'live_sessions', return_value=[]), mock.patch.object(ingest, '_spawn'):
             s, _ = world()
             processing_all.wait_settled(s)        # nothing moved: the dock's own task is on the rail's books, as it is long before a turn is typed
+            funnel.build(s)                       # ...and each task's origin judged once and kept (origin_hold), as ingest and the first rail read do
             with mock.patch.object(funnel, 'build', wraps=funnel.build) as b:
                 toolcatalog.block(s)
                 self.assertEqual(b.call_count, 0, 'the index names no value')

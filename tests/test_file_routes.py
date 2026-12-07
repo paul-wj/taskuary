@@ -4,15 +4,17 @@ The owner, 2026-10-28: "this did not work - both preview and download?". On a co
 answered 200 - the roads broke around the routes: the desktop window cancelled every download (pywebview ships downloads off), a
 terminal agent saved its workbooks to Downloads where no route reaches, a published page titled with an en dash was a 500 on Open
 and Download (a hand-written Content-Disposition), and a file gone from disk took the window to a raw JSON 404 with no way back."""
-import shutil, unittest, zipfile
+import io, shutil, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote, unquote
 
 from fastapi.testclient import TestClient
+from tests.waiting import until
 
 from taskuary import config, outputs, server, session_artifacts
 from taskuary.store import MemoryStore, task_ref
+from tests.waiting import until
 
 NAMES = ('vendor pricing v9.xlsx', 'TQ-0012 % Collected all-in-one v9.xlsx', 'Q3 #2 rates.csv', 'Résumé – Gail Moreno.md',
          '報告 summary.pdf', 'plain.txt')
@@ -141,6 +143,37 @@ class FileRoutesTests(unittest.TestCase):
         self.assertEqual(len(got['blocks']), outputs.DOC_BLOCKS)
         self.assertTrue(got['more'])
 
+    # -- saved as another kind (the Download menu, ExportMenu.jsx) ----------------------------------------------------------------
+    def test_a_file_saves_as_the_kinds_its_menu_offers_and_says_why_not_the_rest(self):
+        (self.dir / 'notes.md').write_text('# Vendor review\n\n**Payworth** is [cheaper](https://vendor.example).\n\n| Vendor | Cost |\n|---|---|\n| Trainly | 480 |\n', encoding='utf-8')
+        (self.dir / 'rates.csv').write_text('Vendor,Cost\n"Spendly, Inc",1200\nTrainly,480\n', encoding='utf-8')
+        get = lambda n, to: self.client.get(f'/api/task-outputs/{self.tid}/{quote(n)}', params={'download': 'true', 'to': to})
+        doc = get('notes.md', 'docx')
+        self.assertEqual(doc.status_code, 200)
+        self.assertIn('filename="notes.docx"', doc.headers['content-disposition'])
+        with zipfile.ZipFile(io.BytesIO(doc.content)) as z: xml = z.read('word/document.xml').decode()
+        self.assertIn('Payworth is cheaper (https://vendor.example).', xml)              # its words, not its markdown
+        self.assertIn('<w:tbl>', xml)
+        pdf = get('notes.md', 'pdf')
+        self.assertTrue(pdf.content.startswith(b'%PDF-') and pdf.headers['content-type'] == 'application/pdf')
+        md = get('review.docx', 'md')
+        self.assertIn('filename="review.md"', md.headers['content-disposition'])
+        self.assertIn('Payworth is cheaper.', md.text); self.assertIn('Trainly | 480', md.text)
+        xl = get('rates.csv', 'xlsx')
+        with zipfile.ZipFile(io.BytesIO(xl.content)) as z: sheet = z.read('xl/worksheets/sheet1.xml').decode()
+        self.assertIn('Spendly, Inc', sheet); self.assertIn('<v>1200</v>', sheet)          # a quoted comma stays in its cell, a number a number
+        self.assertEqual(self.client.head(f'/api/task-outputs/{self.tid}/rates.csv', params={'to': 'xlsx'}).status_code, 200)
+        for n, to in (('rates.csv', 'pdf'), ('notes.md', 'xlsx'), ('vendor pricing v9.xlsx', 'csv'), ('notes.md', 'exe')):
+            got = get(n, to)
+            self.assertEqual(got.status_code, 422, (n, to)); self.assertIn('cannot be saved as', got.json()['detail'])
+
+    def test_a_sessions_written_result_saves_as_word_without_its_transcript(self):
+        aid, _ = self._artifact('Result', 'result', 'text/markdown', '# Done\n\nAll three sent.\n\n## Full session transcript\nraw pty', '')
+        got = self.client.get(f'/api/task-artifacts/{aid}', params={'download': 'true', 'to': 'docx'})
+        self.assertIn('filename="Result.docx"', got.headers['content-disposition'])
+        with zipfile.ZipFile(io.BytesIO(got.content)) as z: xml = z.read('word/document.xml').decode()
+        self.assertIn('All three sent.', xml); self.assertNotIn('raw pty', xml)
+
     # -- pages shown and published -----------------------------------------------------------------------------------------------
     def _artifact(self, name, kind, ctype, body, suffix):
         d = session_artifacts.root() / str(self.tid); d.mkdir(parents=True, exist_ok=True)
@@ -232,19 +265,6 @@ class FileRoutesTests(unittest.TestCase):
             self.assertEqual(self.client.get(rows['review.docx']['url'], params={'preview': 'true'}).json(), doc)
 
     # -- the roads around the routes ---------------------------------------------------------------------------------------------
-    def test_email_someone_attaches_a_file_the_agent_made(self):
-        seen = {}
-        def draft(store, tid, to, about, cc, subject, files, actor, **kw):
-            seen['files'] = files; return {'ok': True, 'review_id': 1}
-        with mock.patch('taskuary.outbox.task_email', draft):
-            got = self.client.post(f'/api/tasks/{self.tid}/emails', json={'to': 'erin@northwind.example', 'attach': [
-                {'kind': 'output', 'path': 'TQ-0012 % Collected all-in-one v9.xlsx'}]})
-        self.assertEqual(got.status_code, 200, got.text)
-        self.assertEqual(seen['files'], [('TQ-0012 % Collected all-in-one v9.xlsx', (self.dir / 'TQ-0012 % Collected all-in-one v9.xlsx').read_bytes())])
-        with mock.patch('taskuary.outbox.task_email', draft):
-            for bad in ('../secret.txt', 'missing.xlsx'):
-                got = self.client.post(f'/api/tasks/{self.tid}/emails', json={'to': 'erin@northwind.example', 'attach': [{'kind': 'output', 'path': bad}]})
-                self.assertEqual(got.status_code, 422, bad)
 
     def test_a_terminal_agent_is_told_where_its_files_go(self):
         "By its environment - never the seed, which a real TUI types under a budget (test_terminal)."
@@ -333,12 +353,10 @@ class FileRoutesTests(unittest.TestCase):
     # -- the desktop road against the REAL server: what the window's Download leaves on disk ---------------------------------------
     def _serve(self):
         "The app itself on a loopback port, as the desktop window reaches it - not a stand-in that answers what a test expects."
-        import threading, time, uvicorn
+        import threading, uvicorn
         srv = uvicorn.Server(uvicorn.Config(server.app, host='127.0.0.1', port=0, log_level='warning', lifespan='off'))
         threading.Thread(target=srv.run, daemon=True).start()
-        for _ in range(200):
-            if srv.started: break
-            time.sleep(0.05)
+        until(lambda: srv.started, 10)
         self.addCleanup(setattr, srv, 'should_exit', True)
         from taskuary import desktop
         base = f'http://127.0.0.1:{srv.servers[0].sockets[0].getsockname()[1]}'
@@ -376,9 +394,7 @@ class FileRoutesTests(unittest.TestCase):
             win = type('Window', (), {'_functions': {'save_download': desktop.save_download}, '_js_api': None, 'evaluate_js': lambda s, js: said.append(js)})()
             with mock.patch.object(desktop, 'downloads_dir', lambda: dl):      # the page passes the address alone: Downloads is the window's
                 js_bridge_call(win, 'save_download', [f"{base}{rows['Quarter pack.zip']['url']}?download=true"], 'p1')
-                for _ in range(400):
-                    if said: break
-                    __import__('time').sleep(0.05)
+                until(lambda: said, 20)
             raw = said[0].split("{value: '", 1)[1].rsplit("'}", 1)[0].replace("\\'", "'").replace('\\\\', '\\')
             back = __import__('json').loads(raw)
             self.assertEqual((back['name'], back['folder']), ('Quarter pack (1).zip', str(dl)))

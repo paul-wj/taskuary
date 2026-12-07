@@ -76,11 +76,27 @@ def _mp4(p: Path):
                     "-movflags", "+faststart", str(p)], check=True, capture_output=True)
 
 
+# ...A TABLE FAR WIDER THAN ANY CHAT (the owner, 2026-12-05: a write-up's table ran off the screen's right edge): nine columns of long cells, a path
+# with no space in it and a code line longer than the card
+WIDE_MD = "# Vendor renewals, every term\n\n| Vendor | Plan | Seats | Per month | Per year | Renews | Owner | Notice period | What changes at renewal |\n|" + "---|" * 9 + "\n" + "".join(
+    f"| {v} | {p} | {40 + 5 * i} | ${200 + 90 * i} | ${2400 + 1080 * i} | 2027-0{1 + i}-15 | Erin Blake | 60 days, in writing to accounts@vendor.example |"
+    f" Price moves to the {p} list rate and the approval flow gains a second step for anything over the limit |\n"
+    for i, (v, p) in enumerate([("Payworth", "Basic"), ("Trainly", "Team"), ("Spendly", "Free"), ("PhishGuard", "Business")])) + (
+    "\nThe export sits at `C:/Users/alex/Documents/Northwind/finance/vendor-renewals/2027/every-term-and-notice-period-by-vendor-final.xlsx`.\n\n"
+    "```\nselect vendor, plan, seats, per_month, per_year, renews, owner, notice_period, what_changes from renewals where renews between '2027-01-01' and '2027-12-31' order by renews\n```\n")
+
+
 def make(p: Path):
     "One file as an agent's own script would have left it in its folder, by its extension."
-    ext = p.suffix.lower()
-    if ext == ".md": p.write_text(MD, encoding="utf-8")
-    elif ext == ".csv": p.write_text("Vendor,Invoice,Due,Amount\n" + "".join(f"{v},N-{1000 + i},2026-12-{i:02d},{250.5 * i}\n" for i, v in enumerate(("Payworth", "Trainly", "Spendly", "PhishGuard"), 1)), encoding="utf-8")
+    ext, V = p.suffix.lower(), ("Payworth", "Trainly", "Spendly", "PhishGuard")
+    if ext == ".md": p.write_text(WIDE_MD if "wide" in p.stem else MD, encoding="utf-8")
+    # ...LONG FILES (round 35): a diff, a log, notes and a sheet far longer than their fold
+    elif ext == ".diff": p.write_text("--- a/totals.py\n+++ b/totals.py\n" + "".join(f"@@ -{i},3 +{i},3 @@\n-    return round(sum(a{i}))\n+    return round(sum(a{i}), 2)\n context line {i}\n"
+                                      for i in range(1, 62)) + " end\n", encoding="utf-8")
+    elif ext == ".log": p.write_text("".join(f"2026-11-30 08:{i // 60:02d}:{i % 60:02d} INFO import row {i} from {V[i % 4]} ok\n" for i in range(300)), encoding="utf-8")
+    elif ext == ".txt" and "notes" in p.stem: p.write_text("".join(f"{V[i % 4]}: note {i} - renewal reviewed, nothing owed.\n" for i in range(180)), encoding="utf-8")
+    elif ext == ".csv" and "all" in p.stem: p.write_text("Vendor,Invoice,Due,Amount\n" + "".join(f"{V[i % 4]},N-{2000 + i},2026-{1 + i % 12:02d}-{1 + i % 28:02d},{12.5 * i}\n" for i in range(240)), encoding="utf-8")
+    elif ext == ".csv": p.write_text("Vendor,Invoice,Due,Amount\n" + "".join(f"{v},N-{1000 + i},2026-12-{i:02d},{250.5 * i}\n" for i, v in enumerate(V, 1)), encoding="utf-8")
     elif ext == ".pdf": _pdf(p)
     elif ext == ".pptx": _pptx(p)
     elif ext == ".xlsx": _xlsx(p, p.stem.title())
@@ -110,12 +126,34 @@ def install(app, store):
         srv = config.load()["server"]
         return {"taskId": tid, "messageId": mid, "folder": str(f), "headers": {"X-Taskuary-Token": srv["agent_token"], guard.TASK_HDR: guard.task_proof(srv, tid)}}
 
+    @app.post("/api/fixture/gallery/line")
+    def gallery_line(body: dict = Body(...)):
+        """His line typed in the task's box (`text`), heard by its agent as the turn it begins hears it - what it raises next is that turn's.
+        Where its agent's question stands, the line is his answer to it, recorded as answered as workerstate.answer records it. The chat was
+        read before he typed, as his open page reads it: what the turn before raised stands in that turn."""
+        from taskuary import conversation, taskstate
+        tid = int(body["taskId"]); lid = f"gl-{tid}-{int(time.time() * 1000)}"
+        conversation.items(store, tid)
+        if q := taskstate.open_question(store, tid): ws.record(store, tid, f"gal{tid}", "answered", request_id=q["request_id"], text=body["text"], source="owner")
+        general.wait_line(store, tid, body["text"], line_id=lid); conversation.hear(store, tid, [lid], turn=True)
+        return {"ok": True}
+
     @app.post("/api/fixture/gallery/files")
     def gallery_files(body: dict = Body(...)):
         "The files the agent made in its folder (`names`), each real - a PDF of two pages, a deck, a workbook, a clip: their full paths."
         f = outputs.folder(int(body["taskId"])); f.mkdir(parents=True, exist_ok=True)
         for n in body["names"]: make(f / n)
         return {"paths": [str(f / n) for n in body["names"]]}
+
+    @app.post("/api/fixture/gallery/handsign")
+    def gallery_handsign(body: dict = Body(None)):
+        "His signature, as Settings -> Your signature keeps it (handsign.save): a stroke of ink on nothing, for a form sign_form signs."
+        import io
+        from PIL import Image, ImageDraw
+        from taskuary import handsign
+        im = Image.new("RGBA", (360, 110), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+        d.line([(12, 80), (60, 20), (90, 85), (140, 30), (175, 75), (230, 40), (300, 70), (345, 35)], fill=(25, 35, 110, 255), width=5, joint="curve")
+        b = io.BytesIO(); im.save(b, "PNG"); return handsign.save(b.getvalue())
 
     @app.post("/api/fixture/gallery/end")
     def gallery_end(body: dict = Body(...)):
@@ -156,6 +194,21 @@ def install(app, store):
             state.gallery = True; browserview.state = state
         return {"ok": True, "sid": sid}
 
+    @app.post("/api/fixture/gallery/down")
+    def gallery_down(body: dict = Body(...)):
+        "What a restart leaves of the task's agent: no session, its browser closed - its cards and chat as the store keeps them (walks 33/34)."
+        import base64, io
+        from PIL import Image, ImageDraw
+        tid = int(body["taskId"]); sid = f"gal{tid}"
+        # ...and the browser's last frame as its close keeps it (browserview.keep_last): a form page, white below its few boxes
+        im = Image.new("RGB", (1280, 900), (255, 255, 255)); d = ImageDraw.Draw(im); d.text((30, 30), "Vendor Portal - New supplier registration", fill=(20, 20, 20))
+        for i in range(6): d.rectangle([30, 80 + i * 36, 420, 104 + i * 36], outline=(120, 120, 120))
+        buf = io.BytesIO(); im.save(buf, "JPEG")
+        browserview.LAST[sid] = {"frame": json.dumps({"type": "frame", "data": base64.b64encode(buf.getvalue()).decode()})}
+        browserview.ended_on(sid, "held", store, tid); kept = browserview.keep_last(sid)
+        PAGES.pop(sid, None); terminal.SESSIONS.pop(sid, None); general.drop_session(tid)
+        return {"ok": True, "kept": bool(kept)}
+
     @app.post("/api/fixture/gallery/browserhold")
     def gallery_browserhold(body: dict = Body(...)):
         """A press on the agent's page held for his Approve, as its CLI's hook holds it (browsergate - a click on a site's own Post): its Approve
@@ -168,7 +221,8 @@ def install(app, store):
             run.gallery = True; browsergate._run = run
         args = body.get("args") or ["click", "@e20"]
         return proposals.queue(store, tid, {"action": "browser_act", "sid": sid, "args": args, "command": " ".join(["agent-browser", *args]), "what": body["what"],
-                                            "site": body.get("site") or "", "url": PAGES.get(sid, "")}, "taskuary")
+                                            "site": body.get("site") or "", "url": PAGES.get(sid, ""),
+                                            **({"fields": body["fields"]} if body.get("fields") else {})}, "taskuary")
 
     @app.post("/api/fixture/gallery/signin")
     def gallery_signin(body: dict = Body(...)):

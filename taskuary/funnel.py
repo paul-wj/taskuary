@@ -9,6 +9,7 @@ This ordering activation preserves the existing read, age, mute and capacity rul
 until the separate canonical Unread/read-state cutover. All remains chronological.
 """
 import contextlib, contextvars, hashlib, json, re, threading, time, weakref
+from .card import view as card_view, waiting_row
 from datetime import datetime, timedelta
 from loguru import logger
 
@@ -40,7 +41,10 @@ def _reason_said(reason) -> str:
 # ever"): a row whose agent asked says only that it waits on you - the question is the card inside the task, where it is answered. An
 # approval or a stall is no question, and keeps its words
 def rail_line(agent, req: dict) -> str:
-    return agent_says('parked', agent) if sub_state(req=req) == 'asking' else request_line(agent, req)
+    return waits_line() if sub_state(req=req) == 'asking' else request_line(agent, req)
+# ...AND A ROW WITH NO MORE TO SAY THAN ITS STATE SAYS IT IN THE HEADER'S WORDS (walk 39: "Agent is waiting on you" under a header that read
+# "waiting for your input", "the agent is done for now - type to carry on" under "agent done"): the one wording, where the header reads it
+def waits_line() -> str: return lanes.word('blocked')
 
 # ONE VOCABULARY, in taskuary/lanes.json - the words, roles and marks a lane wears, loaded here and
 # imported by the desktop (website/src/funnelPile.js) from the same file. They were two hand-kept
@@ -53,7 +57,6 @@ def rail_line(agent, req: dict) -> str:
 # stopped, agent finished - each with one mark, on the rail, the Timeline, the task page and the phone.
 _VOCAB = lanes.VOCAB
 LANES = tuple(l['key'] for l in _VOCAB['lanes'])
-LANE_WORDS = {l['key']: (l['word'], l['role']) for l in _VOCAB['lanes']}   # the word, and the theme role its dot takes
 # ...and the form that COUNTS. "3 landed" is English; "3 report" is not - the only reason one lane
 # ever carried two words. Everything else counts under the word it wears.
 LANE_COUNTED = {l['key']: l.get('counted') or l['word'] for l in _VOCAB['lanes']}
@@ -77,14 +80,15 @@ def owed_no_draft(item: dict) -> bool:
 
 
 def lane_word(item: dict) -> str:
-    """The word a row's state wears in a sentence: its lane's, or "reply owed" for a reply nothing has drafted yet - and a CHAT task's waiting
-    move, any action, "agent ready for you" (build marks its row `chat`; the owner, 2026-11-05), on the phone and in the Assistant's words as
-    on the rail. A coding task keeps its own."""
+    """The word a row's state wears in a sentence: its task's own (State - taskstate.status, what the header and the phone say), else its
+    lane's, or "reply owed" for a reply nothing has drafted yet - and a CHAT task's waiting move, any action, "agent ready for you" (build marks
+    its row `chat`; the owner, 2026-11-05). A coding task keeps its own."""
     it = item or {}
+    if (st := it.get('State')) and st.get('word'): return st['word']
     if it.get('chat_done'): return lanes.word('chat_done')
     if it.get('hold'): return lanes.word('held')                 # a new sender's held row (processing_unread, 2026-11-17)
     if it.get('chat') and it.get('lane') in CHAT_READY_LANES: return lanes.word('chat_ready')
-    return lanes.word('owed') if owed_no_draft(item) else (LANE_WORDS.get(str(it.get('lane') or '')) or ('',))[0]
+    return lanes.word('owed') if owed_no_draft(item) else lanes.word(str(it.get('lane') or ''))
 
 
 def mark_for(item: dict) -> str:
@@ -361,11 +365,11 @@ def from_feed(store, rows: list, *, canonical=False) -> list:
                                        if r.get('HasDraft') else 'a reply is owed - no draft yet'),   # the agent drafts on arrival, never a chore for him (2026-11-17)
                              draft=bool(r.get('HasDraft')), summary=agent_found(store, r.get('TaskId')),
                              sig=hashlib.sha1(str(rv.get('DraftText') or '').encode()).hexdigest()[:10],   # the draft's fingerprint: a rewrite is news
-                             **base))
+                             view=(v := card_view(store, rv)), **base))
             # A SEND THE SERVER REFUSED IS NOT READY TO SEND: the row said "ready to send" in green over a reply the mail server
-            # had turned away, its reason a grey line on the card (the UI audit, 2026-10-21) - it says not sent, and why
-            if not action and rv.get('DeliveryState') == 'failed':
-                out[-1].update(not_sent=True, why=re.sub(r'^Not sent:\s*', '', str(rv.get('Reason') or '')).rstrip('.') or 'the send was refused')
+            # had turned away, its reason a grey line on the card (the UI audit, 2026-10-21) - it says not sent, and why (its card's view)
+            if not action and v['error'] and not v['doubt']:
+                out[-1].update(not_sent=True, why=re.sub(r'^Not sent:\s*', '', v['error']).rstrip('.') or 'the send was refused')
             from . import proposals
             co = proposals.CLOSEOUT.get(proposals._action(rv)) if action else None
             if not action and r.get('TaskId'):         # a reply whose task also waits on its merge: Close out runs both
@@ -380,7 +384,7 @@ def from_feed(store, rows: list, *, canonical=False) -> list:
             if r['TaskId'] in agents: continue
             agents.add(r['TaskId'])
             out.append(_item(f"agent:{r['TaskId']}", 'agent', 'blocked', r.get('Title') or subj, agent=r.get('Working') or 'agent',
-                             why=agent_says('parked'), **base))
+                             why=waits_line(), **base))
             if group: threads[group] = out[-1]
             continue
         base['working'] = r.get('Working') or ''             # an agent has it: build() lets these go, by name
@@ -707,7 +711,7 @@ def idle_state(store, tid, st=None) -> dict:
                        f"couldn't start: {short or 'the start failed'}")
         # ...the AI's own try again (general.queue_retry): what is wrong and when, as the newest failed try's line says it
         if q.get('Turn') == general.RETRY_TURN:
-            said = general.retry_said(err or 'The AI could not answer', q.get('NextAt'))
+            said = general.retry_said(err or 'The AI could not answer', q.get('NextAt'), tid)
             return out('retrying', said, said[:1].lower() + said[1:].rstrip('.'))
         if q.get('State') == 'retrying':
             at = str(q.get('NextAt') or '')[11:16]
@@ -779,7 +783,7 @@ def idle_state(store, tid, st=None) -> dict:
         # task's TrustedThrough, not a remembered person, and the box went on asking for the press it had just had
         if str(msg.get('Channel') or '') != 'github' and 'no agent starts on' in said:
             from . import origin, senders
-            if msg['MessageId'] <= int(t.get('TrustedThrough') or 0) or origin.of_message(store, msg)[0] == 'trusted':
+            if not senders.since(t)(msg) or origin.of_message(store, msg)[0] == 'trusted':
                 origin.of_task(store, tid); lifted = True; continue
             # THE HOLD OFFERS ITS WAY OUT (the owner, 2026-10-26: "we should have button on untrusted user to either trust user or trust
             # domain and then we won't have issue again"): the box that says why nothing started carries the two presses, worded for
@@ -1033,8 +1037,8 @@ def chat_done(store, task: dict, when=None) -> dict:
     moment its reply went, then left the rail at the next Next as a report that had been read (the agent walk, 2026-11-09)."""
     from . import taskstate
     tid = task['TaskId']
-    why = ('your reply went out - the agent is done for now, and the task is still open' if taskstate.chat_moved_on(store, tid)
-           else 'the agent is done for now - type to carry on, and the task is still open')
+    went, word = taskstate.chat_moved_on(store, tid), lanes.word('chat_done')
+    why = f"your {'reply' if went['reply'] else 'message'} went out - {word}" if went else word
     return _item(f"wrap:{tid}", 'wrapup', 'yours', task.get('Title') or f'task {tid}', who='you', when=when, tid=tid,
                  priority=task.get('Priority'), chat_done=True, why=why)
 
@@ -1071,7 +1075,12 @@ def paused_conversation(store, item: dict, st=None) -> dict:
                 return item | {'key': f'agent:{tid}', 'kind': 'agent', 'lane': 'blocked', 'asking': True, 'agent': 'assistant', 'mode': 'assistant',
                                'tail': [str(q.get('text') or '')[:300]], 'request_id': q.get('request_id'), 'request_kind': q.get('kind'),
                                'since': _ts(q.get('at')) or item.get('since'), 'why': rail_line(None, q)}
-            if item.get('lane') in ('yours', 'queued') and not store.waiting_on_owner(tid) and st.key == 'agentdone':
+            # ...AND A CARD OF ITS THAT WAITS ON HIM WAITS AS IT DID LIVE (walks 33/34: after a restart the row over a held card read "the
+            # assistant started here" - its timeline row's own reason - and "who should take it?"): the agent waiting on you, as from_agents says it
+            if item.get('lane') in ('yours', 'queued') and waiting_row(store, tid):
+                return item | {'key': f'agent:{tid}', 'kind': 'agent', 'lane': 'blocked', 'who': task_kinds.SHOWN, 'agent': task_kinds.SHOWN, 'mode': 'assistant',
+                               'asking': False, 'why': waits_line()}
+            if item.get('lane') in ('yours', 'queued') and st.key == 'agentdone':
                 return item | {k: v for k, v in chat_done(store, task).items() if k in ('key', 'kind', 'lane', 'who', 'why', 'chat_done')}
             return item
     except Exception:
@@ -1113,7 +1122,10 @@ def from_agents(store, live_state=_LIVE_UNSET, now: datetime = None) -> list:
         # (the 2026-09-03 break test). It comes back as a blocked row only once it has been left.
         if task.get('SourceRef') == 'assistant:setup' and _ts(t.get('started')) >= fresh_setup: continue
         waiting = t.get('waiting') if t.get('waiting') is not None else (t.get('idle') or 0) >= term.IDLE_WAITING
-        if not waiting: continue
+        # ...and what holds it on him is his move while its turn goes on (general.needs_him, as the task's state reads it)
+        from .general import needs_him
+        if not waiting and not (hand := needs_him(store, tid)): continue
+        if not waiting: t = {**t, 'request': hand}
         # ...A CHAT SESSION THAT NEVER RAN A TURN IS NO AGENT ROW (2026-11-17: a held task's, its first turn refused for the hold, read "agent
         # waiting on you"): the task's own row stands, as its state reads it (taskstate.never_ran)
         from . import taskstate
@@ -1152,7 +1164,7 @@ def from_agents(store, live_state=_LIVE_UNSET, now: datetime = None) -> list:
         out.append(_item(f"agent:{tid}", 'agent', 'blocked', task.get('Title') or f'task {tid}', who=agent, when=t.get('started'),
                          tid=tid, agent=agent, priority=task.get('Priority'), asking=asking, tail=tail[-4:], sid=t.get('sid'), mode=t.get('mode') or 'terminal',
                          channel=src,
-                         why=t.get('line') or agent_says('asking' if asking else 'parked', agent)))
+                         why=(t.get('line') or agent_says(t['state'], agent)) if t.get('state') in ('asking', 'approval', 'stalled') else waits_line()))
     return out
 
 
@@ -1317,9 +1329,10 @@ def build(store, now: datetime = None, keep_surfaced: bool = False, live_state=_
           full_history: bool = False, keys=None) -> dict:
     """The rail, from the one builder there is (processing_unread.build). `keys`: a lookup - it cards only what answers to them."""
     from .processing_unread import build as shared_build
-    return shared_build(store, now=now or datetime.now(), include_read=keep_surfaced,
-                        live_state=None if live_state is _LIVE_UNSET else live_state,
-                        full_history=full_history, keys=keys)
+    from .readonce import once
+    # ...the facts every row asks the same (the owner's addresses, the accounts' tags, the mailboxes) read once for the whole rail
+    with once(): return shared_build(store, now=now or datetime.now(), include_read=keep_surfaced, live_state=None if live_state is _LIVE_UNSET else live_state,
+                                     full_history=full_history, keys=keys)
 
 
 def _chat_only(store, low, high) -> bool:
@@ -1594,8 +1607,10 @@ def forget_states(): _STATE.clear(); _SEEN.clear(); _WATCHED[0] = False; _THREAD
 
 
 def present(store, payload: dict) -> dict:
-    """Detach and fingerprint a selected funnel payload without changing its selection."""
-    return _present(store, one_state(store, payload))
+    """Detach and fingerprint a selected funnel payload without changing its selection - each task's row wearing its State, and the one count
+    of what is on him (lanes.census) beside them, which every surface says and none counts again."""
+    out = _present(store, one_state(store, payload))
+    return {**out, 'census': lanes.census(out.get('items') or [])}
 
 
 # ONE TASK STATE (the owner's GO, 2026-11-19): a task's row says what taskstate.status says - the header, the bell and the phone read it too.
@@ -1605,69 +1620,36 @@ def present(store, payload: dict) -> dict:
 # its lane is what it says about that, never the task's state (the release CI: a chase on a slipped thread was refused as "not slipped")
 ARRIVAL_WORDS = ('asked', 'time', 'report', 'fyi', 'broken', 'unjudged')
 OWN_WORDS = ('forgotten', 'goal', 'goal_slipped', 'goal_fresh', 'mine', 'withdrawn', 'answered')
-_STATES = weakref.WeakKeyDictionary()    # store -> {'mark': dirty-row top, 'by': {tid: (its session's signature, when, its status)}}
-
-
-def _kept_states(store) -> dict:
-    """The task states read before that no write since can have moved (store.rail_touched_tasks), each for PILE_EVERY at most - the age
-    a cached pile may already have. ONE TASK RE-PRESENTED PER CHANGE (the load run, 2026-11-24): every write anywhere re-read every task's
-    state for the rail, a 2,000-line chat's alone ~1 s, and a busy home's rail took 35 s at p95."""
-    top, touched = _rail_top(store), getattr(store, 'rail_touched_tasks', None)
-    if top is None or not callable(touched): return {}, None
-    was = _STATES.setdefault(store, {'mark': top, 'by': {}})
-    if top != was['mark']:
-        try: gone = touched(was['mark'], top)
-        except Exception as e: logger.debug(f'funnel: what the writes touched was not read - {e}'); gone = None
-        if gone is None: was['by'] = {}
-        else:
-            for tid in gone: was['by'].pop(int(tid), None)
-        was['mark'] = top
-    old = time.time() - PILE_EVERY
-    for tid in [k for k, v in was['by'].items() if v[1] < old]: was['by'].pop(tid, None)
-    return was['by'], top
-
-
-def _kept_at(store): return (_STATES.get(store) or {}).get('mark')
-
-
-def _session_sig(observed, tid) -> str:
-    return json.dumps(sorted((json.dumps(_attention(t), sort_keys=True, default=str) for t in observed or () if t.get('taskId') == tid)))
-
-
 def one_state(store, payload: dict, observed=_OBSERVE) -> dict:
     from . import taskstate
     payload = {**payload, 'items': [dict(i) for i in payload.get('items') or []],                  # ...the cached build is never written to
                **({'current': dict(payload['current'])} if isinstance(payload.get('current'), dict) else {})}
     rows = [*payload['items'], *([payload['current']] if 'current' in payload and payload['current'] is not None else [])]
-    seen, (kept, top) = {}, _kept_states(store)
-    if top is None or not rows: observed = ()
+    # ...and EVERY ROW SAYS WHEN IT ARRIVED (arrived - the clock its place and its age are read by): the page draws it, never works one out
+    for i in rows:
+        if not i.get('arrived_at') and (at := i.get('sort_at') or i.get('since') or i.get('when')): i['arrived_at'] = at
+    # ...each read off the live session the rail shows (observe), as the list reads the one it holds (server: live_sessions)
+    if not rows: observed = ()
     elif observed is _OBSERVE:
         try: observed = observe()
-        except Exception: observed, kept = (), {}                     # unobservable: every state is read afresh
-    for i in rows:
-        tid = i.get('tid') or (int(str(i.get('key'))[6:]) if str(i.get('key') or '').startswith('agent:') and str(i['key'])[6:].isdigit() else None)
-        # ...an agent's own row is read off the live session it shows (observe) - the same facts taskstate reads, already in hand
-        if not tid or i.get('kind') in ('agent', 'idea', 'followup') or i.get('idea'): continue
-        if tid not in seen:
-            sig = _session_sig(observed, int(tid))
-            if (got := kept.get(int(tid))) and got[0] == sig: seen[tid] = dict(got[2]) if got[2] else None
-            else:
-                at, t = time.time(), store.get_task(int(tid))
-                try: seen[tid] = taskstate.status(store, t) if t and t.get('Status') not in ('done', 'dropped') else None
-                except Exception as e: logger.debug(f'funnel: the state of task {tid} was not read - {e}'); seen[tid] = None; at = 0
-                # ...kept only while no write landed since the mark it was read at: one that did may have been missed by it
-                if _kept_at(store) == top: kept[int(tid)] = (sig, at, dict(seen[tid]) if seen[tid] else None)
-        st = seen[tid]
-        # ...AND A CHAT AGENT DONE FOR NOW READS SO ON ITS ROW (the card gallery, 2026-11-25: Enter the bill pressed, nothing owed, and the header
-        # read "on you" off the row's own lane - "agent done" is no lane): the row is the chat's done row, as an idled agent's is (paused_conversation)
-        if st and st['key'] == 'chat_done' and i.get('lane') in ('yours', 'queued') and (t := store.get_task(int(tid))):
-            i.update({k: v for k, v in chat_done(store, t).items() if k in ('kind', 'lane', 'who', 'why', 'chat_done')}, status=st); continue
-        # ...AND A TASK HE ANSWERED WITH NO AGENT ON IT READS SO ON ITS ROW (walk 25, 2026-11-26: "on you" and "asked 3 minutes ago" over the invite
-        # he had accepted): the task's own row under Tasks, as a chat's done row is - no ask stands on it, an urgent one's shade neither
-        if st and st['key'] == 'answered' and i.get('lane') in ('yours', 'asked', 'time'):
-            i.pop('urgent_request', None); i.update(lane='yours', answered=True, why=st.get('hint') or i.get('why') or '', status=st); continue
-        if not st or st['key'] not in LANES or i.get('lane') in OWN_WORDS or (st['key'] == 'yours' and i.get('lane') in ARRIVAL_WORDS): continue
-        i['lane'], i['status'] = st['key'], st
+        except Exception: observed = None                              # unobservable: each is read as its task's read reads it
+    # ...a row that is not the task's own - an Advisor idea, a follow-up on somebody quiet - says its own thing, never the task's state
+    tid_of = lambda i: i.get('tid') or (int(str(i.get('key'))[6:]) if str(i.get('key') or '').startswith('agent:') and str(i['key'])[6:].isdigit() else None)
+    own = [(i, int(tid)) for i in rows if (tid := tid_of(i)) and not (i.get('kind') in ('idea', 'followup') or i.get('idea'))]
+    seen = taskstate.statuses(store, [tid for _, tid in own], observed)
+    for i, tid in own:
+        st = seen.get(tid) if (seen.get(tid) or {}).get('open') else None          # ...a closed task's row keeps the rail's own word
+        # ...THE ROW WEARS ITS TASK'S STATE, `State` (taskstate.status - the header's, the phone's, the Advisor's): only the arrival's own words
+        # that say more than "on you" (a person asked, a meeting, a report) and a row that is not the task's own word stay the rail's
+        if not st or i.get('lane') in OWN_WORDS or (st['key'] == 'yours' and i.get('lane') in ARRIVAL_WORDS): continue
+        # ...A CHAT AGENT DONE FOR NOW is the chat's done row, as an idled agent's is (the card gallery, 2026-11-25: "on you" off the row's lane)
+        if st['key'] == 'chat_done' and i.get('lane') in ('yours', 'queued') and (t := store.get_task(int(tid))):
+            i.update({k: v for k, v in chat_done(store, t).items() if k in ('kind', 'lane', 'who', 'why', 'chat_done')})
+        # ...A TASK HE ANSWERED WITH NO AGENT ON IT is its own row under Tasks, no ask standing on it, an urgent one's shade neither (walk 25)
+        elif st['key'] == 'answered' and i.get('lane') in ('yours', 'asked', 'time'):
+            i.pop('urgent_request', None); i.update(lane='yours', answered=True, why=st.get('hint') or i.get('why') or '')
+        elif st['key'] in LANES: i['lane'] = st['key']
+        i['State'] = st
     return payload
 
 
@@ -1677,15 +1659,17 @@ def _present_one(store, item: dict | None) -> dict | None:
 
 def agent_states(store) -> dict:
     """Every task an agent has, or had: what it is doing now. {tid: (state, agent)}"""
-    from . import terminal as term
+    from . import taskstate, terminal as term
     out = {}
     try: live = observe()
     except Exception: live = []
     for t in live:
         tid = t.get('taskId')
         if not tid or (store.get_task(tid) or {}).get('SourceRef') == 'assistant:dock': continue
+        # ...at work by the task's one reading (taskstate.working) of the session it shows - a card of his waiting outranks its work
         waiting = t.get('waiting') if t.get('waiting') is not None else (t.get('idle') or 0) >= term.IDLE_WAITING
-        out[tid] = (sub_state(waiting, t.get('state') == 'asking', t.get('request')) or 'working', task_kinds.shown(t))
+        out[tid] = (sub_state(not taskstate.working(store, tid, {**t, 'waiting': waiting}), t.get('state') == 'asking', t.get('request')) or 'working',
+                    task_kinds.shown(t))
     for r in store.running_runs():
         if r.get('TaskId') and r['TaskId'] not in out: out[r['TaskId']] = ('working', task_kinds.SHOWN)
     for tid in list(_STATE):
@@ -1854,13 +1838,13 @@ def shut(store, it):
     return it if not it or not it.get('tid') or (store.get_task(int(it['tid'])) or {}).get('Status') not in ('done', 'dropped') else it | {'closed': True}
 
 
-def batch_item(store, key: str) -> dict | None:
+def batch_item(store, key: str, rows: list = None) -> dict | None:
     """The fyi batch as ONE item, so words said about it land on something. next_item could not
     resolve a `fyis:` key at all, so after a batch came out "next", "done" and "not ours" were dead
-    until a button was clicked (the 2026-09-03 break test)."""
+    until a button was clicked (the 2026-09-03 break test). `rows`: the rail in hand, where it holds them."""
     if not key or not key.startswith('fyis:'): return None
     want = [k for k in key[5:].split(',') if k]
-    have = {alias: i for i in build(store, keep_surfaced=True, keys=want)['items']
+    have = {alias: i for i in (rows if rows is not None else build(store, keep_surfaced=True, keys=want)['items'])
             for alias in [i['key'], *i.get('aliases', [])]}
     seen = set()
     got = [have[k] for k in want if k in have
@@ -1885,6 +1869,12 @@ def item_for_key(store, key: str) -> dict | None:
     """An item for a Timeline row that is NOT on the pile - a newsletter, a filed note, anything the
     Recent list pulls into the chat by hand. The pile's own producers run on that one row with the
     quiet filter off; the concierge can then talk about it like anything else."""
+    # ...A ROW'S OWN KEY (processing:<item>) IS ITS TASK OR ITS MAIL (eval round 2, both engines: a restart under a card, and while the first
+    # rail was built the row on the table was read here alone - unknown, so the table came back empty and his open task closed under the card)
+    if str(key or '').startswith('processing:'):
+        sub = store.processing_item_subject(key)
+        it = sub and item_for_key(store, f"{'task' if sub[0] == 'task' else 'msg'}:{sub[1]}")
+        return it | {'key': key, 'aliases': [*(it.get('aliases') or ()), it['key']]} if it else None
     t = re.match(r'^task:(\d+)$', key or '')
     if t:
         tid = int(t.group(1))
@@ -2041,6 +2031,27 @@ def settle(store, key: str, verb: str, by: str = 'owner', hours: float = None, n
     return {'key': key, 'verb': verb, 'until': until, **({'says': says} if says else {})}
 
 
+BROUGHT_BACK = 'brought_back'          # ...a closed task picked in search: on the rail until his read after it
+
+
+def bring_back(store, key: str) -> bool:
+    """AN ITEM BROUGHT BACK IS ON THE RAIL, UNREAD (the owner, 2026-12-01: "if you bring back a fyi through search it should not go away
+    again unless you hit all read next ... same for report or anything"): whatever the key names - an FYI, a report run, a dashboard, an
+    idea, a closed task's news - is as it was when it arrived, and stays on the rail until his own read of it. One rule for every kind:
+    a task closed - by him or its agent - is on the rail again too, still closed (BROUGHT_BACK, read by processing_unread.brought_at),
+    until his read of it after the pick (the owner, 2026-12-01: "it should put it back on rail like it never left for all items")."""
+    try: it = next_item(store, key, include_surfaced=True) or {}
+    except Exception as e: logger.debug(f'funnel: {key} could not be looked up to bring back - {e}'); it = {}
+    back = store.unread_funnel_item(key) or bool(it.get('key') and it['key'] != key and store.unread_funnel_item(it['key']))
+    if (tid := it.get('tid')) and (store.get_task(tid) or {}).get('Status') in ('done', 'dropped'):
+        store.audit('task', int(tid), BROUGHT_BACK, 'owner', 'human', {}); back = True
+        # ...and the task is touched, so its kept card is made again (processing_unread._kept_cards keeps a task's card until a write moves
+        # it) - its UpdatedAt only: UpdatedBy says whose close it was (processing_unread.finish_evidence)
+        store._exec('UPDATE task SET UpdatedAt=? WHERE TaskId=?', (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), int(tid)))
+    invalidate()
+    return back
+
+
 def later_until(store, now: datetime = None, hours: float = None) -> tuple:
     """When Later brings it back, and the sentence that says so. Three hours on - unless the calendar shows her in
     meetings: then five minutes after the run of them she is in now, or the one the three hours would land in (the
@@ -2060,8 +2071,8 @@ def later_until(store, now: datetime = None, hours: float = None) -> tuple:
 
 
 def reset_walk(store):
-    """A new chat. Read stays read - a mail you saw yesterday is not new again because the conversation is - but an alert put down in
-    the old chat may speak once more in this one, and the walk starts again from the top (railwalk.reset; the Walk button's start)."""
+    """A new chat - his, or a relaunch's. Read stays read - a mail you saw yesterday is not new again because the conversation is - but an alert
+    put down in the old chat may speak once more in this one, and the walk starts again from the top (railwalk.reset; the Walk button's start)."""
     # ...but a notice the owner put down stays down: a new chat does not raise a finished agent again (PW-166)
     for k, st in store.funnel_states().items():
         if k.startswith('notice:') and st.get('Status') == 'ack': store.clear_funnel_state(k)

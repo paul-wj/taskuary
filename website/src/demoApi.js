@@ -153,7 +153,7 @@ const read = (url) => {
     const key = new URLSearchParams(query(url)).get("key");
     const item = scriptedAssistant.pile.items.find((i) => i.key === key);
     // real verbs only, each in its buttons.json words - the demo offered Tomorrow, Draft a follow-up and Handled, none of them a button
-    const verbs = { review: ["redraft", "not_ours", "defer"], agent: ["defer"], asked: ["mine", "not_ours", "not_ours_sender"],
+    const verbs = { review: ["not_ours", "defer"], agent: ["defer"], asked: ["mine", "not_ours", "not_ours_sender"],
       fyi: ["not_ours_sender", "mine"], idea: ["mine", "not_ours", "not_ours_kind"], report: ["rerun"] }[item?.kind] || [];
     return { key, chips: verbs.map((verb) => ({ verb, label: label(verb), hint: hint(verb) })) };
   }
@@ -184,6 +184,11 @@ const read = (url) => {
   // the chat's one list (conversation.py), read off the same recorded conversation: the demo keeps turns already written, never a ledger
   const mc = p.match(/^\/api\/tasks\/(\d+)\/conversation$/);
   if (mc) return demoConversation(state["/api/tasks/detail"]?.[`${mc[1]}:assistant`], state["/api/tasks/detail"]?.[`${mc[1]}:conversation`]);
+  // ...and opening a task is the one read of all three (server task_open)
+  const mo = p.match(/^\/api\/tasks\/(\d+)\/open$/);
+  if (mo) { const d = state["/api/tasks/detail"]?.[mo[1]];
+    return { task: clone(d) || null, conversation: demoConversation(state["/api/tasks/detail"]?.[`${mo[1]}:assistant`], state["/api/tasks/detail"]?.[`${mo[1]}:conversation`]),
+      chat: clone(state["/api/tasks/detail"]?.[`${mo[1]}:assistant`]) || { messages: [], providers: [], session: null } }; }
   let m = p.match(/^\/api\/tasks\/(\d+)\/assistant$/);
   if (m) return clone(state["/api/tasks/detail"]?.[`${m[1]}:assistant`]) || { messages: [], providers: [], session: null };
   m = p.match(/^\/api\/tasks\/(\d+)$/);
@@ -278,17 +283,8 @@ const demoReply = (taskId, asked) => {
     const text = "---\nname: prepare-updated-item-numbers\ndescription: Prepare updated numbers for an item. Use when someone requests the latest figures for an item.\n---\n"
       + "# Prepare updated item numbers\n\n1. Identify the item and the reporting period.\n2. Gather the latest figures from the connected reporting source.\n"
       + "3. Compare them with the previous period.\n4. Draft a summary with its sources for the owner's review.\n";
-    const reviews = (state["/api/reviews"] ||= { data: [] }).data;
-    let review = reviews.find((r) => r.TaskId === Number(taskId) && r.Kind === "action");
-    if (!review) {
-      review = { ReviewId: ++nextId, TaskId: Number(taskId), Kind: "action", Status: "pending", Title: task.Title,
-        DraftText: JSON.stringify({ action: "save_skill", slug: "prepare-updated-item-numbers", text, why: "Scripted skill setup example" }),
-        Reason: "Review the example skill before saving it", CreatedAt: new Date().toISOString() };
-      reviews.unshift(review);
-      state["/api/tasks/detail"][String(taskId)].reviews.push(review);
-    }
     const preview = text.replace(/^---\n[\s\S]*?\n---\n/, "");
-    return `Here is the scripted example draft. In your own Taskuary, your AI adapts it to your answers and connections.\n\n${preview}\nThe draft is on the task (rv${review.ReviewId}) for you to edit. Nothing is saved to your real workspace from this demo.`;
+    return `Here is the scripted example skill. In your own Taskuary, your AI adapts it to your answers and connections, and it is saved to Skills.\n\n${preview}\nNothing is saved to your real workspace from this demo.`;
   }
   if (task?.SourceRef !== "assistant:dock") return REPLIES[assistantBox(taskId).messages.length % REPLIES.length];
   // the guide answers its suggestions by their exact words and nothing else (DOCK_PROMPTS) - it never reads what was typed for meaning
@@ -404,13 +400,13 @@ const demoConversation = (box, kept) => {
   // ...the recorded messages are the list's already: only the ones the demo added since (their ids are the demo's own)
   if (box && box.kept0 == null) box.kept0 = kept ? (box.messages || []).filter((m) => !/^(u|a|d)\d+$/.test(String(m.id))).length : 0;
   for (const m of (box?.messages || []).slice(box?.kept0 || 0)) {
-    if (m.role === "assistant") items.push({ id: `t:${anchor}:${n++}`, kind: "turn", state: "done", steps: [], text: said(m), cards: [], at: m.createdAt, answer: m.id, ...(m.summary ? { summary: m.summary } : {}) });
+    if (m.role === "assistant") items.push({ id: `t:${anchor}:${n++}`, kind: "turn", state: "done", steps: [{ k: "said", id: `s:said:${m.id}`, text: said(m) }], cards: [], at: m.createdAt, answer: m.id, ...(m.summary ? { summary: m.summary } : {}) });
     else if (m.press) items.push({ id: `p:${m.id}`, kind: "press", text: said(m), at: m.createdAt });
     else if (m.brief) (m.mail || []).forEach((x, i) => { anchor = `m:${x.mid || `${m.id}-${i}`}`; items.push({ ...x, id: anchor, kind: "arrival" }); });
     else { anchor = m.line || m.id; items.push({ id: anchor, kind: "line", text: said(m), at: m.createdAt, files: [] }); }
   }
   const busy = !!box?.session?.busy;
-  if (busy) items.push({ id: `t:${anchor}:${n}`, kind: "turn", state: "working", steps: [], text: "", cards: [], started: Date.now() / 1000 });
+  if (busy) items.push({ id: `t:${anchor}:${n}`, kind: "turn", state: "working", steps: [], cards: [], started: Date.now() / 1000 });
   return { ...(kept || {}), rev: `${items.length}:${busy}:${items.at(-1)?.id || ""}`, items, pending: [], working: busy, started: null, asking: null, permissions: [], live: null,
     hold: kept?.hold || null, published: kept?.published || [], ran: items.some((x) => x.kind === "turn") };
 };
@@ -473,6 +469,7 @@ const OP_DOORS = {
   "task.set_kind": (t, p) => ["patch", `/api/tasks/${t}`, { Kind: p.kind }],
   "task.check": (t, p) => p.id && ["patch", `/api/tasks/${t}/checklist/${p.id}`, { done: String(p.done) !== "false" }],
   "task.defer": (t, p) => ["post", `/api/tasks/${t}/remind`, { until: p.until }],
+  "dispatch.prepare": (t, p) => ["post", `/api/tasks/${t}/dispatch`, { kind: p.kind, instruction: p.instructions }],   // ...Send to agent (itemHand.sendToAgent)
 };
 const write = (method, url, body) => {
   const p = path(url);
@@ -641,7 +638,7 @@ const write = (method, url, body) => {
         review = {
           ReviewId: ++nextId, TaskId: row?.TaskId || item?.tid || null, MessageId: messageId, RunId: null, Kind: "draft",
           DraftText: "Thanks - I have this. I will confirm the remaining detail and follow up shortly.", FinalText: null,
-          Status: "pending", Reason: "Scripted demo draft", DecidedBy: null, DecidedAt: null, DecideNote: null,
+          Status: "pending", Reason: "Scripted demo draft", DecidedBy: null, DecidedAt: null,
           CreatedAt: now(), Deliver: null, Title: row?.Title || item?.title,
           Subject: row?.Subject || item?.title, FromName: row?.FromName || item?.who, FromEmail: row?.FromEmail || null,
           SentAt: row?.SentAt || item?.when, Channel: row?.Channel || item?.channel || "email", SourceName: row?.SourceName || null,

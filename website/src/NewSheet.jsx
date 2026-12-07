@@ -47,6 +47,8 @@ import { PromptBox } from "./AgentSummary.jsx";
 import { FOCUS_RING, pressable } from "./pressable.js";
 import { madeRow } from "./funnelPile.js";
 import SwitchAi from "./SwitchAi.jsx";
+import { usePicks } from "./SuggestChips.jsx";
+import { Transient, useDotsHost } from "./Transient.jsx";
 
 // what the card IS, as its title: New's own box asks, and a card the Assistant wrote from it says what it made of the words
 const TITLE = { chat: "What do you need?", agent: "An agent's job", workflow: "A routine", report: "A report", dashboard: "A dashboard",
@@ -189,6 +191,17 @@ const AboutField = React.memo(forwardRef(function AboutField({ kind, how, onRead
 // drawn in the conversation's own width instead of a dialog over the page. Without it the dialog stays for any other door.
 // `line`: the Assistant's line that wrote this card (concierge._new)
 // `initialChannel` / `initialTo`: Send something already addressed - a People hit's Message them (SearchEverything, trust audit F6)
+// HIS LINE SENT FROM NEW, as the chat draws his line - its own bubble, in the chat's one column (walk 8, 2026-11-20: outside the chat the message
+// grid's 66 px gutter took it, and his ask stood one word wide down the page) - and its "Working…" hanging under it, taking no room: a sign that
+// comes and goes is never in a chat's flow (Transient.jsx)
+export function SentLine({ text }) {
+  const [slot, host] = useDotsHost(true);
+  return <Box data-tq-new-sent="" sx={{ mt: 1.25 }}>
+    <div className="tq-aui-chat"><div className="tq-aui-message tq-aui-user" data-tq-chat-line="new"><div className="tq-aui-user-bubble" dir="auto">{text}</div></div></div>
+    {host}<Transient slot={slot}><div className="tq-aui-thinking" role="status" data-tq-working="" style={{ gap: 8, color: DIM, fontSize: 13 }}>
+      <CircularProgress size={12} sx={{ color: "inherit" }} />Working…</div></Transient></Box>;
+}
+
 export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = false, initialKind = "chat", initialHow = "", initialText = "", line = null,
   initialChannel = "", initialTo = "", initialMeeting = null }) {
   const [kind, setKind] = useState(initialKind);
@@ -210,7 +223,6 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
   const [cc, setCc] = useState([]);
   const [hasAbout, setHasAbout] = useState(false);
   const aboutRef = useRef(null);
-  const [mode, setMode] = useState("draft");
   const pics = usePromptImages({ files: true });          // ...a pasted, dropped or picked file of any kind, as every box takes (2026-11-16)
   // agent
   // NOTHING THAT MUST BE PICKED (the owner, TQ-1397: "you ask the agent what you need and it should do it ... never, ever be stuck on a repo
@@ -280,6 +292,7 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
   const mailTargets = (targets.find((t) => t.channel === "email")?.to) || [];
   const close = () => { if (!busy) onClose?.(); };
 
+  const boxPicks = usePicks();
   const submit = useCallback(async () => {
     setBusy(true); setErr(""); setErrAi(false); setOk("");
     const about = String((agentBoxRef.current ? wordsRef.current : aboutRef.current?.value) || "").trim();
@@ -295,11 +308,10 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
       if (kind === "send") {
         const { data } = await api.post("/api/outbox", {
           channel, to: channel === "email" ? emailTo : to.trim(),
-          cc: channel === "email" ? cc : [], about, files: pics.paths, mode,
+          cc: channel === "email" ? cc : [], about, files: pics.paths,
         });
-        setOk({ key: mode === "task"
-          ? "{ref} — an agent is finding out first; the message is drafted when it is done."
-          : "{ref} — drafted. It is open now, waiting for you to send it.", values: { ref: data.ref } });
+        // The task agent writes the requested message and raises its card for approval.
+        setOk(data.asked ? t("{ref} — its agent is writing it; its card waits for your Send.", { ref: data.ref }) : t("{ref} — made, but its agent could not be started.", { ref: data.ref }));
         aboutRef.current?.clear(); setHasAbout(false); pics.clear(); onDone?.(); openIt(data.taskId);
       } else if (kind === "agent") {
         // one module decides chat-vs-terminal for the whole app, so the Board and this sheet can
@@ -340,8 +352,10 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
         // NEW'S BOX IS THE ONE START (F1, the walks 2026-11-18): his words and files go to the server's one start (/api/start ->
         // concierge.handoff_task), its task opens with its agent at work. They went through the Assistant's model, which picked a form - "send
         // me this every Monday" with a CSV landed on an empty SQL report, his words and file gone. What the work is is the agent's to do
+        // ...and the things he picked in the box, for its agent to hear what each one is (suggest.facts) - read at the press, before the box empties
+        const things = boxPicks.list;
         setSentLine(about); setText("");          // ...his words move from the box to his line; a start that fails puts them back
-        const { data } = await api.post("/api/start", { text: about, images: pics.paths || [], ...aiRef.current })
+        const { data } = await api.post("/api/start", { text: about, images: pics.paths || [], ...aiRef.current, ...(things.length ? { picked: things } : {}) })
           .catch((e) => { setText(about); throw e; }).finally(() => setSentLine(""));
         setText(""); pics.clear(); setOk(`${data.ref} — ${data.joined ? "already that work: its agent was told." : "an agent is on it."}`);
         onDone?.(); openIt(data.taskId);
@@ -369,13 +383,13 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
       }
     } catch (e) { setErr(e?.display || (e?.response?.data?.detail ? { text: e.response.data.detail } : { key: "That did not go through" })); }
     if (!(inline && opened)) setBusy(false);
-  }, [kind, channel, to, emailTo, cc, mode, how, when, by, who, plan, noAi, noPlanner, onDone, onOpenTask, onClose, pics, line, inline]);
+  }, [kind, channel, to, emailTo, cc, how, when, by, who, plan, noAi, noPlanner, onDone, onOpenTask, onClose, pics, line, inline]);
 
   // ...and no live session without a coding tool the owner chose (owner-approved, 2026-10-21): Send to coding agent stays disabled
   const noCodingTool = kind === "agent" && how === "terminal" && (!agentsRead || !codingReady);
   const canGo = hasWords({ agentBox, words, field: hasAbout }) && !noCodingTool && (kind !== "send" || (channel && (channel === "email" ? emailTo.length : to.trim())));
   // a hand-off is the one Send to agent / Send to coding agent (buttons.json); the others are this form's own words
-  const verb = kind === "send" ? (mode === "task" ? btn("regular_agent") : "Draft it")
+  const verb = kind === "send" ? btn("regular_agent")
     : kind === "agent" ? btn(how === "general" ? "regular_agent" : "coding_agent") : kind === "goal" ? (plan ? "Plan it" : "Track it")
     : kind === "skill" ? "Set up with AI" : kind === "chat" ? "Go" : "Note it";
 
@@ -471,16 +485,11 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
           {kind !== "chat" && <Label>{t(aboutLabel)}</Label>}{/* ...New's own box: its title already asks it */}
           {/* ...THE CHAT'S OWN BOX (AgentSummary.PromptBox): paperclip, words, mic, Send - typing and Send make the task, start its agent and open
               its chat. With no AI connected it says so, with the way to connect one */}
-          <PromptBox text={words} setText={setText} pics={pics} busy={busy} onSend={submit} label={aboutLabel} title={verb} autoFocus
+          <PromptBox text={words} setText={setText} pics={pics} busy={busy} onSend={submit} label={aboutLabel} title={verb} autoFocus where="new" picks={kind === "chat" ? boxPicks : null}
             placeholder={kind === "chat" ? "build a website · an overdue-invoices report · reply to Erin" : "why did Site 3's census move four points in July?"}
             sendOff={noAi} extra={!noAi && !!generalBrains.length && <SwitchAi ask={aiAsk} title="The AI this job starts on - pick another AI or model"
               onPick={({ pick, model }) => setAi({ pick, model })} />} />
-          {!!sentLine && <Box data-tq-new-sent="" sx={{ mt: 1.25 }}>
-            {/* ...as the chat draws his line - its own bubble, in the chat's one column (walk 8, 2026-11-20: outside the chat the message grid's 66 px
-                gutter took it, and his ask stood one word wide down the page) */}
-            <div className="tq-aui-chat"><div className="tq-aui-message tq-aui-user" data-tq-chat-line="new"><div className="tq-aui-user-bubble" dir="auto">{sentLine}</div></div></div>
-            <Box data-tq-working="" sx={{ display: "flex", alignItems: "center", gap: 1, mt: 0.75, color: DIM, fontSize: 13 }}>
-              <CircularProgress size={12} sx={{ color: "inherit" }} />Working…</Box></Box>}
+          {!!sentLine && <SentLine text={sentLine} />}
           {noAi && <Typography data-tq-new-no-ai="" variant="caption" sx={{ color: DIM, display: "block", mt: 0.75 }}>
             {t("No AI is connected, so an agent can't run this yet -")} <Box component="a" href={place("ai").href}
               onClick={(e) => { e.preventDefault(); onClose?.(); openAppLink(place("ai").href); }} sx={{ color: "inherit", fontWeight: 600 }}>{t("connect one")}</Box>.</Typography>}
@@ -498,18 +507,6 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
             </Typography>
           )}
         </Box>}
-
-        {kind === "send" && (
-          <Box>
-            <Label>{t("And then")}</Label>
-            <Box sx={{ display: "flex", gap: 1 }}>
-              <Fork on={mode === "draft"} onClick={() => setMode("draft")} title={t("Draft it and show me")}
-                hint={t("written in your voice from the thread. It opens for you as 🏁 ready to send - sending it leaves the task open.")} />
-              <Fork on={mode === "task"} onClick={() => setMode("task")} title={t("Find out first")}
-                hint={t("an agent researches it, then drafts the message from what it actually found.")} />
-            </Box>
-          </Box>
-        )}
 
         {kind === "goal" && (
           <>

@@ -1,6 +1,6 @@
 """The page hands out the owner token only to a window Taskuary opened itself (R29): any local process - a restricted
 session's shell, its agent browser - could fetch / and read the token out of it. A one-time launch key now gates that."""
-import sys, types, pytest
+import sys, threading, types, pytest
 from unittest import mock
 from fastapi.testclient import TestClient
 from taskuary import server, guard, launchkey, cli, desktop
@@ -110,10 +110,13 @@ def test_the_desktop_window_opens_on_a_keyed_url(monkeypatch):
     fake = types.SimpleNamespace(create_window=lambda *a, **k: made.update(k) or win, start=lambda f=None: f and f())
     monkeypatch.setitem(sys.modules, 'webview', fake)
     monkeypatch.setattr(desktop, 'already_serving', lambda port=None: '')
-    monkeypatch.setattr(desktop, 'start_server', lambda port=None: (types.SimpleNamespace(), 'http://127.0.0.1:7801'))
+    monkeypatch.setattr(desktop, 'start_server', lambda port=None: (types.SimpleNamespace(should_exit=True), 'http://127.0.0.1:7801'))
     monkeypatch.setattr(desktop, 'serving', lambda u, secs=0: True); monkeypatch.setattr(desktop, 'stop_server', lambda s: 'clean')
     monkeypatch.setattr(sys, 'argv', ['taskuary-desktop'])
     desktop.main()
+    # ...the thread that closes the window with its server ends with this test (its server says it has exited): left polling a stand-in, it
+    # outlived the test and raised on a later one's watch (Windows CI, 2026-12-04)
+    for t in [t for t in threading.enumerate() if t.name == 'window-gone-with']: t.join(5)
     assert loaded and loaded[0].startswith('http://127.0.0.1:7801/?k=') and launchkey.redeem(loaded[0].split('k=')[1])
     assert made['maximized']        # a fixed 1280x840 hung off a laptop's screen on every launch (TQ-1251)
 
@@ -154,7 +157,7 @@ def test_a_start_given_its_own_port_never_asks_the_app_on_the_configured_one(mon
     fake = types.SimpleNamespace(create_window=lambda *a, **k: types.SimpleNamespace(events=types.SimpleNamespace(closing=None), load_url=lambda u: None,
                                  load_html=lambda h: None), start=lambda f=None: None)
     monkeypatch.setitem(sys.modules, 'webview', fake)
-    monkeypatch.setattr(desktop, 'start_server', lambda port=None: (types.SimpleNamespace(), f'http://127.0.0.1:{port}'))
+    monkeypatch.setattr(desktop, 'start_server', lambda port=None: (types.SimpleNamespace(should_exit=True), f'http://127.0.0.1:{port}'))
     monkeypatch.setattr(desktop, 'stop_server', lambda s: 'clean')
     monkeypatch.setattr(sys, 'argv', ['taskuary-desktop', '--port', '7899'])
     # ...its window never opens, so nothing boots: the 120s wait for a boot hit faulthandler's 120s and the Windows shard died with it
@@ -186,7 +189,11 @@ def test_the_door_refuses_a_process_this_server_started_and_one_that_hides(monke
     assert TOK() in c.get(f'/?k={k}').text
     # ...and a caller on another machine (no connection of this machine's own) is asked for the word in the home, as before
     monkeypatch.setattr(spawn, 'holders', lambda port, to: None)
-    assert set(agent.post('/api/launch-key').json()) == {'challenge'}
+    far = TestClient(server.app, client=('192.0.2.7', 51111), headers={'X-Taskuary-Token': ''})
+    assert set(far.post('/api/launch-key').json()) == {'challenge'}
+    # ...but one on this machine whose connection the OS will not show (the gates' review, 2026-12-05: a table it could not read was let
+    # through as "another machine") is refused: a loopback caller's connection is in this machine's own table
+    assert agent.post('/api/launch-key').status_code == 403
 
 def test_a_process_is_ours_by_its_parents_and_the_one_that_started_us_is_not():
     import os
@@ -197,27 +204,41 @@ def test_a_process_is_ours_by_its_parents_and_the_one_that_started_us_is_not():
 
 def test_an_agents_session_asks_for_no_key_and_link_is_refused_there(monkeypatch, capsys):
     """`taskuary --link` run from inside an agent's session printed an address that signs in as the owner; Taskuary started again from one
-    opened his browser on a keyed page. A session - his own task's too - asks the running server for nothing."""
-    called = []
+    opened his browser on a keyed page. A session - his own task's too - asks the running server for nothing.
+    ...COUNTED ON THIS TEST'S OWN THREAD (CI, macOS and Windows now and then: `not called` failed on two connections to random ports - a
+    server thread an earlier test left running opened them through the patched module): another thread gets the real connection, uncounted."""
+    called, real, me = [], launchkey.http.client.HTTPConnection, threading.current_thread()
     class Conn:
+        def __new__(cls, *a, **k): return object.__new__(cls) if threading.current_thread() is me else real(*a, **k)
         def __init__(self, *a, **k): called.append(a)
     monkeypatch.setattr(launchkey.http.client, 'HTTPConnection', Conn)
-    monkeypatch.setenv('TASKUARY_TASK', '7'); monkeypatch.setenv('TASKUARY_TOKEN', server.cfg['server']['agent_token'])
-    assert launchkey.remote_link('http://127.0.0.1:7795', 'unused') == 'http://127.0.0.1:7795' and not called
-    monkeypatch.setattr(cli, '_busy', lambda h, p: True); monkeypatch.setattr(cli, '_is_taskuary', lambda u: True)
-    monkeypatch.setattr(cli, 'session', lambda: (True, None))                # ...the owner's own task's agent
-    monkeypatch.setattr(sys, 'argv', ['taskuary', '--link'])
-    with pytest.raises(SystemExit) as e: cli.main()
-    assert '--link refused' in str(e.value) and '?k=' not in capsys.readouterr().out and not called
+    # ...such a thread, here on purpose: it opens connections all through the test
+    done = threading.Event()
+    def other():
+        while not done.is_set(): launchkey.http.client.HTTPConnection('127.0.0.1', 9); done.wait(.001)
+    t = threading.Thread(target=other, daemon=True); t.start()
+    try:
+        monkeypatch.setenv('TASKUARY_TASK', '7'); monkeypatch.setenv('TASKUARY_TOKEN', server.cfg['server']['agent_token'])
+        assert launchkey.remote_link('http://127.0.0.1:7795', 'unused') == 'http://127.0.0.1:7795'
+        assert not called
+        monkeypatch.setattr(cli, '_busy', lambda h, p: True); monkeypatch.setattr(cli, '_is_taskuary', lambda u: True)
+        monkeypatch.setattr(cli, 'session', lambda: (True, None))                # ...the owner's own task's agent
+        monkeypatch.setattr(sys, 'argv', ['taskuary', '--link'])
+        with pytest.raises(SystemExit) as e: cli.main()
+        assert '--link refused' in str(e.value)
+        assert '?k=' not in capsys.readouterr().out
+        assert not called
+    finally: done.set(); t.join(5)
 
 SERVER = r'''
 import os, sys, threading, time
 sys.path.insert(0, {root!r})
 import uvicorn
 from taskuary import launchkey, server, spawn
+from tests.waiting import until
 srv = uvicorn.Server(uvicorn.Config(server.app, host='127.0.0.1', port={port}, lifespan='off', log_level='error'))
 threading.Thread(target=srv.run, daemon=True).start()
-while not srv.started: time.sleep(.05)
+assert until(lambda: srv.started, 30)
 print('UP', flush=True)
 # an agent's own command, as this server starts one (spawn) - with every mark of a session taken out of its environment, as one hiding would
 env = {{k: v for k, v in os.environ.items() if k not in launchkey.MARKERS and k != 'TASKUARY_TOKEN'}}
@@ -225,8 +246,7 @@ rc, out = spawn.output([sys.executable, '-I', {client!r}], timeout=60, env=env)
 print('CHILD ' + ' '.join(out.split()), flush=True)
 # ...and one that outlives the command that started it: its parent is gone by the time it asks
 spawn.output([sys.executable, '-I', {starter!r}], timeout=60, env=env)
-end = time.time() + 60
-while not os.path.exists({late!r}) and time.time() < end: time.sleep(.1)
+until(lambda: os.path.exists({late!r}), 60)
 print('LATE ' + (open({late!r}).read().strip() if os.path.exists({late!r}) else 'nothing'), flush=True)
 sys.stdin.readline()
 srv.should_exit = True
@@ -245,7 +265,7 @@ ORPHAN = r'''
 import os, sys, time
 sys.path.insert(0, {root!r})
 from taskuary import launchkey
-time.sleep(1.5)
+time.sleep(1.5)   # the sleep is the point: it asks after the command that started it has ended
 got = launchkey.remote_link({url!r}, {home!r})
 with open({late!r} + '.tmp', 'w') as f: f.write(got)
 os.replace({late!r} + '.tmp', {late!r})
@@ -297,3 +317,18 @@ def test_the_word_in_the_home_is_never_an_agents_to_read():
     for cmd in (f'cat "{d / "0123456789abcdef.word"}"', f'cat "{d}"/*.word', f'cd "{d}" && cat 0123456789abcdef.word'):
         assert readgate.of_command(MemoryStore(), 1, cmd, str(config.home().parent)) == ([], readgate.NEVER), cmd
     assert readgate.judge(MemoryStore(), 1, [str(d / '0123456789abcdef.word')], str(config.home().parent)) == ([], readgate.NEVER)
+
+
+def test_a_demo_never_opens_the_taskuary_already_on_its_port(monkeypatch, capsys, tmp_path):
+    "The owner ran `taskuary --demo` with his own app up: it printed 'already running - opening it' and opened his real app, not the demo."
+    from taskuary import demo
+    monkeypatch.setenv('TASKUARY_HOME', str(tmp_path)); monkeypatch.setenv(demo.FLAG, '')     # ...both put back after: --demo sets them
+    monkeypatch.setattr(cli, '_busy', lambda h, p: p == 7787); monkeypatch.setattr(cli, '_is_taskuary', lambda u: True)
+    opened = []; monkeypatch.setattr(cli, '_open_private', lambda u: opened.append(u))
+    import taskuary.desktop as d; monkeypatch.setattr(d, 'free_port', lambda h: 7799)
+    class Stop(Exception): pass
+    from taskuary import instance; monkeypatch.setattr(instance, 'holder', lambda: (_ for _ in ()).throw(Stop()))
+    monkeypatch.setattr(sys, 'argv', ['taskuary', '--demo', '--port', '7787'])
+    with pytest.raises(Stop): cli.main()
+    out = capsys.readouterr().out
+    assert 'already running' not in out and not opened and '7799' in out

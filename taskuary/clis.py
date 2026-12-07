@@ -15,6 +15,10 @@ from loguru import logger
 # `acp`: how this CLI is launched as an Agent Client Protocol server - the ARGUMENTS, never a
 # boolean, so claude or codex can be added later by pointing a profile at their adapter without
 # touching code. Only native implementations ship with it; see docs/acp-transport.md.
+# ...and what its ACP server needs beside them, as data (agents.acp_launch): `acp_env` its environment, `acp_model_arg` '' where it takes
+# no model on its command line (the session's model option sets it), `mcp_file` where it starts none of the servers session/new hands it
+# (agenttools.acp_servers): the file of its own, under the session's folder, that it reads them from instead - an `mcpServers` object whose
+# ${VAR}s it expands from its own environment (agenttools.own_file). A CLI with neither writes its acts as marks (general.marker_lines).
 KNOWN = [
     {'name': 'claude', 'cmd': 'claude', 'label': 'Claude Code',
      # --dangerously-skip-permissions: headless claude otherwise blocks on approvals forever.
@@ -31,7 +35,9 @@ KNOWN = [
     # and finds it): ~/.gemini/tmp/<sha256 of the project root>/chats, and ~/.cursor/chats/**/<id>.
     # Read from their documentation, not from a machine that ran them - see sessionfiles.
     {'name': 'gemini', 'cmd': 'gemini', 'label': 'Gemini CLI',
-     'args': ['-p', '--yolo'], 'resume_args': ['--resume'], 'acp': ['--acp']},
+     'args': ['-p', '--yolo'], 'resume_args': ['--resume'], 'acp': ['--acp'],
+     # ...its MCP servers start only in a folder it trusts, and a task's own folder is one it was never asked about (gemini 0.62)
+     'acp_env': {'GEMINI_CLI_TRUST_WORKSPACE': 'true'}},
     # Qwen Code 0.23.4: stdin selects headless mode; -p requires a string, so leave it out.
     # Its stream-json uses the assistant/tool/result events already parsed by run_cli.
     {'name': 'qwen', 'cmd': 'qwen', 'label': 'Qwen Code',
@@ -40,13 +46,13 @@ KNOWN = [
     {'name': 'opencode', 'cmd': 'opencode', 'label': 'OpenCode (DeepSeek, GLM, MiniMax)',
      'description': 'Use /connect to add a provider, then /models to choose it. Task execution only; choose another provider for triage and reports.',
      'args': ['run', '--format', 'json', '--auto'],
-     'resume_args': ['--session']},
+     'resume_args': ['--session'], 'acp': ['acp'], 'acp_model_arg': ''},
     # Kimi Code 0.43.1 requires an explicit --prompt string; run_cli supplies it.
     # Print mode already grants tools and rejects --auto/--yolo alongside --prompt.
     {'name': 'kimi', 'cmd': 'kimi', 'label': 'Kimi Code (Moonshot AI)',
      'description': 'Use /login to connect Kimi or Moonshot. Windows requires Git Bash. Task execution only; choose another provider for triage and reports.',
      'args': ['--output-format', 'stream-json'],
-     'resume_args': ['--session']},
+     'resume_args': ['--session'], 'acp': ['acp'], 'acp_model_arg': ''},
     {'name': 'omp', 'cmd': 'omp', 'label': 'Oh My Pi',
      'description': 'Use /login to connect a provider and /model to choose it. Task execution only; triage, reports and stranger-origin work are not supported.',
      'args': ['-p', '--mode', 'json', '--wait-async'], 'resume_args': ['--resume'],
@@ -63,6 +69,9 @@ KNOWN = [
     # --yolo is the approval bypass without which a headless run parks on a prompt forever. Its
     # --json emits Meta's own JSONL event schema, which nothing here parses, so it stays off and
     # the run is read as plain text. POSIX only - see cliinstall.RECIPES.
+    # NO TOOLS OF OURS YET (dev.meta.ai/docs/muse-code, read 2026-12-06): it has `muse acp`, but nothing says it starts the servers session/new
+    # hands it, and the one file it reads servers from is his own settings (~/.config/muse/settings.json `mcp_servers`) - every session of
+    # his, not this one. Wired once one of those is seen to work on a real muse.
     {'name': 'muse', 'cmd': 'muse', 'label': 'Meta Muse Code',
      'args': ['exec', '--yolo']},
     # Cognition's Devin for Terminal - claude's shape (-p is the headless turn), different
@@ -78,7 +87,12 @@ KNOWN = [
     # answers initialize, session/new (an id like 'relieved-radiator') and session/prompt, streaming
     # thought, message and tool_call updates - verified with acp.ACPClient on the owner's box 2026-09-20.
     {'name': 'devin', 'cmd': 'devin', 'label': 'Devin CLI',
-     'args': ['--permission-mode', 'dangerous', '--respect-workspace-trust=false', '-p'], 'acp': ['acp']},
+     # ...but devin 3000.10.21 starts none of the MCP servers its session/new is handed (it says mcpCapabilities http: false, and a stdio
+     # one was never started either - tried 2026-12-06). It reads its folder's own file at session/new and connects, expanding ${VAR} in
+     # url and headers from its environment (verified 2026-12-06); its user-scope file is %APPDATA%\devin\mcp_config.json, every session of
+     # his, so the folder's is the one this session alone reads. It lists a server's tools on demand (mcp_list_tools), not as it opens
+     'args': ['--permission-mode', 'dangerous', '--respect-workspace-trust=false', '-p'], 'acp': ['acp'],
+     'mcp_file': '.devin/mcp_config.local.json'},
 ]
 
 # CLAUDE AND CODEX SPEAK ACP THROUGH AN ADAPTER, not natively (docs/acp-transport.md): an npm package that drives the CLI the
@@ -88,7 +102,8 @@ KNOWN = [
 #   claude  `default`: it asks for every tool the owner's own settings do not already allow (measured: Read, Glob, Bash, Edit,
 #           WebFetch and WebSearch each asked, 2026-11-06). Its other modes answer for us: auto, acceptEdits, bypassPermissions.
 #   codex   `workspace-write`: commands run in Codex's own sandbox without asking, and whatever needs the network or a folder
-#           outside the workspace is blocked and then ASKED for - a push, a fetch, an upload. `agent-full-access` asks nothing.
+#           outside the workspace is blocked and then ASKED for - a push, a fetch, an upload. `agent-full-access` asks nothing. What is
+#           let out of the sandbox is judged as any other command is (presspolicy).
 #           No mode of codex-acp 2.5.0 asks for every command WITHOUT the sandbox, and it sends the mode's policies with each turn, so
 #           CODEX_CONFIG cannot say so either (docs/acp-transport.md). What the sandbox cannot do - launch a browser - it asks Taskuary
 #           for (`taskuary --browser`, browserview.ask_open).
@@ -97,8 +112,16 @@ ADAPTERS = {'claude': {'pkg': '@agentclientprotocol/claude-agent-acp@0.101.0', '
                        'env': {'CLAUDE_CODE_EXECUTABLE': '{cli}'}, 'mode': 'default'},
             # `unnamed_own`: codex-acp names every message of the model by its item id, and sends its OWN lines - Codex's warnings, a turn's
             # terminal error - as a chunk with no id (2.5.0: createWarningEvent, createErrorEvent). Those are kept out of the answer (acp.prompt)
-            'codex': {'pkg': '@agentclientprotocol/codex-acp@2.5.0', 'bin': 'codex-acp',
-                      'env': {'CODEX_PATH': '{cli}'}, 'mode': 'workspace-write', 'unnamed_own': True}}
+            # `rename`: its own command that names a session, answered by the adapter itself (2.5.0: `/rename <name>`; its _session/rename is
+            # only for a JetBrains client) - a session it has no name for is titled after its first turn by a model call of its own, on a model
+            # it names itself (TITLE_MODEL "gpt-5.6-luna"), which an AI card's gateway refuses (agents._acp_open)
+            # `own_mcp`: our server rides CODEX_CONFIG (agenttools.codex_args), not session/new's mcpServers - codex-acp 2.5.0 maps an entry
+            # there to its url and headers alone (toCodexMcpServerConfig), and a call held at his card needs Codex's tool_timeout_sec, which
+            # only its config says; handed both, it starts neither ("the Codex config already defines an MCP server with this name")
+            'codex': {'pkg': '@agentclientprotocol/codex-acp@2.5.0', 'bin': 'codex-acp', 'own_mcp': True,
+                      'env': {'CODEX_PATH': '{cli}'}, 'mode': 'workspace-write', 'unnamed_own': True, 'rename': '/rename {title}',
+                      # `unnested`: its mode where its own sandbox cannot start - inside Taskuary's wall on macOS (sandbox.nests)
+                      'unnested': 'agent-full-access'}}
 
 
 def name_of(cmd: str) -> str:
@@ -106,6 +129,11 @@ def name_of(cmd: str) -> str:
     command or its key, never "claude (on this computer)" beside "Claude Code" on the next screen. A CLI Taskuary does not know is its command."""
     b = _base(cmd or '')
     return next((k['label'] for k in KNOWN if b in (k['cmd'], k['name'])), str(cmd or ''))
+
+def row(cmd: str) -> dict:
+    "The KNOWN row of the CLI `cmd` runs - by its name or command, a path or a .exe alike - {} for one Taskuary does not know."
+    b = {'cursor-agent': 'cursor'}.get(_base(cmd), _base(cmd))
+    return next((k for k in KNOWN if b in (k['name'], k['cmd'])), {})
 
 def acp_adapter(cmd: str) -> dict:
     "The adapter row for a CLI that speaks ACP only through one ({} for every other CLI)."
@@ -203,6 +231,10 @@ READONLY = {'claude': (('--dangerously-skip-permissions',), ('--tools', '', '--d
             # approves reads inside the folder and asks before every write or shell command -
             # and headlessly there is nobody to ask, which is exactly the point.
             'devin': (('--permission-mode', 'dangerous'), ('--permission-mode', 'normal'))}
+# ...and the ones whose floor above takes EVERY tool away, reads included - not a sandbox that still runs read-only commands (codex), nor a
+# mode that is only refused for want of someone to ask (gemini, muse, devin). A stranger's code is read before his Trust only on these
+# (strangerpr): what it reads could otherwise go to the provider, and his files with it.
+TOOLLESS = frozenset({'claude', 'qwen'})
 
 # A STRANGER'S TASK runs in the CLI's own reviewer mode instead of its bypass (spec 2026-10-14). A CLI enters this
 # table only after a live probe shows its reviewer engaging in the argv Taskuary builds; absent means "refuse
@@ -317,6 +349,9 @@ def _require_restricted_mode(cmd: str):
 # no other agent of his reads). The CLI's own memory is off for a chat agent: a skill or a lesson goes through Taskuary's tools.
 # ...and that one is off for EVERY CLI Taskuary starts, not only a chat agent (agents.child_env, terminal.clean_env - 2026-11-12)
 NO_MEMORY = {'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'}
+# ...and Claude's MCP client lets a call of Taskuary's wait as long as his press may take (agenttools.held - its own timeout would cut it short),
+# in the turn that made it: never sent to the background mid-wait (walk 11: Claude Code moves a call silent for 120 s there, its turn going on)
+HELD_CALLS = {'MCP_TOOL_TIMEOUT': str(7 * 24 * 3600 * 1000), 'CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS': '0'}
 HEADLESS_ENV = {'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS': '1', **NO_MEMORY}
 
 

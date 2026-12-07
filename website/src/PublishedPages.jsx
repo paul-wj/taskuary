@@ -12,14 +12,15 @@ import api from "./api.js";
 import { attUrl, fileError, useSave } from "./fileSave.js";
 import { label as btn } from "./buttons.js";
 import { copyText } from "./CopyCorner.jsx";
-import { Md } from "./md.jsx";
+import { FitTable, Md } from "./md.jsx";
 import { useOverlay } from "./overlays.js";
 import { t, translateDescriptor } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
-import { csvRows, fitSvg, outsideLink, SANDBOX, shut } from "./shownPages.js";
-import { deliverables, MEDIA_H, mediaFit } from "./taskOutputs.js";
+import { csvRows, fitSvg, FOLD_LINES, folded, lineCount, outsideLink, SANDBOX, sheetsOf, shut, withSheets } from "./shownPages.js";
+import { deliverables, linesFit, MEDIA_H, mediaFit } from "./taskOutputs.js";
 import "./publishedPages.css";
 import Artifact from "./Artifact.jsx";
+import ExportMenu from "./ExportMenu.jsx";
 import { PictureDialog } from "./PictureView.jsx";
 
 // sandboxed WITHOUT allow-same-origin: the page's scripts run (charts, tabs) but in an opaque origin -
@@ -81,10 +82,10 @@ function SheetPreview({ page }) {
         </div>
       )}
       {head ? (
-        <div className="tq-published-table"><table>
+        <div className="tq-published-table"><FitTable>
           <thead><tr>{head.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
           <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody>
-        </table></div>
+        </FitTable></div>
       ) : <div className="tq-published-note">{t("This sheet is empty.")}</div>}
       {cut && <div className="tq-published-note">{t("The first {cut} are shown - Download it for the whole sheet.", { cut })}</div>}
     </div>
@@ -108,9 +109,9 @@ function DocPreview({ page }) {
   return (
     <div className="tq-published-md" data-tq-doc-preview="">
       {got.blocks.map((b, i) => b.rows ? (
-        <div key={i} className="tq-published-table"><table><tbody>
+        <div key={i} className="tq-published-table"><FitTable><tbody>
           {b.rows.map((r, j) => <tr key={j}>{r.map((c, k) => <td key={k}>{c}</td>)}</tr>)}
-        </tbody></table></div>
+        </tbody></FitTable></div>
       ) : b.heading ? <h3 key={i}>{b.text}</h3> : <p key={i}>{b.text}</p>)}
       {got.more && <div className="tq-published-note">{t("The first {count} parts are shown - Download it for the whole document.", { count: got.max_blocks })}</div>}
     </div>
@@ -122,29 +123,42 @@ function DocPreview({ page }) {
 // a 16:9 frame the card's width with the clip letterboxed in it; one whose shape is not known takes its own as it reads it
 function MediaPlayer({ page }) {
   const [err, setErr] = useState(false), V = isVideo(page) ? "video" : "audio";
-  if (err) return <div className="tq-published-note" data-tq-media-error="">This {V === "video" ? "video" : "sound"} can't play here - Download it to open it in your player.</div>;
+  // ...ITS BOX FROM THE FIRST FRAME (the owner, 2026-12-03: nothing drawn changes size): its own shape where its row says it, else the player's
+  // full height with the clip fitted in - never the size its first frames say once they load; one that cannot play says so in that same box
+  const box = V === "video" ? { display: "block", background: "#000", ...(mediaFit(page)?.media || { width: "100%", height: MEDIA_H, objectFit: "contain" }) } : { display: "block", width: "100%" };
   return (
-    <div className="tq-published-media" data-tq-media={V}>
-      <V controls preload="metadata" src={attUrl(page)} onError={() => setErr(true)} title={page.name}
-        style={V === "video" ? { display: "block", background: "#000", ...(mediaFit(page)?.media || { maxWidth: "100%", maxHeight: MEDIA_H }) } : { display: "block", width: "100%" }} />
+    <div className="tq-published-media" data-tq-media={V} data-tq-box={V === "video" ? box.aspectRatio || box.height : "player"}>
+      {err ? <div className="tq-published-note" data-tq-media-error="" style={V === "video" ? { ...box, background: "none", boxSizing: "border-box" } : undefined}>
+        This {V === "video" ? "video" : "sound"} can't play here - Download it to open it in your player.</div>
+        : <V controls preload="metadata" src={attUrl(page)} onError={() => setErr(true)} title={page.name} style={box} />}
     </div>
   );
 }
 
 export function Preview({ page }) {
-  const [body, setBody] = useState(null), [err, setErr] = useState(""), [big, setBig] = useState(false);
   const sheet = page.preview === "sheet", pdf = isPdf(page), doc = page.preview === "document";
   const picture = isPicture(page) || pdf, text = isText(page);
+  // ...a short text file's words come with its row (outputs.words): drawn whole at once, at the size it keeps - nothing to wait for
+  const own = text && typeof page.text === "string" ? page.text : null;
+  const [body, setBody] = useState(own), [err, setErr] = useState(""), [big, setBig] = useState(false);
   // ...and a file of a kind with no preview (a zip, a .pptx) says so: read as text it drew its raw bytes over the chat
   const media = isMedia(page), none = isOutput(page) && !page.preview && !media;
+  // ...a table or a page of words is as tall as it is (linesFit): its lines' room held while it loads, its own height once it has
+  const table = page.preview === "table" || /csv/.test(type(page)), fits = table ? "table" : /markdown/.test(type(page)) ? "md" : "", fit = fits && linesFit(page, fits);
   React.useEffect(() => {
     if (sheet || doc || media || none) return undefined;
+    if (own != null) { setBody(own); return undefined; }
     let live = true, url = "";
     api.get(page.url, picture ? { responseType: "blob" } : { responseType: "text", transformResponse: (x) => x })
       .then((r) => {
         if (!live) return;
-        if (picture) { url = URL.createObjectURL(pdf ? new Blob([r.data], { type: "application/pdf" }) : r.data); setBody(url); }
-        else setBody(String(r.data ?? ""));
+        if (picture) { url = URL.createObjectURL(pdf ? new Blob([r.data], { type: "application/pdf" }) : r.data); return setBody(url); }
+        const html = String(r.data ?? ""), hrefs = !text && isHtml(page) ? sheetsOf(html) : [];
+        if (!hrefs.length) return setBody(html);
+        // ...its stylesheets, read from its own folder beside it (sheetsOf): one that cannot be read leaves its link, as the page had it
+        const at = (h) => { const u = new URL(h, new URL(page.url, window.location.href)); return u.pathname + u.search; };
+        return Promise.all(hrefs.map((h) => api.get(at(h), { responseType: "text", transformResponse: (x) => x }).then((s) => [h, String(s.data ?? "")], () => [h, null])))
+          .then((got) => { if (live) setBody(withSheets(html, Object.fromEntries(got))); });
       })
       // ...and why, in the server's words: a file moved or deleted says so, never only "could not be read"
       .catch(async (e) => {
@@ -152,32 +166,53 @@ export function Preview({ page }) {
         if (live) setErr(why);
       });
     return () => { live = false; if (url) URL.revokeObjectURL(url); };
-  }, [page.url, page.version, picture, pdf, sheet, doc, media, none]);
+  }, [page.url, page.version, picture, pdf, sheet, doc, media, none, own]);
   if (sheet) return <SheetPreview page={page} />;
   if (doc) return <DocPreview page={page} />;
   if (none) return <div className="tq-published-note" data-tq-no-preview="">{t("There is no preview for this kind of file here - Download it to open it.")}</div>;
   if (media) return <MediaPlayer key={page.url} page={page} />;
-  if (err) return <div className="tq-published-note">{translateDescriptor(err)}</div>;
-  if (body == null) return <div className="tq-published-note"><CircularProgress size={12} /></div>;
+  // Preserve the reserved preview size while text loads, while translating both server errors and app-authored messages.
+  if (text && (err || body == null)) return <TextWait said={err ? translateDescriptor(err) : ""} />;
+  if (err || body == null) return <div className="tq-published-note" {...(fit ? { "data-tq-natural": "", "data-tq-fit-wait": fits, "data-tq-box": fit, style: { height: fit } } : {})}>
+    {err ? translateDescriptor(err) : <CircularProgress size={12} />}</div>;
   // ...THE PAGE ITSELF, fitted to the frame's width - never the viewer's page list beside it (the owner, 2026-11-23: "show the full pdf not with
   // the side bar"); its toolbar stays for zoom, print and download
   if (pdf) return <iframe className="tq-published-frame" title={page.name} src={`${body}#navpanes=0&view=FitH`} />;
   // ...and a press on it opens it larger, to zoom (PictureView)
   if (picture) return <div className="tq-published-picture"><img src={body} alt={page.name} onClick={() => setBig(true)} data-tq-zoomable=""
     style={{ cursor: "zoom-in", ...mediaFit(page)?.media }} /><PictureDialog file={big ? page : null} onClose={() => setBig(false)} /></div>;
-  if (text) return <pre className="tq-published-text">{body.length > 200000 ? `${body.slice(0, 200000)}\n…` : body}</pre>;
-  if (page.preview === "table" || /csv/.test(type(page))) {
+  // ...A TEXT FILE FOLDS AS A VIEW DOES (walk 28, S1: a whole styles.css printed into the chat): its first lines, the rest one press away
+  if (text) return <TextView body={body} held={own == null} />;
+  if (table) {
     const [head, ...rows] = csvRows(body);
     return (
-      <div className="tq-published-table"><table>
+      <div className="tq-published-table" {...(fit ? { "data-tq-natural": "", "data-tq-fit": fit, "data-tq-box": fit, style: { height: fit } } : {})}><FitTable>
         <thead><tr>{(head || []).map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
         <tbody>{rows.slice(0, 500).map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} title={c.length > 40 ? c : undefined}>{c}</td>)}</tr>)}</tbody>
-      </table></div>
+      </FitTable></div>
     );
   }
   return isHtml(page)
     ? <PageFrame title={page.name} html={shut(isImage(page) ? fitSvg(body) : body)} />
-    : <div className="tq-published-md"><Md text={body} /></div>;
+    : <div className="tq-published-md" {...(fit ? { "data-tq-natural": "", "data-tq-fit": fit, "data-tq-box": fit, style: { height: fit } } : {})}><Md text={body} /></div>;
+}
+
+// ...ITS BOX IS ITS LINES (the owner's screenshot, round 35: a 247-line diff folded to 12 stood in the turn's fixed-height file body, a blank
+// band between its last line and "Show all"): the lines and the press are one block at their own height - folded, the lines shown; open, all
+// of them up to the column's scroll height
+// ...AND ITS WAIT IS THAT BLOCK FOLDED (a file long enough to be fetched, not sent with its row, is long enough to fold): its lines' room and
+// its press's, the spinner - or why it could not be read - on its first line
+const TextWait = ({ said = "" }) => <div className="tq-published-textview" data-tq-natural="" data-tq-text-wait="" aria-busy={!said}>
+  <pre className="tq-published-text">{said || <CircularProgress size={12} />}{"\n ".repeat(FOLD_LINES - 1)}</pre>
+  <Button size="small" data-tq-text-fold="" disabled tabIndex={-1} aria-hidden="true" style={{ visibility: "hidden" }}>Show all</Button></div>;
+// ...`held`: its words were read after its frame was drawn - it stands in the room its wait held (TextWait), however few its lines
+export function TextView({ body, held = false }) {
+  const [all, setAll] = useState(false), cut = folded(body) !== body, shown = all ? body.slice(0, 200000) : folded(body);
+  return <div className="tq-published-textview" data-tq-natural="" data-tq-text-view={all || !cut ? "open" : "folded"}>
+    <pre className="tq-published-text" style={held ? { minHeight: FOLD_LINES * 18 } : undefined}>{shown}{shown.length < body.length && "\n…"}</pre>
+    {cut ? <Button size="small" data-tq-text-fold="" aria-expanded={all} onClick={() => setAll((x) => !x)}>
+      {all ? "Show less" : `Show all ${lineCount(body)} lines`}</Button>
+      : held && <Button size="small" data-tq-text-fold="" disabled tabIndex={-1} aria-hidden="true" style={{ visibility: "hidden" }}>Show all</Button>}</div>;
 }
 
 // ...its links open in the owner's browser as any outside link does: the page asks (shownPages.outsideLink), the app opens it
@@ -207,7 +242,7 @@ function FileBox({ file, onClose }) {
     <Dialog open onClose={onClose} maxWidth="lg" fullWidth data-tq-file-dialog={file.path || file.name}>
       <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1, py: 1, fontSize: 15 }}>
         <b style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{file.name}</b>
-        {!file.missing && <Button size="small" disabled={saving} onClick={() => save(file)} data-tq-download="">{t("Download")}</Button>}
+        {!file.missing && <ExportMenu file={file} save={save} data-tq-download="" />}
         <IconButton size="small" aria-label={t("Close")} onClick={onClose}><CloseIcon fontSize="small" /></IconButton>
       </DialogTitle>
       {(saving || error || saved) && <div role="status" className="tq-published-note">{saving ? t("Downloading…") : error || saved}</div>}
@@ -228,7 +263,7 @@ export function FileView({ file: f, onClose }) {
         <div className="tq-published-row">
           <span className="tq-published-name tq-published-file"><b>{f.name}</b><span>{label(f)}{f.size ? ` · ${sizeOf(f.size)}` : ""}</span></span>
           {isText(f) && <CopyFile f={f} />}
-          <Button size="small" href={attUrl(f, true)} title="Save a copy" data-tq-download="" onClick={(e) => { e.preventDefault(); save(f); }}>Download</Button>
+          <ExportMenu file={f} save={save} data-tq-download="" />
           {onClose && <Button size="small" onClick={onClose} title="Put it away">Hide</Button>}
         </div>
         {err && <div className="tq-published-note" data-tq-file-error="">{err}</div>}
@@ -256,8 +291,7 @@ function OutputFile({ file: p, open, onToggle, verb = "" }) {
         {can && <Button size="small" variant={open ? "contained" : "outlined"} disableElevation onClick={onToggle}
           title={t(open ? "Hide the preview" : "Show it here")} data-tq-open={verb ? "" : undefined}>{t(open ? (verb ? "Hide" : "Hide preview") : verb || "Preview")}</Button>}
         {!p.missing && isText(p) && <CopyFile f={p} />}
-        {!p.missing && <Button size="small" href={attUrl(p, true)} title={t("Save a copy")} data-tq-download=""
-          onClick={(e) => { e.preventDefault(); save(p); }}>{t("Download")}</Button>}
+        {!p.missing && <ExportMenu file={p} save={save} data-tq-download="" />}
       </div>
       {p.note && !p.missing && <div className="tq-published-note">{p.note}</div>}
       {err && <div className="tq-published-note" data-tq-file-error="">{err}</div>}
@@ -325,10 +359,7 @@ function PageRow({ p, open, onToggle, verb }) {
         {p.url && verb && <Button size="small" variant={open ? "contained" : "outlined"} disableElevation data-tq-open=""
           onClick={onToggle} title={t(open ? "Hide it" : "Show it here")}>{t(open ? "Hide" : verb)}</Button>}
         {p.url && isText(p) && <CopyFile f={p} />}
-        {p.url && (
-          <Button size="small" href={attUrl(p, true)} title={t("Save a copy")} data-tq-download=""
-            onClick={(e) => { e.preventDefault(); save(p); }}>{t("Download")}</Button>
-        )}
+        {p.url && <ExportMenu file={p} save={save} data-tq-download="" />}
         {p.external_url && (
           <Button size="small" variant="outlined" href={p.external_url} target="_blank" rel="noopener noreferrer"
             endIcon={<OpenInNewIcon sx={{ fontSize: 13 }} />}>{t("Open on claude.ai")}</Button>

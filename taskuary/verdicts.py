@@ -4,7 +4,7 @@ FAILS returns the review to the queue wearing the error, so nothing looks finish
 never left the machine. The corrections feed LEARNED.md (an edit shows how the owner
 writes, a reject what should never have been drafted).
 """
-import contextvars, hashlib, json, re, threading
+import contextlib, contextvars, hashlib, json, re, threading
 from .say import said as _said            # a failure written to the chat is said in his words (say.py)
 from pathlib import Path
 
@@ -53,6 +53,21 @@ def context_moved(store, rv: dict):
         latest = store.last_inbound_in(m['ConversationId']) if m and m.get('ConversationId') else None
         moved = bool(latest and latest.get('MessageId') != rv.get('MessageId'))
     return bool(rv.get('Stale') or moved), latest
+
+
+def stands(store, rv: dict) -> tuple:
+    """`context_moved` for a press: AN AGENT'S CARD GOES ON HIS PRESS, AS SHOWN (the owner, 2026-12-03: what comes in while a card waits is a
+    pending input by the box - he has seen it - "once the card is settled it enters the transcript in its place and the agent hears it";
+    locked rule 2): the first press said "nothing was sent" and the second sent the same words. It is pinned to the thread as it is now, and
+    its agent hears what came in once it is settled (_row_ended). -> (the row, moved, the newest material inbound message)."""
+    moved, latest = context_moved(store, rv)
+    if moved and rv.get('TaskId'):
+        from . import general, operations
+        from .wrapup import agent_drafted
+        if agent_drafted(rv) or general._last_said(store, rv['TaskId'])[0]:
+            store.pin_review_context(rv['ReviewId'], rv['MessageId'], operations.message_revision(store, rv['TaskId']))
+            return store.get_review(rv['ReviewId']) or rv, False, latest
+    return rv, moved, latest
 
 
 def _own_lines(store, rv: dict):
@@ -117,18 +132,21 @@ def _attach(store, rid: int, name: str, data: bytes, actor: str = 'owner', sourc
         raise ValueError('the attempted attachments must be kept while delivery is in progress or unknown')
     name = _safe(name)
     if not data: raise ValueError('that file is empty')
-    from . import outbound
-    if len(data) > outbound.ATTACH_MAX:
+    from . import handsign, outbound
+    # ...a form sign_form filled goes signed: counted, and said on the card, at the size that leaves (handsign.signed)
+    try: size = len(handsign.signed(data) or data)
+    except RuntimeError as e: raise ValueError(str(e))
+    if size > outbound.ATTACH_MAX:
         raise ValueError(f'that file is over {outbound.ATTACH_MAX // (1024 * 1024)}MB, which no mailbox will accept')
     env = _envelope(rv)
     files = [f for f in (env.get('attachments') or []) if f.get('name') != name]
     # ...and one that fits alone but not beside the files already on: refused here, by its name, not at Send with the draft half-made
-    if len(data) + sum(int(f.get('size') or 0) for f in files) > outbound.ATTACH_MAX:
+    if size + sum(int(f.get('size') or 0) for f in files) > outbound.ATTACH_MAX:
         raise ValueError(f'with the files already on this reply it would come to more than {outbound.ATTACH_MAX // (1024 * 1024)}MB, '
                          'which no mailbox will accept - send a link instead')
     path = outbox_dir(rid) / name
     path.write_bytes(data)
-    files.append({'name': name, 'path': str(path), 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+    files.append({'name': name, 'path': str(path), 'size': size, 'sha256': hashlib.sha256(data).hexdigest(),
                   **({'attachment': int(source)} if source else {})})        # a file from the task's own mail: checked again at Send
     env['attachments'] = files
     # ...a file said not attached earlier (refused) is attached now: its line comes off the card
@@ -200,7 +218,16 @@ def content_envelope(row) -> dict:
     return {k: v for k, v in _envelope(row).items() if k not in ('delivery', 'attempted_at', 'attempts')}
 
 
-_RUNNING, _RUNNING_LOCK = set(), threading.Lock()   # action reviews whose act is running right now (one server process per home)
+_RUNNING, _RUNNING_LOCK, _TELLING = set(), threading.Lock(), set()   # action reviews whose act is running right now (one server process per
+# home) - and of them, those whose act failed and whose agent's wake is being decided (decide)
+def pressing(rid) -> bool:
+    """Whether review `rid`'s own press is running now (_claim_act): no other road settles it under that press - it is the press's to mark,
+    once it has run (walk 37: the page its click left greyed it mid-press, and the press that went read back "already replaced")."""
+    return rid in _RUNNING
+def under_way(rid) -> bool:
+    """...and still under way: one whose failure is written (its agent's wake being decided, decide) or that a restart cut (cut_acts) has a
+    state of its own - its card says it, and its agent hears it (events.card)."""
+    return rid in _RUNNING and rid not in _TELLING
 
 
 # AN ACT A RESTART CUT IS SAID ON ITS CARD (the timeline stress round, 2026-11-18): the claim above lives in the process, so the next start drew
@@ -215,6 +242,7 @@ def cut_acts(store) -> list:
         last = store._one("SELECT Action, Actor FROM audit WHERE EntityType='review' AND EntityId=? AND Action IN (?,?) ORDER BY Id DESC LIMIT 1",
                           (r['ReviewId'], ACT_STARTED, ACT_ENDED))
         if not last or last['Action'] != ACT_STARTED: continue
+        with _RUNNING_LOCK: _RUNNING.discard(r['ReviewId'])        # ...its run is over, whatever process held it
         store.review_act_failed(r['ReviewId'], general.ACT_CUT, last['Actor'])
         store.audit('review', r['ReviewId'], ACT_ENDED, 'startup', 'system', {'cut': True})
         out.append(r['ReviewId'])
@@ -268,6 +296,9 @@ def _send_snapshot(store, snapshot):
     env, body = snapshot['envelope'], snapshot['body']
     if demo.enabled(): return demo.pretend_sent(snapshot)             # ...and in the demo nothing does: its Send is played
     if env.get('kind') == 'reply':
+        # ...its task moved to another profile since the mail came in: a new email from that profile's mailbox (outbound.answer_new), the quote
+        # added at the provider's edge - what is kept as what went is what he approved
+        if env.get('moved'): return outbound.answer_new(store, snapshot['message'], body, env)
         return outbound.reply_to_message(store, snapshot['message'], body, to=env.get('to') or None,
                                          cc=env.get('cc'), attachments=env.get('attachments'), **_more(env, 'bcc', 'subject'))
     if env.get('kind') == 'zoho_invoice':
@@ -293,7 +324,9 @@ def _reconcile_snapshot(store, snapshot):
     from . import outbound
     env = snapshot['envelope']
     try:
-        if env.get('kind') == 'reply':
+        if env.get('kind') == 'reply' and env.get('moved'):       # ...checked in the mailbox it left from, as the new email it went as
+            result = outbound.reconcile_outbound(store, outbound.as_new(env, snapshot['message']), snapshot['body'], since=snapshot.get('attempted_at'))
+        elif env.get('kind') == 'reply':
             result = outbound.reconcile_sent(store, snapshot['message'], snapshot['body'], since=snapshot.get('attempted_at'),
                                              to=env.get('to'), cc=env.get('cc'))
         else:
@@ -319,7 +352,7 @@ def _refuses(e):
     return send
 
 
-def _deliver_review(store, rv, final, verb, actor, note=None, cc=None, envelope=None, send_fn=None, anyway=False, bcc=None, subject=None):
+def _deliver_review(store, rv, final, verb, actor, note=None, cc=None, envelope=None, send_fn=None, anyway=False, bcc=None, subject=None, box=None):
     """Claim, send or reconcile, persist the outcome, then settle the task.
 
     Review status stays pending until delivery is confirmed. The durable claim and
@@ -339,15 +372,21 @@ def _deliver_review(store, rv, final, verb, actor, note=None, cc=None, envelope=
     if not outgoing and env.get('kind') != 'reply':
         files = env.get('attachments')
         env = {**(outbound.reply_envelope(store, msg) or {'kind': 'reply'}), **({'attachments': files} if files else {})}
+    # ...AND A TASK MOVED TO ANOTHER PROFILE ANSWERS FROM THAT PROFILE'S MAILBOX (the owner, 2026-11-27): its thread is in a mailbox the task no
+    # longer uses, so the answer is a new email to the same people on the same subject - never a reply sent from the old profile's
+    # - and the card's envelope stays a reply's (`moved`: the mailbox, read again at every press), so moved back it answers in its thread
+    env.pop('moved', None)
+    if not outgoing and outbound.moved(store, rv.get('TaskId'), msg):
+        try: env['moved'] = outbound.reply_box(store, rv.get('TaskId'), msg)
+        except outbound.Fixable as e: send_fn = _refuses(e)
     if cc is not None: env['cc'] = list(cc)
     # ...and BCC and the subject as the card has them (the owner, 2026-11-08: one email card, every field editable, edits go out with Send)
     if bcc is not None: env['bcc'] = list(bcc)
     if subject is not None and ' '.join(str(subject).split()): env['subject'] = ' '.join(str(subject).split())[:200]
-    # a NEW email on a task leaves from the mailbox the task's mail came in on - not the first Outlook card, which sent a
-    # second mailbox's business out under the first one's address. Nothing came in by mail: its profile's own, else send_out's own fallback
-    # as before - and where every mailbox is another profile's the send fails as any send does: kept on its card, with its fix (outbound.new_from)
+    # a NEW email on a task leaves from the one mailbox answer (outbound.from_box) - not the first Outlook card, which sent a second mailbox's
+    # business out under the first one's address; where every mailbox is another profile's the send fails as any send does: kept on its card, with its fix
     if outgoing and not env.get('kind') and str(env.get('channel') or '').lower() == 'email' and not env.get('mailbox'):
-        try: box = outbound.new_from(store, rv.get('TaskId'))
+        try: box = box or outbound.from_box(store, rv.get('TaskId'))      # ...read once for the press (its card's signature read it: leaves_from)
         except outbound.Fixable as e: box, send_fn = None, _refuses(e)
         if box: env['mailbox'] = box
     # ...A FILE THAT CAME ON THE TASK'S MAIL GOES ONLY WHILE THAT MAIL IS STILL THE TASK'S (agenttools.mail_file): checked at the door it was
@@ -380,10 +419,17 @@ def _deliver_review(store, rv, final, verb, actor, note=None, cc=None, envelope=
         finished = store.finish_review_delivery(rid, token, 'sent', receipt=sent)
         if not finished: raise RuntimeError('the provider receipt could not be saved; verify delivery before retrying')
         for m in {rv.get('MessageId'), rv.get('AnswersMid')} - {None}: store.set_message_status(m, 'sent')
+        # ...AND HIS SEND ON A REPLY VOUCHES FOR THE MAIL IT ANSWERS, as his press on an item does (senders.hand_over; walk 2b, 2026-12-07: after
+        # his Send of the reply to her, the task still read "You have not trusted her yet ... Press Trust to start it")
+        from .processing_unread import OWNER_ACTORS
+        from .senders import hand_over
+        if rv.get('TaskId') and actor in OWNER_ACTORS: hand_over(store, int(rv['TaskId']), {rv.get('MessageId'), rv.get('AnswersMid')} - {None}, actor)
         # ...and the letter is on its task as it goes - whom it reached, its thread - not only once its sent-folder copy comes back
+        # ...a moved task's answer as the new email it went as (outbound.as_new): from its new mailbox, a thread of its own
         from .channels import record_sent
+        anew = bool(attempted['envelope'].get('moved'))
         try: record_sent(store, rv, attempted['body'], {**sent, 'to': sent.get('to') or attempted['envelope'].get('to')},
-                             None if outgoing else msg, attempted['envelope'])
+                             None if outgoing or anew else msg, outbound.as_new(attempted['envelope'], msg) if anew else attempted['envelope'])
         except Exception as e: logger.warning(f'review {rid}: the sent letter was not recorded on its task - {e}')
         if attempted['envelope'].get('kind') == 'zoho_invoice':
             from . import invoice_workflow
@@ -413,9 +459,10 @@ def _deliver_review(store, rv, final, verb, actor, note=None, cc=None, envelope=
         except Exception as e: logger.warning(f'review {rid}: the outcome row was not written - {e}')
         # A reply that ASKED them something keeps watching for the answer, even once the task is marked done (asks.py) - and a new mail that
         # did waits for their input - whether it asked is the model's to read, off this thread: the button never waits on it
-        if rv.get('Kind') != 'action':
+        # ...a bulk card's set is watched ONCE, by its run (bulkcard.run): a watch per row was judged 8 times, and the last one written won
+        if rv.get('Kind') != 'action' and not rv.get('Batch'):
             from . import asks
-            new = outgoing or rv.get('Kind') == 'slot'
+            new = outgoing or anew or rv.get('Kind') == 'slot'
             try: asks.watch_reply(store, rv, attempted['body'], to=(_went_to(store, rv, attempted) or list(sent.get('to') or [])) if new else None)
             except Exception as e: logger.warning(f'the reply watch did not start on review {rid}: {e}')
         return {'ok': True, 'status': attempted['status'], 'sent': sent, 'send_error': None,
@@ -474,7 +521,8 @@ def _deliver_review(store, rv, final, verb, actor, note=None, cc=None, envelope=
             if rv.get('TaskId'): store.add_comment(rv['TaskId'], actor, 'human', f'NOT SENT - {error}. The approved text is kept as the draft.')
             store.audit('review', rid, 'delivery_failed', actor, detail={'error': error[:200]})
             return {'ok': not outgoing, 'status': 'pending', 'sent': None, 'send_error': error, 'send_fix': fix, 'delivery': 'failed'}
-        return confirmed(sent)
+        from .chatlog import filing          # ...what went is written whole, then drawn once: the card read again per write of it (the code judge, 2026-12-03)
+        with filing(store, rv['TaskId']) if rv.get('TaskId') else contextlib.nullcontext(): return confirmed(sent)
     finally:
         if not finished:
             # KeyboardInterrupt, cancellation and failed bookkeeping cannot turn an
@@ -531,17 +579,18 @@ def withdraw(store, tid: int, why: str, by: str, which='', keep: int = 0) -> dic
     from . import slots
     from .wrapup import WITHDRAWN
     why, which = ' '.join(str(why or '').split()), ' '.join(str(which or '').split()).casefold().removeprefix('rv')
-    if not why: return {'ok': False, 'why': 'say in one line why the draft no longer answers - what the newest message changed'}
+    if not why: return {'ok': False, 'why': '`why` is empty - one line on what the newest message changed'}
     # ...SEVERAL BY THEIR IDS, as a bulk card is named to its agent ("rv1 + rv2 + ...", cardqueue.says): each taken back, one call for the card
     if re.fullmatch(r'\d+(?:\s*[,+]\s*(?:rv)?\d+)+', which):
         got = [(x, withdraw(store, tid, why, by, x, keep)) for x in dict.fromkeys(re.findall(r'\d+', which))]
         done, bad = [g['review_id'] for _, g in got if g.get('ok')], [f"rv{x}: {g.get('why')}" for x, g in got if not g.get('ok')]
         return {'ok': bool(done), 'review_id': done[0] if done else None, 'review_ids': done, **({'why': '; '.join(bad)[:600]} if bad else {})}
     left = [r for r in unsent(store, tid) if r['rid'] != keep]
-    if not left: return {'ok': False, 'why': 'nothing unsent is waiting on this task, so there is nothing to withdraw'}
+    # ...NONE NAMED IS THE REPLY, PUT DOWN AS NOT NEEDED (one take-back tool, the card-tool design 2026-11-27): reply_not_needed was this call
+    if not which and not keep and (any(r['kind'] in ('draft', 'draft_reply') for r in left) or not left): return not_needed(store, tid, why, by)
     if which.isdigit(): hit = [r for r in left if r['rid'] == int(which)]
     elif which: hit = [r for r in left if which in r['to'].casefold() or which in r['what'].casefold()]
-    else: hit = [r for r in left if r['kind'] in ('draft', 'draft_reply')][:1] or (left if len(left) == 1 and not left[0].get('handed') else [])
+    else: hit = left if len(left) == 1 and not left[0].get('handed') else []
     if len(hit) != 1:
         return {'ok': False, 'why': ('several match - ' if hit else 'name which one - ' if not which else f'nothing unsent matches {which!r} - ') +
                 'give its review id: ' + '; '.join(f"{r['rid']}: {r['what']}" for r in (hit or left))}
@@ -625,14 +674,6 @@ def _settle_task_after_sent_reply(store, rv: dict, actor: str, was_sent: bool):
     # It used to close here past a list of guards (an agent still on it, a newer message, a close-out or skill waiting).
 
 
-def _blanked(text):
-    """The refusal for a draft still holding a slot like "[REASON]" (blanks.py) - None when it can go. `blanks` names them, so
-    the card marks the ones its box holds."""
-    from . import blanks
-    found = blanks.find(text or '')
-    return {'ok': False, 'status': 'pending', 'sent': None, 'blanks': found, 'send_error': blanks.refusal(text)} if found else None
-
-
 def _carried(store, closeout: dict, reply: dict) -> bool:
     """Does the close-out itself carry this reply? A reply to a GitHub PR or issue IS a comment on it, so it goes WITH
     the merge/close the owner approved - not as a separate send that the GitHub card's replies switch refuses (the
@@ -642,7 +683,7 @@ def _carried(store, closeout: dict, reply: dict) -> bool:
     return str((msg or {}).get('Channel') or '').lower() == 'github'
 
 
-def _post_with_closeout(store, closeout: dict, reply: dict, text: str, actor: str, blanks_ok: bool = False) -> dict:
+def _post_with_closeout(store, closeout: dict, reply: dict, text: str, actor: str) -> dict:
     """Post the reply as the comment on the PR/issue the close-out just acted on, and file it as sent."""
     from . import github, proposals
     from .ci import _conn
@@ -654,7 +695,6 @@ def _post_with_closeout(store, closeout: dict, reply: dict, text: str, actor: st
         repo, num = m.group(1), int(m.group(2))
     body = (text or '').strip() or str(reply.get('DraftText') or '').strip()
     if not body: return {'ok': False, 'send_error': 'the reply is empty'}
-    if not blanks_ok and (gap := _blanked(body)): return gap
     envelope = {'kind': 'closeout_comment', 'channel': 'github', 'to': [f'{repo}#{num}']}
     def post(snapshot):
         url = github.comment_issue(_conn(store, repo)['Secret'], repo, num, snapshot['body'])
@@ -668,7 +708,15 @@ def _post_with_closeout(store, closeout: dict, reply: dict, text: str, actor: st
 QUIET = contextvars.ContextVar('verdicts_quiet', default=False)
 
 
-def decide(store, rv: dict, verb_in: str, *a, closes: bool = False, always: bool = False, **kw) -> dict:
+def decide(store, rv: dict, verb_in: str, *a, **kw) -> dict:
+    """_pressed, and a press that failed keeps its claim (pressing) until its agent's wake is decided (general.failed): its card settles once,
+    whole, with whether its agent was told (the code judge, 2026-12-03: kept before the wake, it lacked it for good)."""
+    try: return _pressed(store, rv, verb_in, *a, **kw)
+    finally:
+        if (rid := rv.get('ReviewId')) in _TELLING:
+            with _RUNNING_LOCK: _TELLING.discard(rid); _RUNNING.discard(rid)
+            store._review_changed(rid)
+def _pressed(store, rv: dict, verb_in: str, *a, closes: bool = False, always: bool = False, **kw) -> dict:
     """_decide, and a yes that went wakes the task's agent where its last turn said it waits on that Send (general.follow_up).
     `closes`: Send and close - the task's close, through its one gate, as the send went (out['shut']).
     `always`: his "Always approve this step" on a routine's write card - it runs now, and that step of that routine as saved runs unpressed
@@ -677,10 +725,15 @@ def decide(store, rv: dict, verb_in: str, *a, closes: bool = False, always: bool
     fr = _draft(rv).get('flow_run') if always else None
     if always and (verb_in != 'approve' or not isinstance(fr, dict) or not fr.get('key')):
         return {'ok': False, 'status': rv.get('Status'), 'sent': None, 'send_error': 'only a routine\'s own write step can be always approved - nothing was run'}
+    # ...A LETTER FROM HIS OTHER PROFILE'S MAILBOX MOVES ITS TASK THERE AT HIS SEND (workstreams.moved_by, the owner's OK 2026-11-27): the move
+    # first, as his picker makes it, so the send leaves as the moved task's; one refused before anything went puts it back
+    from . import workstreams
+    was = workstreams.moved_by(store, rv, a[2] if len(a) > 2 else kw.get('actor', 'owner')) if verb_in in ('approve', 'edit') else None
     out = _decide(store, rv, verb_in, *a, **kw)
+    if was is not None and not out.get('ok') and out.get('delivery') not in ('failed', 'unknown', 'sent'): workstreams.set_task(store, int(rv['TaskId']), was, 'taskuary')
     if always and out.get('ok'):
         from . import flow
-        out['always'] = flow.grant(store, fr, a[2] if len(a) > 2 else kw.get('actor', 'owner'))
+        out['always'] = flow.grant(store, fr, a[2] if len(a) > 2 else kw.get('actor', 'owner'), ran=True)
     # ...his answer on a proposed card is written down for the one rule (gate): the same card raised again after his no is refused as his.
     # A held act's own gate writes its own (perform, declined)
     if out.get('ok') and rv.get('Kind') == 'action' and rv.get('TaskId') and verb_in in ('approve', 'edit', 'reject'):
@@ -693,7 +746,9 @@ def decide(store, rv: dict, verb_in: str, *a, closes: bool = False, always: bool
         from . import card
         try: card.went(store, rv)
         except Exception as e: logger.warning(f"rv{rv.get('ReviewId')}: it went, and its to-do was not ticked - {e}")
-    if QUIET.get(): return out
+    # ...and a card a call of its agent waits on is that call's answer (presswait.holding): its press wakes nobody - what came of it is the answer
+    from . import presswait
+    if QUIET.get() or presswait.holding(rv.get('ReviewId')): return out
     if went:
         from . import cardqueue, general, proposals
         actor = a[2] if len(a) > 2 else kw.get('actor', 'owner')
@@ -719,10 +774,13 @@ def decide(store, rv: dict, verb_in: str, *a, closes: bool = False, always: bool
     # ...AND EVERY ONE THAT RAN AND FAILED (general.failed): an act's error, a send that did not go or may have - never a refusal before it
     # ran (stale, a blank, already answered), and never a held turn's steps, whose card tells its agent once for all (shellgate.approve_steps)
     elif verb_in in ('approve', 'edit', 'merge_anyway', 'close_pr') and rv.get('TaskId') and (out.get('act_failed') or out.get('delivery') in ('failed', 'unknown')):
-        from . import demo, general, shellgate
-        if not demo.enabled() and shellgate._batch.get() is None:
+        from . import cardqueue, demo, general, shellgate
+        # ...a failed tab stays on its card, with the way past it, and the set is one action card for waking (locked rule 3): while another of
+        # its tabs waits nobody is woken - the press that settles the set owes the failure its one wake (_row_ended: unheard_failures)
+        if not demo.enabled() and shellgate._batch.get() is None and not cardqueue.tabs_wait(store, rv):
             try:
-                if general.failed(store, rv['TaskId'], rv['ReviewId'], a[2] if len(a) > 2 else kw.get('actor', 'owner')): out['told'] = True
+                if general.failed(store, rv['TaskId'], rv['ReviewId'], a[2] if len(a) > 2 else kw.get('actor', 'owner'),
+                                  also=cardqueue.unheard_failures(store, rv['TaskId'])): out['told'] = True
             except Exception as e: logger.warning(f"rv{rv.get('ReviewId')}: the agent was not told it failed - {e}")
     # ...HIS NO NEVER WAKES THE AGENT (the owner, 2026-11-26: a click on a card wakes its agent only where it failed or the agent has something
     # to do next - Dismiss on two posts of three woke it twice, and it wrote under the one still waiting): it is on its card, and its card's
@@ -742,8 +800,21 @@ def _row_ended(store, tid: int, actor: str) -> str:
     waits, and where no such yes went unheard."""
     from . import card, cardqueue, general
     if not cardqueue.row_over(store, tid): return ''
+    # ...and the tabs of a set that failed while another still waited are owed theirs, all in the one wake (cardqueue.tabs_wait)
+    # ...and so are its tabs he pressed for the browser meanwhile (proposals.via_browser): the agent posts them now, in the same one wake
+    if (bad := cardqueue.unheard_failures(store, tid)):
+        f = next((r for r in bad if card.failed(r)), None)
+        return general.failed(store, tid, f['ReviewId'], actor, also=bad) if f else general.hands_over(store, tid, bad, actor)
     owed = next((r for r in cardqueue.unheard(store, tid) if card.carries_on(r, store)), None)
-    return general.approved(store, tid, '', '', actor, review=owed['ReviewId']) if owed else ''
+    if owed: return general.approved(store, tid, '', '', actor, review=owed['ReviewId'])
+    # ...and a word of Taskuary's that wakes it, kept while the cards waited (events.note `wake`: his I'm done on a page)
+    from . import events
+    if events.wake_owed(store, tid): return general.to_agent(store, tid, '', actor, pressed=True)
+    # ...and what came in while the cards waited, kept by the box (ingest.asked, 'card'): heard now, by the one wake
+    if events.came_under(store, tid): return general.to_agent(store, tid, '', actor, pressed=True)
+    # ...and nobody woken, the browser its last turn left under the cards closes (browserview.row_over)
+    from . import browserview
+    browserview.row_over(store, tid); return ''
 
 
 def _reply_waiting(store, tid):
@@ -770,8 +841,10 @@ def in_words(got, n: int = 300) -> str:
             elif isinstance(o, str) and o.startswith(('http://', 'https://')) and o not in found: found.append(o)
         walk(j)
         return ' '.join(found)
+    # ...and where the act's link is named (proposals._ran's `link`), that one line stands for its raw address and its rows
+    skip = ('url', 'output') if got.get('link') else ()
     return ', '.join(f"{str(k).replace('_', ' ')}: {' '.join(str(name(w)).split())}" for k, v in got.items()
-                     if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(w := rows(v)).strip())[:n]
+                     if k not in skip and isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(w := rows(v)).strip())[:n]
 
 
 def _went_to(store, rv: dict, attempted: dict) -> list:
@@ -833,10 +906,9 @@ def saved_for(store, rv: dict) -> bool:
 
 
 def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = None,
-           actor: str = 'owner', learn_async=None, cc: list = None, reply_text: str = None, anyway: bool = False, fields: dict = None,
-           blanks_ok: bool = False, bcc: list = None, subject: str = None) -> dict:
-    """Land one verdict on a pending review. learn_async(fn, *args) defers the learning
-    call (the API hands FastAPI's background task runner in); None runs it inline.
+           actor: str = 'owner', cc: list = None, reply_text: str = None, anyway: bool = False, fields: dict = None,
+           bcc: list = None, subject: str = None) -> dict:
+    """Land one verdict on a pending review.
 
     `cc` loops somebody in on this answer. Replies get the list chosen at approval; a new outbound
     email starts with the list deliberately saved in its delivery envelope, which remains visible
@@ -845,7 +917,7 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
     `reply_text` on a close-out is ONE press for the task's last two acts (the owner, 2026-09-27: "shouldn't we
     combine this? meaning reply on close?"): the merge/close runs first, and only when it succeeded does the task's
     pending reply go out with this text - a refused merge sends nothing. Each lands through its own verdict below."""
-    from . import learning, outbound
+    from . import outbound
     reviewed = rv
     store.recover_review_deliveries(rv['ReviewId'])
     rv = store.get_review(rv['ReviewId']) or rv
@@ -861,8 +933,9 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
     from . import proposals
     # ...but HIS TRY AGAIN on a card whose press failed where a second try could get past it (proposals.retryable): it waits again, once,
     # and is pressed as any card is - with the words he left on it
-    if verb_in == 'approve' and proposals.retryable(store, rv) and store.review_try_again(rv['ReviewId']):
-        rv = store.get_review(rv['ReviewId'])
+    if verb_in == 'approve' and proposals.retryable(store, rv) and (again := store.review_try_again(rv['ReviewId'])):
+        # ...on the new card at the chat's foot where the chat moved past this one (store.review_try_again): the card he pressed it on is that one
+        rv, reviewed = store.get_review(again), reviewed if again == rv['ReviewId'] else store.get_review(again)
         if final_text is None: final_text = his_edit(rv).get('text')
         if fields is None: fields = his_edit(rv).get('fields') or his_edit(rv).get('words')
     # ...nor one it moved past that no agent has heard yet (written_past): greyed on every surface from the moment the input came
@@ -883,24 +956,16 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
         from . import proposals
         from .card import pending as pending_card
         co = pending_card(store, rv['TaskId'], 'closeout')
-        if co: return decide(store, co, 'approve', None, note, actor, learn_async, cc,
-                             reply_text=final_text if (final_text or '').strip() else '', blanks_ok=blanks_ok)
+        if co: return decide(store, co, 'approve', None, note, actor, cc,
+                             reply_text=final_text if (final_text or '').strip() else '')
     if reply_text is not None and rv.get('Kind') == 'action' and verb_in in ('approve', 'edit', 'close_pr', 'merge_anyway'):
-        # ...and a reply still holding a blank stops the press BEFORE the merge: "Done on GitHub, but the reply was not sent" over a
-        # [REASON] left in it is half an act the owner never meant (blanks.py, the owner, 2026-10-30)
-        if rv.get('TaskId'):
-            if waiting := _reply_waiting(store, rv['TaskId']):
-                from . import signatures
-                typed = signatures.unsigned(reply_text, signatures.for_review(store, waiting)).strip()
-                gap = None if blanks_ok else _blanked(reply_text if typed else waiting.get('DraftText'))
-                if gap: return gap
-        out = decide(store, rv, verb_in, final_text, note, actor, learn_async)
+        out = decide(store, rv, verb_in, final_text, note, actor)
         if not out.get('ok') or not rv.get('TaskId'): return out
         if reply := _reply_waiting(store, rv['TaskId']):
             from . import signatures         # the signature alone in the box is no reply text: the filed draft goes, as with an empty box
             if not signatures.unsigned(reply_text, signatures.for_review(store, reply)).strip(): reply_text = ''
-            sent =(_post_with_closeout(store, rv, reply, reply_text, actor, blanks_ok) if _carried(store, rv, reply)
-                    else decide(store, reply, 'approve', reply_text, None, actor, learn_async, cc, blanks_ok=blanks_ok))
+            sent =(_post_with_closeout(store, rv, reply, reply_text, actor) if _carried(store, rv, reply)
+                    else decide(store, reply, 'approve', reply_text, None, actor, cc))
             out['reply'] = sent
             if not sent.get('ok'): out['send_error'] = f"Done on GitHub, but the reply was not sent: {sent.get('send_error') or 'it was refused'}"
         return out
@@ -928,7 +993,7 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
     # the phone road land through this one door, so neither can send yesterday's wording
     if (verb_in in ('approve', 'edit') and rv.get('Kind') != 'action' and rv.get('TaskId')
             and rv.get('DeliveryState') not in ('unknown', 'sending')):
-        moved, _latest = context_moved(store, rv)
+        rv, moved, _latest = stands(store, rv)
         if moved:
             if not rv.get('Stale'): store.mark_review_stale(rid)
             return {'ok': False, 'status': 'pending', 'sent': None, 'stale': True,
@@ -958,7 +1023,7 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
         # the signature is an empty box, the owner's words are compared with the draft above it, and what goes is what the box held -
         # signing again here put the block under his own "Thanks, Alex" (2026-11-17)
         from . import signatures
-        sig = signatures.for_review(store, rv)
+        sig = signatures.for_review(store, rv, box=(box := outbound.leaves_from(store, rv)))
         if sig and (final_text or '').strip() and not signatures.unsigned(final_text, sig).strip(): final_text = ''
         if sig and not (final_text or '').strip() and not signatures.unsigned(rv.get('DraftText'), sig).strip():
             return {'ok': False, 'status': 'pending', 'sent': None, 'empty': True,
@@ -966,9 +1031,9 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
         final = final_text if (final_text or '').strip() or (cal and final_text is not None) else rv.get('DraftText')
         bare = lambda t: signatures.unsigned(t, sig).strip()
         verb = 'edit' if bare(final) != bare(_drafted(rv)) else 'approve'
-        if final is not None: final = signatures.as_sent(store, rv, final)     # ...an email as plain text (chatformat.plain_text)
+        if final is not None: final = signatures.as_sent(final, sig, bool(sig) or signatures.is_email(store, rv))     # ...an email as plain text (chatformat.plain_text)
     else:
-        final, verb = None, verb_in
+        final, verb, box = None, verb_in, None
     # a PROPOSAL is not a draft reply: approving it RUNS the action the agent asked for
     # (proposals.execute re-validates - the approval never grants the permission), and
     # nothing is ever sent to a sender for it
@@ -981,7 +1046,8 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
         # ...a read let in runs nothing in that folder, so it never waits on the turn (readgate)
         if verb in ('approve', 'edit') and proposals._action(rv) == 'shell_act' and (p_ := json.loads(rv.get('DraftText') or '{}') or {}).get('command'):
             from . import shellgate
-            if (busy := shellgate.mid_turn(store, rv['TaskId'], p_.get('sid'))):
+            from . import presswait          # ...a call that waits for this press is the turn: his press is what it waits on
+            if not presswait.live(p_.get('wait')) and (busy := shellgate.mid_turn(store, rv['TaskId'], p_.get('sid'))):
                 return {'ok': False, 'status': 'pending', 'sent': None, 'busy': busy, 'send_error': busy}
         # ...AN ACT ON A NETWORK NOT CONNECTED runs nothing (the walk, 2026-11-18): Post to LinkedIn on a card never connected went out to LinkedIn
         # and came back in developer words, the card set aside. Refused before it runs, in the card's own Connect words; the card waits with its Connect
@@ -991,13 +1057,17 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
                     'send_error': f"{fix['says']} - press {fix['label']} on this card first. Nothing was sent."}
         if not _claim_act(store, rid): return _act_busy(store, rid)   # every verb: a No over a running Yes would mark a merged pull request rejected
         runs = verb in ('approve', 'edit', 'merge_anyway', 'close_pr')
-        if runs: store.audit('review', rid, ACT_STARTED, actor)      # ...and written down before it runs, so a restart under it is known (cut_acts)
+        if runs:
+            store.audit('review', rid, ACT_STARTED, actor)      # ...and written down before it runs, so a restart under it is known (cut_acts)
+            # ...AND SAID ON ITS CARD AS IT STARTS (eval round 2, both engines: a held Submit pressed after a restart opened its page again first,
+            # and its card stood lit 18 s until the act came back): the claim is the card's `pressed` (card.state_of), told to every surface now
+            store._review_changed(rid)
         try:
             if verb == 'close_pr':
                 try: out = proposals.close_pr(store, rv, actor)
                 except Exception as e:
                     store.add_comment(rv['TaskId'], 'taskuary', 'agent', f'Closing the pull request did not go: {_said(e)}')   # Taskuary's line, never his
-                    store.review_act_failed(rid, str(e), actor)
+                    _TELLING.add(rid); store.review_act_failed(rid, str(e), actor)
                     return {'ok': False, 'status': 'pending', 'sent': None, 'send_error': str(e)[:300], 'act_failed': True}
                 if not store.decide_review(rid, 'rejected', None, actor, 'closed the pull request without merging'): return _delivery_busy(store, rid)
                 proposals.settle(store, rv, 'approve', actor)       # answered, like a merge - the task stays open for Mark done
@@ -1011,8 +1081,13 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
                     # would work - a timeout, the far side down or over its limit; what it refused is its agent's to get round): the failed
                     # card keeps his words and lights Try again (proposals.retryable). The try that fails too is over, as any other failure
                     ran = getattr(e, 'ran', False) and not isinstance(e, proposals.ChecksRed) and proposals._action(rv) not in proposals.CLOSEOUT
-                    again = ran and proposals.passing(e) and not rv.get('ActRetry')
-                    store.review_act_failed(rid, str(e), actor, retry=again)     # the card says it after a reload, and its agent hears it (general.failed)
+                    # ...AND ONE ITS CONNECTION REFUSED (a 401: the token expired, walk 28) is past once he reconnects: its connection reads
+                    # signed out (connectorcatalog.signed_out), so the card draws Connect beside its Try again (server: the cards' `connect`)
+                    from .say import _status
+                    auth, cid = ran and _status(e) == 401, str(proposals._draft(rv).get('connector_id') or '')
+                    if auth and cid.isdigit(): store.touch_connector(int(cid), error=str(e) if _status(RuntimeError(str(e))) == 401 else f'401 Unauthorized - {e}')
+                    again = ran and (proposals.passing(e) or auth) and not rv.get('ActRetry')
+                    _TELLING.add(rid); store.review_act_failed(rid, str(e), actor, retry=again)     # the card says it after a reload, and its agent hears it (general.failed)
                     if again and proposals.left(rv, final, fields):
                         typed = str(final or '').strip()
                         store.hold_review_edit(rid, {**his_edit(rv), **({'text': typed} if typed and not typed.startswith('{') else {}), **({'fields': fields} if fields else {})})
@@ -1021,7 +1096,10 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
                     # refusal before it ran (the owner's own edit, a switch off, ChecksRed) has its own way on: those still wait
                     # ...WITH HIS WORDS ON IT (the owner, 2026-11-26: a post he had edited failed, and its card read as the agent wrote it):
                     # what he pressed is what the card keeps, and what its agent is told failed (cardqueue._words)
-                    if ran:
+                    # ...AND A TAB'S IS OVER EITHER WAY (locked rule 3: a tab that cannot finish on its card moves on to its agent at once):
+                    # refused before it ran - his Try again met a connection now signed out - it is handed on, so its card no longer waits
+                    from . import cardqueue
+                    if ran or cardqueue.is_tab(store, rv):
                         store.decide_review(rid, 'superseded', proposals.left(rv, final, fields), actor, proposals.FAILED_NOTE)
                     return {'ok': False, 'status': (store.get_review(rid) or {}).get('Status') or 'pending', 'sent': None, 'send_error': str(e)[:300], 'act_failed': True,
                             **({'retry': True} if again else {}),
@@ -1040,16 +1118,11 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
             proposals.settle(store, rv, verb, actor)
             return {'ok': True, 'status': VERB2STATUS[verb], 'sent': None, 'send_error': None}
         finally:
-            _RUNNING.discard(rid)
+            if rid not in _TELLING: _RUNNING.discard(rid)
             if runs: store.audit('review', rid, ACT_ENDED, actor)
-    # A BLANK LEFT IN IT (the owner, 2026-10-30): "[REASON]" went out as written. The one door refuses it, so the phone and the
-    # assistant meet the same "Fill in [REASON] first" the Send button does - nothing is decided, the draft stays as it is
-    # ...but a send already attempted is checked as attempted (Check delivery), its text frozen - never a new refusal over it
-    # ...and the owner's own Send anyway (`blanks_ok`, the owner 2026-11-08: the press asks once, "This still has [ROOM]. Send anyway?") goes
-    if verb in ('approve', 'edit') and not blanks_ok and rv.get('DeliveryState') not in ('unknown', 'sending') and (gap := _blanked(final)): return gap
     deliver = _envelope(rv)
     if (final or (cal and verb in ('approve', 'edit'))) and (rv.get('MessageId') or deliver):
-        result = _deliver_review(store, rv, final, verb, actor, note, cc, anyway=anyway, bcc=bcc, subject=subject)
+        result = _deliver_review(store, rv, final, verb, actor, note, cc, anyway=anyway, bcc=bcc, subject=subject, box=box)
         if not result.get('ok') or result.get('send_error'): return result
         sent, send_err = result.get('sent'), None
         # A confirmed edit still teaches the owner's voice below.
@@ -1074,20 +1147,13 @@ def _decide(store, rv: dict, verb_in: str, final_text: str = None, note: str = N
     if result is None and verb in ('approve', 'edit') and rv.get('TaskId') and not send_err:
         _settle_task_after_sent_reply(store, rv, actor, False)
     store.audit('review', rid, verb, actor, detail={'kind': rv.get('Kind'), 'sent': bool(sent)})
-    from .episodes import personal as _personal
-    m0 = (store.get_message(rv['MessageId']) if rv.get('MessageId') else None) or {}
-    # ...a draft to someone in a PERSONAL workstream teaches neither voice nor memory (the owner, 2026-11-01)
-    if verb in ('edit', 'reject', 'no_reply') and not cal and not _personal(store, {'tid': rv.get('TaskId')}, m0):   # a calendar note's one line teaches no voice
-        m = m0
-        # an EDIT's note is about the wording - it goes to STYLE.md as a writing instruction (PW-061); a rejection's
-        # or no-reply's note is about whether a reply was owed at all, which is triage's to learn
-        if verb == 'edit' and note:
+    # ...A CORRECTION TEACHES BY THE BACKGROUND REFLECTION: his verdict is one of his episodes (episodes.own_verdicts - the draft against what
+    # went, his note), which learning.reflect reads; the press asks no model (the code judge, 2026-12-03: a Dismiss built one). An EDIT's note is
+    # about the wording: STYLE.md takes it (PW-061), never from a draft to someone in a PERSONAL workstream (the owner, 2026-11-01)
+    if verb == 'edit' and note and not cal:
+        from .episodes import personal
+        if not personal(store, {'tid': rv.get('TaskId')}, (store.get_message(rv['MessageId']) if rv.get('MessageId') else None) or {}):
             from . import responder
             try: responder.style_feedback(store, note, actor)
             except Exception as e: logger.warning(f'style feedback not saved: {e}')
-        ev = (f"rv{rid}: owner verdict '{verb}' on a drafted reply to \"{(m.get('Subject') or rv.get('Kind') or '')[:80]}\" "
-              f"from {m.get('FromEmail') or '?'}" + (f"; their note: {note[:200]}" if note and verb != 'edit' else ''))
-        if verb == 'edit': ev += f"\nDRAFT:\n{(_drafted(rv) or '')[:700]}\nSENT INSTEAD:\n{(final or '')[:700]}"
-        if learn_async: learn_async(learning.learn_from, store, ev, f'rv{rid}')
-        else: learning.learn_from(store, ev, f'rv{rid}')
     return result or {'ok': True, 'status': VERB2STATUS[verb], 'sent': sent, 'send_error': None}

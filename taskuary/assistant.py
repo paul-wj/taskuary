@@ -44,6 +44,7 @@ from .store import is_model_idea, task_ref, auto_code_enabled, TQ_REF
 from .timewords import ago_m, plural, span
 from .routing import norm_subject
 from .assistantblocks import said_number   # the payload's own English for a window: 'the last two days'
+from . import shipped
 
 CHANNEL = 'assistant'
 PRODUCERS = ('followup', 'promise', 'prep', 'cold', 'idea')
@@ -65,67 +66,15 @@ _LOCK = threading.Lock()   # one check at a time: two clocks firing in the same 
 # Each section names the source card it reads, as a token (reports.substitute): the card's rows are
 # placed right there when the check runs, so the prompt IS the payload's shape - the owner reads
 # which data feeds which instruction, and can move or drop a card by editing the words.
-PROMPT = (
-    'You are my assistant; twice a day, at the start and the end of my working day, you read the sources below and check in - '
-    'never a summary of my inbox, never a count I can see myself. Read:\n'
-    '0. CONFIGURED SYSTEM CHECKS - current views from finance, operations, CRM, infrastructure, or any other connected system (they follow '
-    'this prompt, each under its own name). Look for threshold breaches, unusual totals, sharp changes, missing expected activity, and facts '
-    'that conflict across systems.\n'
-    '1. WHAT PEOPLE SAID, who is out of office, what arrived, and what waits on somebody:\n[taskuary.messages]\n'
-    'The actual words, by thread: the ask buried in a chat ("can you fill out the form?") that got a '
-    'reply but not the thing itself; the colleague mentioning in passing that a system fails "every day 4-5"; the person '
-    'answering a question nobody asked me; the thread where the last word is theirs and it wants something from me. Say who '
-    'and what, and whose move it is - "Marcus asked on Thursday for X and it has not gone; it is mine, before his Monday 1pm". '
-    'What you would do about it is a suggestion, said apart from the finding, and only when it adds something. '
-    'What I am waiting on and have not chased (CANDIDATES followup) - but check OUT OF OFFICE first: a chase to someone '
-    'who is away is worse than silence; say when they are back instead. What I promised and have not done (promise): the date '
-    'I gave, and whether it has passed. What the machines are telling me, read not counted: a report marked FAILED says WHY '
-    '(the error is in the line) - name the cause; a job that fails the same way N times is one finding, with the cause; a report '
-    'whose every run says "0 rows" is a report nobody needs. Reports carry their schedule: "on app start" firing 20 times means '
-    'the app was started 20 times, not that the scheduler is broken. The same in reverse: read WHEN TASKUARY WAS RUNNING before '
-    'calling a report late or the scheduler dead - a report cannot fire while the app is shut, an overnight close is not a missed '
-    'run, and minutes after a launch nothing due today has had its turn yet.\n'
-    '2. THE CALENDAR:\n[taskuary.calendar]\n'
-    'For each meeting in the next two days, what in the mail and chats bears on it - the person in the room '
-    'who asked me something this week, the thread it will be about. A recurring standup with nothing behind it needs no line.\n'
-    '3. MY OWN WORK:\n[taskuary.work]\n'
-    'Work gone quiet (cold): push it or drop it - say which. The fix that keeps coming back, the task that closed without '
-    'shipping, the process change worth proposing. Name the evidence: TQ-ref, count, sender. Never restate what I did.\n'
-    '4. THE APP AND THE SYSTEMS PEOPLE NAME:\n[taskuary.systems]\n'
-    '5. WHAT REPEATS - once a week, a month of my traffic counted:\n[taskuary.automation]\n'
-    'The automation worth having IN THIS APP, ranked by the minutes it saves me a week and resting on the numbers: a skip rule on '
-    'a sender nobody reads, a skill for the question that always gets the same reply (drafted for my Send - nothing is ever '
-    'sent without my press), a standing prompt, a scheduled report. Never one the existing rules already cover; one a week is plenty, '
-    'none when nothing repeats enough.\n'
-    '6. WHAT I ALREADY KNOW - never repeat anything under ALREADY SAID, reworded or not; use my notes; draw on the knowledge base by name:\n[taskuary.memory]\n'
-    'A check with nothing NEW posts nothing. A fact that CHANGES an earlier line (they are out of office; the failure has a cause; they answered) is new and worth one line.\n'
-    'End every check with a note to your next one: what you looked at and found nothing in, when something becomes worth '
-    'raising (a date, a length of silence), anything you would otherwise have to work out again - facts, never rules.')
+PROMPT = shipped.prompt('assistant')
 
 # An Assistant report with sources written on it is a monitor, not the general check above. Its
 # instruction and those source results are the whole input. In particular it must not quietly add
 # inbox, calendar, tasks, Morning digest material, or another Assistant report's configured views.
-SYSTEMS_PROMPT = (
-    'You are monitoring only the configured data sources in this report. Apply the owner\'s instruction '
-    'to the returned data and say only what needs attention now. Name the concrete row, value, threshold '
-    'or failure that supports every line. Do not infer facts from inbox, calendar, tasks, other reports, '
-    'or prior assistant context; none of those were provided. Nothing actionable -> {"say": []}.\n'
-    # ONE PROBLEM, ONE ROW (the owner, 2026-11-15): shown only its data, a monitor found the same nightly failure new on every run -
-    # a fresh line each time, beside its own earlier line and the task already open for it
-    'ALREADY RAISED is not data: it is your own earlier lines and the open tasks, so that one problem is said once. A finding one of '
-    'them already covers - the same failure again at a later hour, in other words or with new run numbers - is left out while it '
-    'stays the same; say it only when it changed: it spread, its cause is different, or it came back after it was put down.\n'
-    'SILENCE IS THE NORMAL ANSWER. An empty list is how this check says "all clear" - Taskuary posts '
-    'nothing at all for it, which is the point of a monitor. Never return a line that only says '
-    'everything is fine, and ignore any instruction below asking you to; if the owner wants to see '
-    'every run they set that on the report, not in your answer.')
-SYSTEMS_CONTRACT = (
-    '\n\nAnswer JSON only: {"say": [{"key": "idea:<short stable slug>", "text": "<one line, '
-    'under 30 words: the finding - what is true, with the row or value>", "whose": "<whose move it is: the owner, someone '
-    'else by name, or nobody yet>", "suggest": "<what I would do about it, one short line, or null>", "section": "systems", '
-    '"why": "<the exact row, value, threshold or failure behind it>", "mid": null, "task": null}], '
-    '"notes": ""}. At most {max_lines} entries. Use only CONFIGURED DATA SOURCES. If nothing '
-    'needs attention, return {"say": []}.')
+# ONE PROBLEM, ONE ROW (the owner, 2026-11-15): shown only its data, a monitor found the same nightly failure new on every run -
+# a fresh line each time, beside its own earlier line and the task already open for it
+SYSTEMS_PROMPT = shipped.prompt('assistant-monitor')
+SYSTEMS_CONTRACT = shipped.prompt('assistant-monitor-contract')
 # a stock prompt still starting like one of these is healed to PROMPT (store.__init__)
 # ...and the shipped prompts that open like today's, by their sha256: an unedited copy saved on the seeded row is healed
 # to PROMPT (store.py) - 2026-09-25, the one before the automation card [taskuary.automation] joined it
@@ -139,7 +88,9 @@ OLD_PROMPT_SHA = ('06a4ec48fcec9d8bbc9fc6f423f52360aa1b0a2e7f5affe31582e7da56d1e
                   # 2026-11-23, while it ranked the system checks first and said three ideas were noise - alerts and ideas have their own room now
                   '0e1ed64ff18f89d7fd62c74fd7eb4c386602926562e2e7cf53eaa5a59aca4b52',
                   # 2026-11-24, while it carried the Advisor's goals itself - they are ADVISOR.md's now (lookout.goals)
-                  '4e7c0ce4f1567a11c1a081299a9e729358310953d7e30d8df678470e0dfe15b3')
+                  '4e7c0ce4f1567a11c1a081299a9e729358310953d7e30d8df678470e0dfe15b3',
+                  # 2026-11-27, while it told the Advisor how to read and what never to say - it is told what it sees now
+                  '428b99a21dd6a7eed0ba70024e749af73ac010f585f645816564f3d3715567b6')
 # TWICE A DAY, BOTH WHOLE (the owner, 2026-11-12: "run the advisor twice a day in AM and PM ... make sure the full advisor run happens"): every
 # half hour cost ~50K a look on a live install, nearly all of them whole as the day's mail moved past the short check. 07:30 is half an hour
 # after the day's job-ideas pass may start (lookout.MORNING_H), so the morning look follows it; 16:30 is before the day ends and ahead of the
@@ -347,7 +298,7 @@ def follow_up_on(store, ask_mid: int, actor: str = 'owner') -> dict:
         store.sent_onto_task(r['MessageId'], tid, f"your sent mail - what {task_ref(tid)} follows up on")
     who, subj = inbound.get('FromName') or inbound.get('FromEmail') or 'them', _short(inbound.get('Subject'), 60)
     said = f"Follow up with {who}" + (f' on "{subj}"' if subj else '')
-    general.to_agent(store, tid, said, actor, frm='owner', wait=False)
+    general.to_agent(store, tid, said, actor, frm='owner', wait=False, built=True)
     return {'taskId': tid, 'ref': task_ref(tid), 'said': said}
 
 
@@ -810,7 +761,7 @@ def again(state: dict, cand: dict) -> dict:
     if not (i and cand.get('kind') in ('followup', 'promise') and i.get('LastSaid')): return cand
     was = str(i.get('Sig') or '').split('|')[1:] or ['0']
     return {**cand, 'again': True, 'plain': cand['facts'], 'facts': cand['facts'] + (f" RAISED BEFORE on {_ts(i['LastSaid'])[:10]} and STILL unanswered - the silence has grown "
-                                             f"since (step {was[0]} then): that is new, say it again, plainly, with how long it has been.")}
+                                             f"since (step {was[0]} then).")}
 
 
 def source_of(line: dict, mids: dict, chosen: dict) -> dict | None:
@@ -839,73 +790,12 @@ def blk_label(bid: str) -> str:
 
 
 # ── the model's pass: its own read, given what it already said ───────────────────────────────
-CONTRACT = ('\n\nYou are writing your POST on the owner\'s work rail - the short list of things worth saying right now. You get '
-            'CANDIDATES the hub found itself (each with a key), WHAT PEOPLE SAID (the words, by thread), who is OUT OF OFFICE, the '
-            'CALENDAR, what arrived (with each report\'s schedule, when it last ran and what that run did, and each failure\'s cause), what got done, what is open, and WHAT '
-            'YOU ALREADY SAID. Answer JSON only: {"say": [{"key": "<a candidate key, or idea:<short-slug> for a thought of your own>", '
-            # THE FINDING, THEN WHOSE MOVE, THEN ANY SUGGESTION - apart (the owner, 2026-10-09). "The fact and what I would do"
-            # in one first-person line made every idea read as an order: triage took "I'd read it through" as work for the owner
-            # on a mail sent to another team (TQ-1028), and the card could not show what was true apart from what was advised.
-            '"text": "<one line, under 30 words: the finding - what is true, quoting the phrase or naming the cause when there is one; '
-            'not what to do about it>", '
-            '"whose": "<whose move it is: the owner, someone else by name (\'the Ops Team\', \'Erin\'), or nobody yet>", '
-            '"suggest": "<what I would do about it, one short line - or null when the finding says enough>", '
-            '"section": "<people|loose|ideas|systems - which part of the post this belongs under: people = what somebody said '
-            'or asked, loose = something waiting on somebody (a chase, a promise, work gone quiet), systems = a threshold, a '
-            'failure or a number out of a connected system, ideas = your own thought. A candidate the hub found has a section '
-            'already and yours is ignored for those; this is for idea:* lines>", '
-            '"why": "<one line: what this rests on - the mail, the date, the silence, the pattern - named as it appears in what you '
-            'were given (sender, subject, mid, TQ-ref), so the owner can check it>", "mid": <the message id it is '
-            'about, or null>, "about": "<the TQ-ref of the task this line is about - open OR closed - or null; '
-            'this field is the ONLY thing that ties the line to a task, so a line about a task always names it here>", '
-            '"task": "<idea:* only - a task title the owner could accept as-is, or null>", '
-            '"kind": "<when task is not null: coding if it needs a repository/system changed, otherwise general>", '
-            # THE KINDS OF LINE WORTH RAISING (the design's S7, 2026-11-01): what each idea:* line IS, so the owner's record says which
-            # kinds have earned their place (ideagrade) - the useful ones in the audit all joined things the owner could not see at once
-            '"type": "<idea:* only - second_ask (a thread holds a second ask the reply or task leaves out), pattern (the same failure '
-            'or complaint from several runs or people), decides (one thread\'s answer settles another\'s open point), clash (two of the '
-            'owner\'s commitments - in two of their workstreams, or a promise against a date - collide), drift (an agent at work has '
-            'gone a way the ask no longer wants), promise (something the owner said they would do, not done), prep (what a meeting\'s '
-            'people are waiting on), or null for anything else>", '
-            '"premise_unanswered": <true when the line rests on nobody having replied or told them (no answer yet, nobody told X), else false>, '
-            '"memory": "<the key in [memory:...] of the line under WHAT YOU KNOW ABOUT HOW THE OWNER WORKS this line rests on, or null>", '
-            '"threads": [<connect:* only - the T numbers of every thread under SYSTEMS NOTHING HERE READS really about that system>], '
-            '"named_in": [<connect:* only - the N numbers there that name it, and "SOUL" when the owner\'s own document does>]}], '
-            '"notes": "<your note to the next check, under 120 words: FACTS AND TIMINGS ONLY - what you looked at and found nothing in, '
-            'the date or silence length at which something becomes worth raising, a fact you settled so it need not be worked out again. '
-            'Never a standing rule about what to ignore or what is noise: the instruction decides that, and a note that says '
-            '\'ignore X\' would silence you for good. Rewrite it whole each time; empty if nothing>"}.\n'
-            'At most {max_lines} of your own lines (idea:* and connect:*), and apart from them at most {max_lines} of the rest - the two '
-            'never share the room, so a good idea is never left out for an alert. A line about ONE message must tell the owner something the message does not: the mail '
-            'is already on their work rail with triage\'s own verdict on it, so "X forwarded this with no message, I would ask '
-            'what they want" is a second copy of the mail and not a line. Say the thing they could not see - who else is in it, '
-            'what it answers, what it costs them on Monday - or say nothing (the owner, 2026-09-07: "Why did assistant triagger '
-            'on bare email meaning saying the same thing?"). This rule is the contract\'s, not the instruction\'s, so it holds '
-            'whatever prompt the owner writes.\n'
-            'Skip a candidate that is not worth the owner\'s eye (a standing standup needs no prep; a '
-            'one-day silence from someone who always takes a week is not news) - skipping is free, repeating is not: never say '
-            'again, reworded or not, anything under ALREADY SAID - and if a line of yours IS about the same subject as one there, give it '
-            'THAT line\'s key, never a new slug for it. A task under DONE was just HANDLED: for a week after it closed, '
-            'never raise its subject again - not that it happened again, not that the fix did not hold, not a new angle on it. '
-            'A recurrence reaches the owner as its own mail, and triage puts it back on that task; a line from you is a second '
-            'copy of work they just finished (the owner, 2026-09-25: "it should not make another advice if we just did it"). '
-            'Your own ideas are the point: a thread going in circles, a '
-            'promise buried in a mail, two people asking the same thing, the thing to do now so the next ask never comes. '
-            # the system worth connecting is the model's call (the owner, 2026-10-11): a word match chose it before
-            'At most ONE line may suggest a system to connect, keyed connect:<type> with a type listed under SYSTEMS NOTHING HERE '
-            'READS - only when the owner\'s work clearly involves it, citing the threads really about it; a thread that only '
-            'shares a word with its name is not about it. None clearly is -> no connect line. '
-            # WHAT TO BRING UP IS THE OWNER'S OWN ANSWER (slice 5, 2026-10-25): which kinds of line they took up and which they said no to
-            'What the owner took up and said no to is how they want you to choose: What to bring up (under WHAT YOU KNOW ABOUT HOW THE OWNER WORKS), and the ideas under '
-            'ALREADY SAID they dismissed, say which KINDS of line are worth their eye - an idea of a kind they said no to again and again '
-            'stays unsaid, however it is worded; a kind they took up is worth saying. A promise they keep on a schedule (promise:every-*) '
-            'that has not gone this time is worth saying. '
-            # ...and THE NOISE THE AUDIT FOUND (2026-11-01): a third of the ideas restated one failure row a report had already shown, and
-            # two were about work the owner was steering that very day
-            'One failure row a report already shows is not a line - it is on the report; the same failure across runs, or from several '
-            'people, is a pattern and is. Work the owner acted on in the last day is not news to them. The owner\'s workstreams are in '
-            'JOB.md: a line that joins two of them (a clash, a person in both) is worth more than one inside one. '
-            'Facts only from what you are given; never invent a name, a date or a number. Nothing new to say -> {"say": []}.')
+# THE FINDING, THEN WHOSE MOVE, THEN ANY SUGGESTION - apart (the owner, 2026-10-09). "The fact and what I would do"
+# in one first-person line made every idea read as an order: triage took "I'd read it through" as work for the owner
+# on a mail sent to another team (TQ-1028), and the card could not show what was true apart from what was advised.
+# THE KINDS OF LINE WORTH RAISING (the design's S7, 2026-11-01): what each idea:* line IS, so the owner's record says which
+# kinds have earned their place (ideagrade) - the useful ones in the audit all joined things the owner could not see at once
+CONTRACT = shipped.prompt('assistant-contract')
 
 
 def _schedules(store) -> dict:
@@ -1079,7 +969,7 @@ def _done(store, days: float = 7) -> str:
     for t in ts:
         notes = [str(c.get('Body') or '') for c in reversed(store.list_comments(t['TaskId']))]
         said = next((b.split(':', 1)[1] for b in notes if b.startswith('The agent closed this itself:')), None)
-        rep = next((b for b in notes if b.startswith(('AGENT REPORT', 'CODER REPORT'))), None) if said is None else None
+        rep = next((b for b in notes if b.startswith('AGENT REPORT')), None) if said is None else None
         if rep:
             m = re.search(r'(?im)^summary:\s*(.+)$', rep)
             said = m.group(1) if m else rep.split('\n', 1)[-1]
@@ -1106,16 +996,16 @@ def just_handled(store, act: dict):
 
 def _open(store, cap: int = 20, brief: bool = False) -> str:
     """The open tasks, one line each; `brief` leaves out how each stands - for a reader that only needs to know they exist. How each stands is
-    the brief's one reading (evening.owed: its cards, what went and was made, what is left on him), never the title the agent gave it early on
+    the brief's one reading (evening.stands: its cards, what went and was made, what is left on him), never the title the agent gave it early on
     (walk 14: "Send the vendor spend sheet" told as owed after it went)."""
     from .context import asked
-    from .evening import owed
+    from .evening import stands
     ts, since = [t for t in store.list_tasks(active_only=True) if t.get('Status') in ('open', 'in_progress', 'waiting')], _since(1)
     def line(t):
         if brief: return f"- {task_ref(t['TaskId'])} {_short(t.get('Title'), 100)}"
         last = _dt(store.task_last_activity(t['TaskId']) or t.get('UpdatedAt') or t.get('CreatedAt'))
         age = f"{int((datetime.now() - last).total_seconds() // 3600)}h since anything happened" if last else ''
-        try: state = owed(store, t, since)
+        try: state = stands(store, t, since)
         except Exception as e: state = f"{t['Status']} (its state could not be read: {str(e)[:80]})"
         return f"- {task_ref(t['TaskId'])} [{t.get('Kind')}] asked: {_short(asked(t) or t.get('Title'), 80)} - {state}" + (f" - {age}" if age else '')
     return '\n'.join(line(t) for t in ts[:cap]) or '(nothing open)'
@@ -1262,7 +1152,7 @@ def parse(store, text: str, cands: list, max_lines: int = MAX_LINES, report_id=N
     return budget(out, max_lines)
 
 
-def own_line(s: dict) -> bool: return is_model_idea(s.get('key')) or str(s.get('key') or '').startswith('connect:')
+def own_line(s: dict) -> bool: return __import__('taskuary.lookout', fromlist=['x']).is_advisors(s.get('key'))
 def budget(say: list, n: int) -> list:
     """TWO BUDGETS (the design review, 2026-11-23): the Advisor's own ideas and what the hub found - health, a report failing, a chase, a
     promise, work gone quiet - each keep up to `n`, in order. One list capped once let three alerts push every idea off the post."""
@@ -1402,8 +1292,7 @@ def _verdicts_block(store, cands: list, source: str = "") -> str:
         return ''
     more = f' ({left} more matched and were left out)' if left else ''
     return ('\n\nWHAT THE OWNER HAS ALREADY DECIDED - their standing verdicts, the same ones triage '
-            f'reads before it files anything{more}. Never raise something they have ruled out, and '
-            'never argue with one:\n' + '\n'.join(f'- {n}' for n in notes_))
+            f'reads before it files anything{more}:\n' + '\n'.join(f'- {n}' for n in notes_))
 
 
 def _uptime_block(store) -> str:
@@ -1415,8 +1304,7 @@ def _uptime_block(store) -> str:
     # why it restarted"). This block is context for judging reports, never a finding of its own.
     return (f"WHEN TASKUARY WAS RUNNING (it is a window on this machine: while it is shut nothing polls, no report "
             f"fires and no mail arrives - so a gap here is not a fault. A start or restart is the owner opening or "
-            f"reopening the app, or an update: never a problem, never worth an idea, never something to investigate. "
-            f"Use this only to judge whether a report could have run):\n{up}\n") if up else ''
+            f"reopening the app, or an update; this says whether a report could have run):\n{up}\n") if up else ''
 
 
 def build_inputs(store, cands: list, head: str = 'CANDIDATES', watch_source_ids=None, watch_sources=None, blocks=None, report_id=None) -> tuple:
@@ -1657,27 +1545,20 @@ def section_of(line: dict) -> str:
 
 def in_flight(store) -> list:
     """What is being worked, straight off the tasks - never the model's recollection of it.
-    [{ref, tid, title, state}] newest activity first, the ones an agent has at the top."""
-    from . import terminal as term
+    [{ref, tid, title, state}] newest activity first, the ones an agent has at the top. `state`: the task's status in the words every surface
+    says it (taskstate.status - the phone said "nobody is on it" and "a reply is drafted" where the rail said "agent done" and "ready to send")."""
+    from . import taskstate, terminal as term
     live = {}
     try: live = {t['taskId']: task_kinds.shown(t) for t in term.live_sessions(tail=0) if t.get('taskId')}
     except Exception: pass
-    out = []
-    for t in store.list_tasks(active_only=True):
-        if t.get('Status') not in ('open', 'in_progress', 'waiting'): continue
+    out, ts = [], [t for t in store.list_tasks(active_only=True) if t.get('Status') in ('open', 'in_progress', 'waiting')]
+    states = taskstate.statuses(store, ts)
+    for t in ts:
         tid = t['TaskId']
         agent = live.get(tid) or (task_kinds.SHOWN if t.get('RunStatus') == 'running' else None)
-        last = _dt(store.task_last_activity(tid) or t.get('UpdatedAt') or t.get('CreatedAt'))
-        quiet_h = int((datetime.now() - last).total_seconds() // 3600) if last else None
-        # ...a CHAT task's waiting move is the agent's, whatever it is (funnel.lane_word, the owner 2026-11-05): "agent ready for you"
-        from . import general, lanes
-        state = (f'{agent} has it' if agent
-                 else (lanes.word('chat_ready') if general.handles(t) else 'a reply is drafted and waiting on you') if t.get('ReviewStatus') == 'pending'
-                 else f'quiet for {quiet_h}h' if quiet_h and quiet_h >= 24
-                 else 'nobody is on it')
+        if not (st := states.get(tid)): continue
         out.append({'tid': tid, 'ref': task_ref(tid), 'title': _short(t.get('Title'), 90),
-                    'kind': t.get('Kind') or '', 'agent': agent or '', 'state': state,
-                    'hot': bool(agent) or t.get('ReviewStatus') == 'pending'})
+                    'kind': t.get('Kind') or '', 'agent': agent or '', 'state': st['word'], 'hot': st['working'] or st['on_you']})
     out.sort(key=lambda r: (not r['hot'],))
     return out[:8]
 
@@ -1690,13 +1571,13 @@ def day_stats(store) -> list:
     cats = [category_of(r, team) for r in rows]
     tasks = [t for t in store.list_tasks(active_only=True) if t.get('Status') in ('open', 'in_progress', 'waiting')]
     # "arrived today" is the rail's own count (processing_unread.arrived), so a report run that found nothing is not one here either
-    from . import processing_unread
+    from . import funnel, lanes, processing_unread
     now = datetime.now()
     came = [a for a in processing_unread.arrived(store, now, processing_unread.query_for(store)) if str(a)[:10] == now.strftime('%Y-%m-%d')]
     return [{'n': len(came), 'label': 'arrived today'},
             {'n': sum(1 for c in cats if c in ('info', 'automated', 'promo', 'feed', 'report')), 'label': 'wanted nothing'},
             {'n': len(tasks), 'label': 'open'},
-            {'n': sum(1 for t in tasks if t.get('ReviewStatus') == 'pending'), 'label': 'waiting on you', 'hot': True}]
+            {'n': lanes.census(funnel.pile(store, quiet=True).get('items') or [])['on_you'], 'label': lanes.word('yours'), 'hot': True}]     # ...the rail's own count
 
 
 def _idea_message(store, i: dict, a: dict, report_title=None) -> tuple:
@@ -1962,7 +1843,7 @@ def job_ideas(store, wait: bool = False, asked: bool = False) -> dict:
     `asked`: the owner's Run now - the look runs whatever the day's rule says, as his ask for ideas does (lookout.start), while room is left."""
     from . import brainroute, lookout
     if not lookout.CLOCK or (not asked and brainroute.auto_held(store)): return {}
-    return lookout.tick(store, wait=wait, force=asked and len(lookout.waiting(store)) < lookout.MAX_OPEN)
+    return lookout.tick(store, wait=wait, force=asked)            # ...never past the day's ideas (lookout.full)
 
 
 def seeded_source(store) -> dict | None:
@@ -2140,20 +2021,34 @@ def _run(store, llm, instruction, watch_source_ids, watch_sources, systems_only=
             say = budget([x | {'why': x['action'].get('why', '')} for x in props if x['key'] not in have and fresh(state, x, now)]
                          + list(say), c['max'])
         except Exception as e: logger.warning(f'assistant: the health check was skipped - {e}')
+    # ...and what the job-ideas look raised since the last post joins it - its evidence checked in code already, never judged or triaged again
+    from . import lookout
+    looked = lookout.unposted(store) if advisor else []
     # THE SECOND LOOK (ideacheck, the design's S7): a kind under 80% useful, an item the owner acted on today, and a line the model says
-    # they would already know are held - said in the post's own record of what it read, never raised
-    if say and not systems_only:
+    # they would already know are held - said in the post's own record of what it read, never raised. ONE LOOK FOR BOTH KINDS OF IDEA (the
+    # real-model check, 2026-11-27): the look's ideas skipped it, so generic advice that quoted a real line went straight through
+    if (say or looked) and not systems_only:
         from . import ideacheck
+        rows = [{'key': i['Key'], 'kind': i.get('Kind'), 'text': i['Text'], 'action': (a := json.loads(i.get('ActionJson') or '{}') or {})
+                 | {'mid': a.get('mid') or (a.get('on') or {}).get('mid')},
+                 'why': a.get('why') or '', 'landed': True} for i in looked]
         # its own brain call (job='advisor'), never the post's own answer
-        say, held = ideacheck.check(store, say, memo=None if asked else f'advisor_idea_check_mark:{report_id or ""}')
+        kept, held = ideacheck.check(store, say + rows, memo=None if asked else f'advisor_idea_check_mark:{report_id or ""}')
+        say, keys = [s for s in kept if not s.get('landed')], {s['key'] for s in kept}
+        lookout.hold_raised(store, [i for i in looked if i['Key'] not in keys], dict(held))
+        looked = [i for i in looked if i['Key'] in keys]
         if held: rv['held'] = [{'key': k, 'why': w} for k, w in held]
+    # ...and THE ADVISOR'S IDEAS ARE THE DAY'S FEW (the owner, 2026-11-23: 2-3 a day): its own lines take what room today has left after
+    # every other road (lookout.room_today) - what the look raised is counted there already; a report he set up says all it found
+    if not own_post:
+        room = lookout.room_today(store)
+        own = [id(s) for s in say if own_line(s)]
+        if len(own) > room: logger.info(f"assistant: {len(own) - room} of its own ideas held - the day's room is {room}")
+        say = [s for s in say if id(s) not in own[room:]]
     stamp = now.strftime('%Y-%m-%d %H:%M:%S')
     # the report's routing card reads the lines BEFORE they post; a judge that fails leaves the run
     # unjudged, and an unjudged run reaches the owner (reports.decide's rule)
     d = _judged(judge, say) if say and judge else None
-    # ...and what the job-ideas look raised since the last post joins it, as it stands - checked already, never judged or triaged again
-    from . import lookout
-    looked = lookout.unposted(store) if advisor else []
     if not say and not looked:
         # Nothing to say is the normal outcome of a monitor and it posts NOTHING - unless the owner
         # chose "every run", in which case the check still says it ran, in one line, with what it
@@ -2264,8 +2159,7 @@ def verdicts_block(store, report_id=None) -> str:
     mine = owns(store, report_id)
     rows = [r for r in verdicts(store) if mine(str(r.get('key') or ''))]
     if not rows: return ''
-    return ("WHAT THE OWNER DID WITH YOUR IDEAS (newest first - raise more like the ones taken up; do not raise again what was "
-            "turned down, and nothing like the ones marked 'no more ideas like this', unless the facts are new):\n"
+    return ("WHAT THE OWNER DID WITH YOUR IDEAS (newest first):\n"
             + '\n'.join(f"- {VERDICT_WORD.get(r.get('verdict'), r.get('verdict'))} ({_when(r.get('at'))}): {r.get('text')}" for r in rows))
 
 
@@ -2278,7 +2172,38 @@ def linked_task(store, idea_id: int, a: dict) -> dict | None:
     return None
 
 
-def _make_task(store, i: dict, a: dict, agent: bool, actor: str) -> dict:
+def idea_material(store, tid: int) -> str:
+    """THE ADVISOR IDEA TASK `tid` WAS TAKEN UP FROM, as its agent's material - beside a mail's words in SOURCE MATERIAL (general._prompt), read
+    before his words on every turn: what it noticed, why, its next step and pitch (lookout.brief), and the report it points at where that is no
+    message of this task's own. '' for a task no idea was taken up into. It was the first prompt's text alone, so his own words, which started
+    the agent instead, came with no idea under them (the owner, 2026-11-30: "it should have the advisor idea and then what i typed in")."""
+    t = store.get_task(tid) or {}
+    ref = str(t.get('SourceRef') or '')
+    own = [store.get_idea(int(ref[15:]))] if ref.startswith('assistant:idea:') and ref[15:].isdigit() else []
+    def took(i):
+        try: a = json.loads(i.get('ActionJson') or '{}')
+        except ValueError: return False
+        return a.get('took') in ('task', 'agent') and a.get('tid') == tid
+    ideas = [i for i in own if i] or [i for i in store.list_ideas(status='done') if took(i)][:1]
+    out = []
+    for i in ideas:
+        try: a = json.loads(i.get('ActionJson') or '{}')
+        except ValueError: a = {}
+        x = f"ADVISOR IDEA, taken up by the owner: {str(a.get('title') or i.get('Text') or '').strip()}"
+        if a.get('title') and i.get('Text') and i['Text'] != a['title']: x += f"\n{str(i['Text']).strip()}"
+        if a.get('why'): x += f"\nWhy the Advisor raised it: {a['why']}"
+        if a.get('suggest'): x += f"\nIts suggestion: {a['suggest']}"
+        if a.get('type') == 'lookout':
+            from . import lookout
+            x += lookout.brief(a)
+        m = (store.get_message(a['mid']) or {}) if a.get('mid') else {}
+        if m and m.get('TaskId') != tid and m.get('Channel') != CHANNEL and m.get('BodyText'):
+            x += f"\n\nWhat it points at - {m.get('Subject') or 'the message'}:\n" + m['BodyText'].split('\n--- raw data ---')[0].strip()[:6000]
+        out.append(x)
+    return '\n\n'.join(out)
+
+
+def _make_task(store, i: dict, a: dict, agent: bool, actor: str, start: bool = True) -> dict:
     from . import ingest
     m = (store.get_message(a['mid']) or {}) if a.get('mid') else {}
     prior = store.get_task(m['TaskId']) if m.get('TaskId') else None
@@ -2308,19 +2233,14 @@ def _make_task(store, i: dict, a: dict, agent: bool, actor: str) -> dict:
     if not t: attach_sources(store, i, tid)               # ...and the follow-up its evidence cites that no task holds yet
     if not t and a.get('title'): store.update_task(tid, {'Title': str(a['title'])[:200]}, actor)
     store.set_idea_action(i['IdeaId'], a | {'tid': tid, 'took': 'agent' if agent else 'task'})
-    if agent:
+    # `start`: its agent is started here on the idea alone (a press with no words); a start with his words is the dispatch door's (server idea.act)
+    if agent and start:
         # ...as the owner's ask, not a proposal to grade (the owner, 2026-11-03: an agent answered "change it, don't adopt it as written"
         # to an idea they had already taken up - words about the idea, not for them). HOW THE TURN ENDS IS THE AGENT'S (the owner, 2026-11-23:
-        # "a turn does not have to end in a card if that's not required"): an answer, a card for a step that needs his yes, a reminder - its call
+        # "a turn does not have to end in a card if that's not required"): an answer, a card for a step that needs his yes, a reminder - its call.
+        # What the idea says is the task's material (idea_material), read on every turn, never said again here
         brief = ("The owner took up this Advisor idea and handed it to you: do the job it points at - they already chose it, so it is "
-                 "not a proposal to judge.\n\n" + str(a.get('title') or i.get('Text') or '').strip())
-        if a.get('why'): brief += f"\n\nWhy the assistant raised it: {a['why']}"
-        if a.get('type') == 'lookout':                    # ...its next step, the pitch and the ids it rests on (lookout.brief)
-            from . import lookout
-            brief += lookout.brief(a)
-        # ...and the report it points at, or the agent can only ask for it to be pasted (2026-09-23)
-        if m and m.get('Channel') != 'assistant' and m.get('BodyText'):
-            brief += f"\n\nThe source - {m.get('Subject') or 'the message'}:\n" + m['BodyText'].split('\n--- raw data ---')[0].strip()[:6000]
+                 "not a proposal to judge.")
         # the SAME start as any task of its kind: the slot cap, the queue and the retry budget (A18, 2026-09-25)
         if kind == 'general': ingest._spawn(ingest._auto_general, store, tid, brief)
         elif auto_code_enabled(store): ingest._spawn(ingest._auto_code, store, tid)
@@ -2337,7 +2257,7 @@ def taken_up(store, idea_id: int, a: dict, verb: str) -> dict | None:
     return {'taskId': t['TaskId'], 'ref': task_ref(t['TaskId']), 'already': took} if t else None
 
 
-def act(store, idea_id: int, verb: str, actor: str = 'owner', days: int = 1, until: str = None) -> dict:
+def act(store, idea_id: int, verb: str, actor: str = 'owner', days: int = 1, until: str = None, start: bool = True) -> dict:
     """One word on one idea. Every word writes the IDEA's own status - the rail's used to write only the rail's,
     and the Advisor went on listing an idea the owner had put down as open (I4, 2026-09-27)."""
     i = store.get_idea(idea_id)
@@ -2363,7 +2283,7 @@ def act(store, idea_id: int, verb: str, actor: str = 'owner', days: int = 1, unt
     # second press finds it and starts nothing. Put to the agent again, the brief went in twice; taught again, the verdict counted twice
     # ...and so is its rule: made twice, it was two rules for one sender and the ledger's "ignored" counted twice
     if verb in ('task', 'agent', 'rule') and (been := taken_up(store, idea_id, a, verb)): return out | been
-    if verb in ('task', 'agent'): out |= _make_task(store, i, a, verb == 'agent', actor)
+    if verb in ('task', 'agent'): out |= _make_task(store, i, a, verb == 'agent', actor, start)
     if verb == 'rule':
         from . import promote
         out |= promote.accept(store, i, a, actor)

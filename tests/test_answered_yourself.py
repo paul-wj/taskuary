@@ -216,8 +216,8 @@ class TheReplyHasToSurviveTheTrip(unittest.TestCase):
         self.assertTrue(proposals.passed(s.get_review(rid)))
         card = next(c for x in conversation.items(s, tid)['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or []) if c.get('review') == rid)
         self.assertEqual((card['status'], card['was']['text']), ('passed', 'We picked the Harbor Hall.'))
-        self.assertEqual(card['why'], 'Not sent - you answered Erin Blake yourself')
-        self.assertEqual(proposals.passed_why(s, s.get_review(rid)), card['why'])
+        # ...its buttons greyed and no line saying why on it (the owner, 2026-11-18); the reason is what a press on it and its agent are told
+        self.assertIn('Erin Blake', proposals.passed_why(s, s.get_review(rid)))
 
     def test_an_earlier_owner_line_does_not_retire_a_later_ask(self):
         from taskuary.channels import ingest_own_message
@@ -263,7 +263,8 @@ class TheDraftHisAnswerRetiredStaysWhereItStood(unittest.TestCase):
                     if c['review'] == rid)
         self.assertEqual(card['status'], 'passed', card)
         self.assertEqual(card.get('was', {}).get('text'), 'Hi Erin, attached.')
-        self.assertEqual(card.get('why'), 'Not sent - you answered Erin Blake yourself')
+        from taskuary import proposals      # ...the reason a press on it and its agent are told (the card itself draws none: the owner, 2026-11-18)
+        self.assertIn('Erin Blake', proposals.passed_why(s, s.get_review(rid)))
 
     def test_the_task_says_it_in_one_line_never_his_words_again_nor_a_draft_removed(self):
         """The note said "You replied from your mailbox on TQ-0001: "Here they are.". I removed the unused draft" - his words a second time
@@ -271,7 +272,8 @@ class TheDraftHisAnswerRetiredStaysWhereItStood(unittest.TestCase):
         from taskuary.sessionrecord import NOTE_ACTOR
         s, tid, rid = self._world()
         said = [c['Body'] for c in s.list_comments(tid) if c['Actor'] == NOTE_ACTOR]
-        self.assertEqual(said, ['You answered Erin Blake yourself - no new response needed.'])
+        # ...and then not at all (walk 28, J5: the greyed card, a note under his mail and the agent each said it): the card says it
+        self.assertEqual(said, [], 'the greyed card says he answered (test_the_card_stays_greyed_with_its_words_and_says_he_answered)')
 
     def test_mail_polled_together_after_a_restart_still_says_he_answered(self):
         """Taskuary was off overnight. Erin wrote at 08:00 and he answered from his phone at 09:00; at 10:00 the poll took her mail in, the
@@ -294,7 +296,8 @@ class TheDraftHisAnswerRetiredStaysWhereItStood(unittest.TestCase):
         s._exec("UPDATE message SET CreatedAt='2026-11-17 10:00:10' WHERE ExternalId='graph:out-2'")
         card = next(c for x in conversation.items(s, tid)['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])
                     if c['review'] == rid)
-        self.assertEqual(card.get('why'), 'Not sent - you answered Erin Blake yourself')
+        from taskuary import proposals      # ...the reason a press on it and its agent are told (the card itself draws none: the owner, 2026-11-18)
+        self.assertIn('Erin Blake', proposals.passed_why(s, s.get_review(rid)))
 
 
     def test_a_late_press_on_a_taskless_draft_he_answered_says_so(self):
@@ -309,7 +312,7 @@ class TheDraftHisAnswerRetiredStaysWhereItStood(unittest.TestCase):
                                                             'sentDateTime': '2026-11-17T09:00:00'})
         out = verdicts.decide(s, s.get_review(rid), 'approve', 'Yes.')
         self.assertFalse(out['ok'])
-        self.assertEqual(out['send_error'], 'Not sent - you answered Erin Blake yourself')
+        self.assertIn('Erin Blake', out['send_error'])
 
 class AForwardIsNotTheAnswer(unittest.TestCase):
     """Erin asked; a reply to her waited. The owner forwarded her mail to Gail from Outlook - the forward keeps the conversation. Stored with
@@ -344,9 +347,23 @@ class AForwardIsNotTheAnswer(unittest.TestCase):
         """The card stays in its place with its buttons greyed - no reason line (the owner, 2026-11-18) - never taken off the chat."""
         from taskuary import conversation
         s, tid, rid = self._world(['gail@northwind.example'])
+        from taskuary import chatlog
+        chatlog.settled(10)             # ...the card's row is filed by the chatlog worker: read the chat once it has landed (macOS CI, StopIteration)
         card = next(c for x in conversation.items(s, tid)['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])
                     if c['review'] == rid)
         self.assertEqual(card['status'], 'passed')                      # greyed as every card an input moved past, until its agent hears it
+
+    def test_her_draft_stands_greyed_though_his_forward_came_before_the_log_put_it(self):
+        """macOS CI: the forward landed before the log's worker had put her draft - drawn by nobody, it was gone from the chat. A card moved
+        past before its row was written stands where it was raised, greyed, as one that stood does."""
+        from unittest import mock
+        from taskuary import chatlog, conversation, ingest
+        with mock.patch.object(chatlog, 'advance_soon', lambda *a, **k: None), mock.patch.object(ingest, '_spawn'):
+            s, tid, rid = self._world(['gail@northwind.example'])
+        got = conversation.items(s, tid)
+        self.assertEqual([(x['kind'], x.get('status')) for x in got['items']], [('arrival', None), ('card', 'passed')])
+        self.assertEqual(got['items'][1]['review'], rid)
+        self.assertEqual(conversation.flow_breaks(conversation.items(s, tid), got), [])
 
     def test_with_no_agent_to_hear_it_her_reply_goes_to_an_agent_to_write(self):
         """The reply was the arrival writer's - no agent conversation on the task, so none hears his forward. Greyed as moved past (the chat

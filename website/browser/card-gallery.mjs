@@ -5,6 +5,10 @@
 // it - Taskuary's own tools over /api/mcp, files made in its folder (fixture_gallery.py) - then opened on the real task page in Chrome and shot
 // wide, narrow and dark, and the presses a card has pressed (a tick, Open, Send, a press that fails, Connect, Download all). The shots are for
 // looking at: README.txt beside them says what each shape was answered, which buttons stood, and what the page said that it should not.
+// SIZE=1: EVERY CARD KEEPS ITS BOX (the owner, 2026-12-03: "All cards never change size from when they're rendered ever regardless of what you
+// press, move on etc.") - each shape seeded afresh for each way a card is settled (his press, a second press, his no, his line past it, a
+// press that fails, a restart then his press), every painted frame read: each card's height from its first draw, and where the chat stood.
+// SIZE.txt is the table: kind x settle -> each card's heights seen, frames in which the last card's foot stood below the view, moves up.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -14,6 +18,7 @@ const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 process.env.TASKUARY_FIXTURE_GALLERY = "1";
 if (process.platform === "win32") { process.env.TASKUARY_BROWSER_PLAIN_ENV ||= "1"; if (existsSync(CHROME)) process.env.TASKUARY_BROWSER_EXECUTABLE ||= CHROME; }
 const { startHarness } = await import("./harness.mjs");
+const { gaps, gapWords } = await import("./gaps.mjs");
 
 const OUT = path.resolve(process.argv[2] || "card-gallery-out"), ONLY = (process.env.ONLY || "").split(",").filter(Boolean);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -59,12 +64,27 @@ const CHARTS = { title: "Invoices this quarter", root: "g", elements: { g: { typ
 const one = (title, ask, names, text, press) => async () => { const t = await task(title, ask); await agent(t, "show", { files: await files(t, ...names) }); await end(t, text); return { ...t, press }; };
 const SHAPES = {
   view: async () => { const t = await task("Payworth seats, worked out", "What would Payworth cost us by seats?"); await agent(t, "show", VIEW); await end(t, "Move the slider - the cost follows it."); return t; },
+  // ...a table whose column is codes (reportRows.isCode, walk 35: invoice ids drew as "1,001") beside measures that stay grouped
+  ids: async () => { const t = await task("Overdue invoices", "Show me the overdue invoices.");
+    await agent(t, "show", { title: "Overdue invoices", root: "t", elements: { t: { type: "table", props: { columns: ["Invoice", "Customer", { label: "Amount", format: "currency" }, "Units", "Days overdue"],
+      rows: [[1001, "Payworth", 1200, 1500, 95], [1002, "Payworth", 480.5, 15000, 64], [1004, "Spendly", 2210, 300, 71]] } } } });
+    await end(t, "Three invoices are more than 60 days overdue."); return t; },
+  // ...one question asked is headed as one (questionsCard.asksTitle)
+  onequestion: async () => { const t = await task("Friday delivery window", "Tell the customers about Friday's delivery change.");
+    await agent(t, "ask_owner", { question: "What is the new delivery window on Friday?" }); await end(t, ""); return t; },
   charts: async () => { const t = await task("Invoices this quarter", "Chart the open invoices."); await agent(t, "show", CHARTS); await end(t, "Open invoices are down to 5, most of them Payworth's."); return t; },
   pdf: one("Offsite budget as a PDF", "Make the offsite budget a PDF.", ["offsite-budget.pdf"], "The budget is a two-page PDF."),
   markdown: one("Expense tools write-up", "Write up the three expense tools.", ["expense-tools.md"], "The write-up is ready."),
+  // ...a table far wider than any chat (the owner, 2026-12-05: it ran off the screen): it stays in its card and scrolls inside
+  widemd: one("Vendor renewals write-up", "Write up every vendor renewal.", ["vendor-renewals-wide.md"], "The write-up is ready."),
   pptx: one("Launch deck", "Make a three-slide deck for the launch.", ["ledger-launch.pptx"], "The deck has three slides."),
   xlsx: one("Open invoices workbook", "Put the open invoices in a workbook.", ["open-invoices.xlsx"], "The workbook has two sheets."),
   csv: one("Open invoices as CSV", "Export the open invoices as CSV.", ["open-invoices.csv"], "Four rows exported."),
+  // ...LONG FILES (round 35: a 247-line diff folded to 12 lines stood in a fixed box, a blank band over "Show all"): each shot folded, then open
+  diff: one("The totals fix as a diff", "Show me the diff of the totals fix.", ["totals-fix.diff"], "The diff is 247 lines.", [[/^Show all \d+ lines$/, "open"]]),
+  log: one("The import run's log", "Show me the import log.", ["import-run.log"], "The run's log, 300 lines.", [[/^Show all \d+ lines$/, "open"]]),
+  text: one("Vendor notes as text", "Put the vendor notes in a text file.", ["vendor-notes.txt"], "The notes, 180 lines.", [[/^Show all \d+ lines$/, "open"]]),
+  longcsv: one("Every invoice this year", "Export every invoice this year.", ["all-invoices.csv"], "240 rows exported."),
   image: one("Chart of open invoices", "Draw the open invoices as a picture.", ["open-invoices.png"], "Here is the chart."),
   images: one("Three versions of the banner", "Make three versions of the banner.", ["banner-one.png", "banner-two.png", "banner-tall.png"], "Three versions - pick one."),
   video: one("Walkthrough clip", "Record a short walkthrough.", ["portal-walkthrough.mp4"], "The clip is four seconds."),
@@ -80,14 +100,45 @@ const SHAPES = {
     await end(t, "The email to Ray is set up with the budget attached."); return { ...t, press: [[/^Send/, "sent"]] }; },
   reply: async () => { const t = await task("Erin asks for the plans", "Answer Erin.", { mail: "Hi Alex, could you send me the vendor plans before Friday? Thanks, Erin" });
     await agent(t, "propose", { kind: "reply", text: "Hi Erin,\n\nYes - the three plans are below, and I would go with Payworth Basic.\n\nAlex" });
-    await end(t, "The reply to Erin is set up."); return t; },
+    await end(t, "The reply to Erin is set up."); return { ...t, press: [[/^Send/, "sent"]] }; },
+  // ...a form signed with his saved signature (handsign): the file on its card opens SIGNED, the bytes his Send carries (the owner, 2026-11-29)
+  signform: async () => { const t = await task("Sign the offsite budget", "Sign the budget and send it back to Erin.", { mail: "Hi Alex, could you sign page 2 of the budget and send it back? Erin" });
+    await fx("handsign", {}); await files(t, "offsite-budget.pdf");
+    await agent(t, "sign_form", { file: "offsite-budget.pdf", sign: { page: 2, box: [300, 90, 240, 50] }, date: true });
+    await agent(t, "propose", { kind: "reply", text: "Hi Erin,\n\nSigned - it is attached.\n\nAlex", attach: ["offsite-budget-signed.pdf"] });
+    await end(t, "The budget is signed on page 2; the reply to Erin carries it.");
+    return { ...t, press: [[(page) => page.click("[data-tq-reply-file='offsite-budget-signed.pdf']").then(() => "opened the file on the card"), "opened", 4000],
+      [async (page) => { const f = await (await page.$(".MuiDialog-container iframe"))?.boundingBox(); if (!f) return "NO VIEWER";
+        await page.mouse.click(f.x + f.width / 2, f.y + f.height / 2); await page.keyboard.press("End"); return "its last page, where it signs"; }, "page2", 2500]] }; },
+  // ...and with no signature saved, his card asking for one (handsign.asked): its press opens Settings at Your signature, and his save there
+  // settles it (the owner, 2026-11-30)
+  signneeded: async () => { const t = await task("Sign the field trip slip", "Sign the slip and send it back to Erin.", { mail: "Hi Alex, could you sign the field trip slip and send it back? Erin" });
+    await fx("handsign", {});
+    const ink = Buffer.from(await (await fetch(`${h.fixtureApi}/api/hand-signature/image`, { headers: { "X-Taskuary-Token": h.token } })).arrayBuffer()).toString("base64");
+    await api("/api/hand-signature", null, "DELETE"); await files(t, "offsite-budget.pdf");
+    await agent(t, "sign_form", { file: "offsite-budget.pdf", sign: { page: 2, box: [300, 90, 240, 50] } });
+    await end(t, "");
+    return { ...t, press: [[/^Add your signature$/, "settings"],
+      [async (page) => { const r = await fetch(`${h.fixtureApi}/api/hand-signature`, { method: "PUT", headers: { "Content-Type": "application/json", "X-Taskuary-Token": h.token },
+        body: JSON.stringify({ data: ink }) }); await page.evaluate((id) => { location.hash = `task=${id}`; }, t.taskId); return `saved his signature (${r.status})`; }, "saved", 4000]] }; },
+  // ...HIS SKILL, ANYWHERE IT USES ONE, OPENS (the owner, 2026-11-30): the skill it read, on its row; the skills its words name, linked; one named
+  // and never opened, said so on its steps. Pressed: its steps opened, then the skill's name on its row - Reports -> Skills, that one
+  skilluse: async () => {
+    const SK = (n, d, b) => `---\nname: ${n}\ndescription: "${d}"\n---\n\n# ${n}\n\n${b}\n`;
+    for (const [n, d, b] of [["vendor-payment-question", "Answer a vendor asking where their payment is.", "1. Find the invoice.\n2. Reply with when it is paid."],
+      ["website", "How the site's pages read.", "Short lines, one idea each."]]) await api(`/api/skills/${n}`, { content: SK(n, d, b) }, "PUT");
+    const t = await task("Payworth asks where its payment is", "Answer Payworth.");
+    await agent(t, "skills", { skill: "vendor-payment-question" });
+    await end(t, "I followed `vendor-payment-question`: the invoice is scheduled for Friday. The `website` skill says how the payment page reads.");
+    return { ...t, press: [[/^\d+ steps? -/, "steps"], [(page) => page.click("[data-tq-skill-link]").then(() => "pressed the skill's name on its row"), "opened", 3000]] };
+  },
   // ...one letter written two ways is ONE card with a Version pick (agenttools._many, review.Versions): the second picked, the box follows
   replyversions: async () => { const t = await task("Erin asks to move the review", "Answer Erin.", { mail: "Hi Alex, could we move the vendor review to Thursday 2pm? Erin" });
-    await agent(t, "propose", { kind: "reply", items: [{ text: "Hi Erin,\n\nYes - Thursday 2pm works. I will move the invite.\n\nAlex" },
-      { text: "Hi Erin,\n\nThursday is full for me - can we keep Friday at 10?\n\nAlex" }] });
-    await end(t, "Two versions of the reply to Erin - a yes and a no; pick one."); return { ...t, press: [[(page) => page.select("[data-tq-act-choice=version]", "1").then((v) => `picked version ${v}`), "picked", 1500]] }; },
+    await agent(t, "propose", { kind: "reply", versions: [{ label: "Yes", text: "Hi Erin,\n\nYes - Thursday 2pm works. I will move the invite.\n\nAlex" },
+      { label: "Keep Friday", text: "Hi Erin,\n\nThursday is full for me - can we keep Friday at 10?\n\nAlex" }] });
+    await end(t, "Two versions of the reply to Erin - a yes and a no; pick one."); return { ...t, press: [[(page) => page.click("[data-tq-picks] li:nth-child(2) button").then(() => "picked version 1"), "picked", 1500]] }; },
   chatreply: async () => { const t = await task("Erin asks on WhatsApp", "Answer Erin.", { mail: "Are the plans ready?", channel: "whatsapp" });
-    await agent(t, "propose", { kind: "reply", text: "Yes - the plans are on their way, Erin." }); await end(t, "The reply is set up."); return t; },
+    await agent(t, "propose", { kind: "reply", text: "Yes - the plans are on their way, Erin." }); await end(t, "The reply is set up."); return { ...t, press: [[/^Send/, "sent"]] }; },
   post: async () => { const t = await task("LinkedIn post, connected", "Post about the expense tools on LinkedIn."); await files(t, "expense-tools.png");
     await agent(t, "propose", { kind: "post", network: "linkedin", text: POST, picture: "expense-tools.png", then: "tell Gail it is up" });
     await end(t, "The LinkedIn post is set up with its picture."); return { ...t, press: [[/^Post to LinkedIn$/, "posted"]] }; },
@@ -103,13 +154,39 @@ const SHAPES = {
     return { ...t, press: [[/^Post via the browser$/, "handed", 3000],
       step("handover the sign-in", () => agent(t, "hand_over", { what: "sign in to X", site: "x.example" })), [/^I.m done$/, "done", 3500],
       step("held the site's Post", () => fx("browserhold", { taskId: t.taskId, what: "Press Post on x.example", site: "x.example" })), [/^Approve$/, "approved", 4000]] }; },
+  // ...A RESTART BETWEEN A HELD SUBMIT AND HIS PRESS (walks 33/34: an empty white frame stood above the held card): a sign-in handed over and
+  // done, the form's Submit held, then the session and its browser gone as a restart leaves them, and the page loaded again
+  restarted: async () => { const t = await task("Register a supplier", "Register Payworth as a supplier on the vendor portal and let me review it first.");
+    await fx("session", { taskId: t.taskId, url: "https://portal.vendor.example/login" });
+    await agent(t, "hand_over", { what: "sign in to the Vendor Portal", site: "portal.vendor.example" }); await end(t, "The sign-in is yours.");
+    const step = (what, f) => [async (page) => { await f(page); return what; }, what.split(" ")[0], 3500];
+    return { ...t, press: [[/^I.m done$/, "done", 3500],
+      step("held the form's Submit", () => fx("browserhold", { taskId: t.taskId, what: 'click the "Submit registration" button on portal.vendor.example', site: "portal.vendor.example" })),
+      step("restarted and loaded again", async (page) => { await fx("down", { taskId: t.taskId }); await page.reload({ waitUntil: "domcontentloaded" }); await sleep(3000); })] }; },
+  // ...ONE POST FOR THREE NETWORKS, ONE CALL (a routine's social posts, 2026-11-29): LinkedIn connected, X and Reddit not - one card, a tab each;
+  // LinkedIn's press posts it, and X and Reddit stay one tab away. And the same three as three calls: each comes forward as the one before settles
+  postset: async () => { const t = await task("Social posts for the idea", "Write posts about the idea for LinkedIn, X and Reddit."); await files(t, "expense-tools.png");
+    await agent(t, "propose", { kind: "post", why: "Expanded LinkedIn thought piece. The picture shows the three tools side by side.", picture: "expense-tools.png",
+      networks: [{ network: "linkedin", text: POST }, { network: "x", text: "Three expense tools, compared for a 40-person team." },
+        { network: "reddit", subreddit: "smallbusiness", title: "Which expense tool for a 40-person team?", text: "We are choosing between three. What mattered most to you?" }] });
+    await end(t, "The three posts are set up, a tab each."); return { ...t, press: [[/^Post to LinkedIn$/, "posted", 4000], ["tab:X", "x-tab", 1500]] }; },
+  postline: async () => { const t = await task("Social posts, one by one", "Write posts about the idea for LinkedIn, X and Reddit."); await files(t, "expense-tools.png");
+    await agent(t, "propose", { kind: "post", network: "linkedin", text: POST, picture: "expense-tools.png", why: "Expanded LinkedIn thought piece." });
+    await agent(t, "propose", { kind: "post", network: "x", text: "Three expense tools, compared for a 40-person team.", why: "The short one." });
+    await agent(t, "propose", { kind: "post", network: "reddit", subreddit: "smallbusiness", title: "Which expense tool for a 40-person team?", text: "We are choosing between three.", why: "For the subreddit." });
+    await end(t, "The three posts are set up."); return { ...t, press: [[/^Post to LinkedIn$/, "posted", 4000]] }; },
   reddit: async () => { const t = await task("Reddit post", "Ask r/smallbusiness which expense tool they use.");
     await agent(t, "propose", { kind: "post", network: "reddit", subreddit: "smallbusiness", title: "Which expense tool for a 40-person team?", text: "We are choosing between three. What mattered most to you?" });
     await end(t, "The Reddit post is set up."); return t; },
+  // ...a push is the agent's own `git push`, held by the shell gate where it goes to the default branch (shellgate.check): the held command card
   push: async () => { const { repo } = await fx("checkout", { git: GIT }); const t = await task("Fix the ledger rounding", `Fix the rounding bug in the ledger totals and push it on my press. My checkout is at ${repo}`);
     await fx("checkout", { git: GIT, repo });
-    await agent(t, "propose", { kind: "act", action: "push", cwd: repo, why: "the rounding fix", then: "reply to Gail that it is live" });
-    await end(t, "Fixed the rounding to cents and committed it in your checkout."); return { ...t, press: [[/^Push$/, "pushed", 5000]] }; },
+    t.said.push(`    hold: ${JSON.stringify(await fx("hold", { taskId: t.taskId, command: "git push origin master", cwd: repo, about: "Push the rounding fix" })).slice(0, 260)}`);
+    await end(t, "Fixed the rounding to cents and committed it in your checkout."); return { ...t, press: [[/^Approve|^Push/, "pushed", 5000]] }; },
+  // ...a delete: the agent's own `rm -rf` of a folder of his, held for his press with the folder it aims at
+  delete: async () => { const t = await task("Clear last year's exports", "Delete last year's invoice exports."); const dir = "/srv/exports-2025";              // ...a folder of his, outside the scratch places a delete runs in unasked
+    t.said.push(`    hold: ${JSON.stringify(await fx("hold", { taskId: t.taskId, command: `rm -rf ${dir}`, about: "Delete last year's invoice exports" })).slice(0, 260)}`);
+    await end(t, "The delete waits for your press."); return { ...t, press: [[/^Approve|^Delete/, "deleted"]] }; },
   pushdeploy: async () => { const { repo } = await fx("checkout", { git: GIT }); const t = await task("Fix and deploy the ledger", `Fix the rounding in the ledger and put it live. My checkout is at ${repo}`);
     await fx("checkout", { git: GIT, repo });
     await agent(t, "propose", { kind: "act", action: "push", cwd: repo, deploy: "production", why: "the rounding fix, live" });
@@ -143,6 +220,16 @@ const SHAPES = {
   syswrite: async () => { const t = await task("Move the ticket to Done", "Move NW-12 to Done."); const w = await fx("world", { connect: ["jira"], lands: ["jira_move"] });
     await agent(t, "run_system", { type: "jira_move", connector_id: w.connectors.jira, item: "NW-12", status: "Done" });
     await end(t, "The move is set up for your press."); return { ...t, press: [[/^Approve$/, "approved"]] }; },
+  // ...a form the agent filled on a page, its Submit held for his press with the values it sends (browsergate): the form review card
+  form: async () => { const t = await task("Register with the caterer", "Fill in the caterer's order form."); await fx("session", { taskId: t.taskId, url: "https://order.vendor.example/form" });
+    await fx("browserhold", { taskId: t.taskId, what: "Press Submit on the order form", site: "order.vendor.example", args: ["click", "@e12"],
+      fields: [{ t: "text", v: "Northwind" }, { t: "text", v: "Gail Moreno" }, { t: "textarea", v: "Lunch for 40 on March 12, vegetarian options for 8." }] });
+    await end(t, "The order form is filled in; its Submit waits for your press."); return { ...t, press: [[/^Approve$/, "approved"]] }; },
+  // ...a meeting set up from who is free when (calwrite.from_people): the invite card with its slot grid
+  meeting: async () => { const t = await task("Book the vendor review", "Find a time with Erin and Gail for the vendor review.");
+    await agent(t, "set_up_meeting", { title: "Vendor review", note: "Hi Erin and Gail,\n\nCould we go over the vendor plans together?\n\nAlex", minutes: 30, people: [{ name: "erin@northwind.example", ranges: [{ day: "2026-12-08", from: "10:00", to: "12:00" }] },
+      { name: "gail@northwind.example", ranges: [{ day: "2026-12-08", from: "11:00", to: "15:00" }] }] });
+    await end(t, "The invite for Monday 11:00 is set up."); return { ...t, press: [[/^Send/, "sent"]] }; },
   bulk: async () => { const t = await task("Tell the three approvers", "Tell Erin, Gail and Paula the portal goes live Monday.");
     await agent(t, "propose", { kind: "email", items: LETTERS, why: "one note to each approver" }); await end(t, "Three emails, one card.");
     return { ...t, before: () => api("/api/fixture/outbox", { delay: 2.5 }), after: () => api("/api/fixture/outbox", { delay: 0.6 }),
@@ -162,9 +249,26 @@ const SHAPES = {
   signin: async () => { const t = await task("Download the October statement", "Get the October statement from the vendor portal.");
     await fx("session", { taskId: t.taskId, url: "https://portal.vendor.example/login" }); await fx("signin", { taskId: t.taskId, site: "portal.vendor.example", name: "Vendor portal" });
     await end(t, "The portal wants you signed in before I can download it."); return t; },
+  // ...TWO EMAIL CARDS, HIS ANSWER BETWEEN THEM (walk 33, 2026-11-30): the second was told "waiting for his press" and drawn nowhere
+  twoemails: async () => { const t = await task("Friday's delivery window", "Tell the two caterers and Erin and Gail that Friday's delivery moves to 7-9 am.");
+    const said = "Hi,\n\nFriday's delivery window moves to 7-9 am, at the back door.\n\nAlex";
+    await agent(t, "propose", { kind: "email", to: ["orders@vendor.example", "chef@vendor.example"], subject: "Friday delivery: 7-9 am", text: said });
+    await agent(t, "ask_owner", { question: "What are Erin's and Gail's addresses?" }); await end(t, "The caterers' email is set up. One thing I need from you.");
+    await sleep(1100); await fx("line", { taskId: t.taskId, text: "erin@northwind.example and gail@northwind.example" }); await sleep(1100);
+    const two = await agent(t, "propose", { kind: "email", to: ["erin@northwind.example", "gail@northwind.example"], subject: "Friday delivery: 7-9 am, back door",
+      text: "Hi Erin, hi Gail,\n\nThe caterers now come Friday between 7 and 9 am, at the back door - could one of you let them in?\n\nAlex" });
+    t.said.push(`    second: ${two.text.replace(/\s+/g, " ")}`); await end(t, "Both emails wait for your press."); return t; },
   question: async () => { const t = await task("Which plan to renew", "Renew the expense tool.");
     await agent(t, "ask_owner", { question: "Which plan should I renew? I would take Basic - the approval flow is the same.", choices: ["Basic - $200/mo", "Pro - $540/mo", "Let it lapse"] });
-    await end(t, "One thing I need from you before I renew."); return { ...t, press: [[/^Basic/, "answered"]] }; },
+    await end(t, "One thing I need from you before I renew."); return { ...t, press: [[/Basic - \$200/, "answered", 3000]] }; },     // ...his click on a choice is the press (questionsCard.picker)
+  // ...A QUESTION WITH NO CHOICES IS THE QUESTION ALONE (the owner, 2026-11-29): no line, no Answer - he answers in the chat's box
+  freeq: async () => { const t = await task("Who gets the vendor summary", "Send the weekly vendor summary.");
+    await agent(t, "ask_owner", { question: "Who should the weekly vendor summary go to this time?" });
+    await end(t, "One thing I need from you before I send it."); return t; },
+  // ...and a card of several, some with choices: the picks drawn, the rest the question alone, no Send (the box answers it)
+  mixedq: async () => { const t = await task("Before the vendor summary", "Write the weekly vendor summary.");
+    await agent(t, "ask_owner", { questions: [{ question: "Which vendors go in it?" }, { question: "How long should it be?", choices: ["One page", "Three pages"] }] });
+    await end(t, "Two things before I write it."); return t; },
   choice: async () => { const t = await task("Pick a plan in a view", "Show me the plans to pick from.");
     await agent(t, "show", { root: "c", elements: { c: { type: "choice", props: { label: "Which plan should I renew?", options: ["Basic - $200/mo", "Pro - $540/mo", "Let it lapse"] } } } });
     await end(t, "Pick one and I will renew it."); return { ...t, press: [[/^Pro/, "picked"]] }; },
@@ -189,8 +293,8 @@ try {
   await api("/api/fixture/outbox", { delay: 0.6 });
   await fx("world", { connect: ["linkedin"], lands: ["linkedin_post"], github: true, delay: 0.4 });
   await mkdir(OUT, { recursive: true });
-  const made = {};
-  for (const [k, f] of Object.entries(SHAPES)) {
+  const made = {}, SIZE = !!process.env.SIZE;
+  for (const [k, f] of Object.entries(SIZE ? {} : SHAPES)) {
     if (ONLY.length && !ONLY.includes(k)) continue;
     try { made[k] = await f(); } catch (e) { said.push(`${k}: NOT SEEDED - ${e.message}`); }
   }
@@ -202,7 +306,9 @@ try {
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message.slice(0, 300)}`)); page.on("console", (m) => { if (m.type() === "error") errors.push(m.text().slice(0, 300)); });
   await page.goto(h.ui, { waitUntil: "domcontentloaded" }); await sleep(3000);
   // what stands on the task's page: its buttons, and what a card should never read
-  const read = () => page.evaluate(() => { const pg = document.querySelector("[data-tq-task-page]"); if (!pg) return { none: true };
+  // ...and every box's empty space (gaps.mjs): a card, a file box or a view whose content stops far above its bottom is a finding
+  const read = async () => { const r = await look(), g = await gaps(page); return g.length ? { ...r, EMPTY_SPACE: gapWords(g) } : r; };
+  const look = () => page.evaluate(() => { const pg = document.querySelector("[data-tq-task-page]"); if (!pg) return { none: true };
     const seen = (e) => e.getBoundingClientRect().width > 0, text = pg.innerText;
     const wide = [...pg.querySelectorAll(".tq-turn-frame, .tq-turn-frame *")].filter((e) => seen(e) && e.scrollWidth > e.clientWidth + 2 && !["auto", "scroll", "hidden"].includes(getComputedStyle(e).overflowX))
       .map((e) => `${e.tagName.toLowerCase()}.${String(e.className).split(" ")[0]} ${e.scrollWidth}>${e.clientWidth}`);
@@ -211,7 +317,14 @@ try {
       junk: ["could not be drawn", "{\"", "TASKUARY-", "[object Object]", "undefined", "NaN", "```", "no preview"].filter((w) => text.includes(w)), overflow: [...new Set(wide)].slice(0, 6),
       imgs: [...pg.querySelectorAll("img")].filter(seen).map((i) => `${(i.getAttribute("src") || "").split("/").slice(-1)[0].slice(0, 40)}:${i.naturalWidth ? "ok" : "BROKEN"}`).join(","),
       focus: (({ tagName: n, className: c } = document.activeElement || {}) => `${String(n || "").toLowerCase()}.${String(c || "").split(" ")[0]}`)(),
-      video: [...pg.querySelectorAll("video")].map((v) => `video ${v.videoWidth}x${v.videoHeight} ready=${v.readyState}`).join(","), pageX: document.documentElement.scrollWidth > innerWidth + 2 }; });
+      video: [...pg.querySelectorAll("video")].map((v) => `video ${v.videoWidth}x${v.videoHeight} ready=${v.readyState}`).join(","), pageX: document.documentElement.scrollWidth > innerWidth + 2,
+      // ...and a table or a page of words sized by its lines (taskOutputs.linesFit): the room its wait held against the room it took - a gap is a jump
+      fit: [...pg.querySelectorAll("[data-tq-fit]")].filter(seen).map((e) => { const probe = Object.assign(document.createElement("div"), { style: `height:${e.dataset.tqFit || "0"}` });
+        e.parentElement.append(probe); const held = probe.getBoundingClientRect().height; probe.remove();
+        return `held ${e.dataset.tqFit ? Math.round(held) : "?"}px, took ${Math.round(e.getBoundingClientRect().height)}px`; }).join(", "),
+      // ...and every link to one of his skills (skillLinks.js), with the place it opens
+      skills: [...pg.querySelectorAll("a[href^='#skill=']")].filter(seen).map((a) => `${a.innerText.trim()} -> ${a.getAttribute("href")}`).join(", "),
+      browse: location.hash }; });
   // WHAT HE SEES, THEN ALL OF IT: `name` as the page stands in a window 1000 tall - nothing resized or scrolled by this, so a card drawn off
   // the screen or a blank chat is in the shot - and, where the chat is longer than its window, `name-all` with the window grown to hold it
   const chat = () => page.evaluate(() => { const v = document.querySelector("[data-tq-task-page] .tq-aui-viewport"); if (!v) return null;
@@ -256,6 +369,7 @@ try {
   // one press of his: a tick box, a row of a group of files picked by its name, or the lit button whose words match
   const press = (re) => page.evaluate((src) => { const pg = document.querySelector("[data-tq-task-page]"); if (!pg) return "NO TASK PAGE";
     if (src === "tick") { const c = pg.querySelector("[data-tq-bulk-row] input[type=checkbox]"); if (!c) return "NO TICK BOX"; c.click(); return "ticked the first row's box"; }
+    if (src.startsWith("tab:")) { const b = [...pg.querySelectorAll("[data-tq-line-tab]")].find((x) => x.innerText.replace(/^[✓✗] /, "").trim() === src.slice(4)); if (!b) return "NO SUCH TAB"; b.click(); return `tab ${src.slice(4)}`; }
     if (src.startsWith("pick:")) { const r = [...pg.querySelectorAll("[data-tq-pick]")].find((x) => x.innerText.trim() === src.slice(5)); if (!r) return "NO SUCH ROW"; r.click(); return `picked ${src.slice(5)}`; }
     const b = [...pg.querySelectorAll(".tq-aui-viewport button, .tq-aui-viewport [role=button], [data-tq-browser-pane] button, button")].find((x) => new RegExp(src).test(x.innerText.trim()) && !x.disabled && x.getBoundingClientRect().width > 0);
     if (!b) return "NO SUCH BUTTON"; b.click(); return `pressed ${b.innerText.trim()}`; }, typeof re === "string" ? re : re.source);
@@ -285,6 +399,55 @@ try {
     return out.join(" | ");
   };
   const flush = () => writeFile(path.join(OUT, "README.txt"), said.join("\n") + "\n");
+  if (SIZE) {
+    // ...each card's box in every painted frame, by the node itself (a card built again under another node is another row: `gone`, `new`)
+    const watch = () => page.evaluate(() => { const v = document.querySelector("[data-tq-task-page] .tq-aui-viewport"); if (!v) return false;
+      v.scrollTop = v.scrollHeight; const ids = new WeakMap(); let n = 0; window.__sz = { cards: {}, frames: 0, off: 0, ups: 0, top: v.scrollTop, under: 0 };
+      const tick = () => { const z = window.__sz; if (!z || z.stop) return; z.frames++;
+        const cs = [...v.querySelectorAll(".tq-turn-frame")].filter((c) => !c.parentElement.closest(".tq-turn-frame"));
+        for (const c of cs) { if (!ids.has(c)) ids.set(c, ++n); const k = ids.get(c), h = Math.round(c.getBoundingClientRect().height);
+          const e = z.cards[k] ||= { what: (c.getAttribute("data-tq-review-kind") || [...c.attributes].map((a) => a.name).find((a) => /^data-tq-/.test(a)) || "frame").replace("data-tq-", ""), hs: [], first: z.frames, last: 0 };
+          if (h && e.hs[e.hs.length - 1] !== h) e.hs.push(h); e.last = z.frames; }
+        if (v.scrollTop < z.top - 1) z.ups++; z.top = v.scrollTop; { const b = cs.length && cs[cs.length - 1].getBoundingClientRect().bottom; if (b && b > v.getBoundingClientRect().bottom + 2) z.off++; }
+        // ...and nothing of the agent's under a card that waits: the last waiting card's foot against the chat's last drawn thing
+        requestAnimationFrame(() => setTimeout(tick, 0)); }; requestAnimationFrame(() => setTimeout(tick, 0)); return true; });
+    const took = () => page.evaluate(() => { const z = window.__sz; if (!z) return null; z.stop = true; return z; });
+    const line = async () => { const b = await page.$("[placeholder^=\"Message the agent\"]") || await page.$("[data-tq-task-page] [data-tq-composer] textarea"); if (!b) return "NO BOX";
+      await b.click(); await page.keyboard.type("Hold it - the numbers changed."); await page.keyboard.press("Enter"); return "typed his line"; };
+    const NO = /^(Dismiss|Don.t \w+.*|Not now|Reject|Skip|No)$/;
+    // ...what settles a card of this shape by his yes: its own presses, as the gallery presses them
+    const yes = async (t) => { const out = []; await t.before?.();
+      for (const [re, name, wait = 3500] of t.press || []) { out.push(re === null ? "waited" : typeof re === "function" ? await re(page) : await press(re)); await sleep(wait); }
+      await t.after?.(); return out.join(", ") || "nothing to press"; };
+    const SETTLES = { press: yes, twice: async (t) => { const a = await yes(t); const last = (t.press || []).filter(([re]) => re instanceof RegExp).pop();
+        const b = last ? await press(last[0]) : ""; await sleep(2500); return `${a}; again: ${b}`; },
+      no: async () => { const d = await press(NO); await sleep(3500); return d; },
+      line: async () => { const d = await line(); await sleep(6000); return d; },
+      fails: async (t) => { await api("/api/fixture/outbox", { fail: "The mailbox refused the message: 550 mailbox unavailable." });
+        await fx("world", { refuse: Object.fromEntries(["linkedin_post", "jira_comment", "jira_move", "quickbooks_bill", "bluesky_post"].map((k) => [k, "The service refused it: 503."])) }).catch(() => {});
+        const d = await yes(t); await api("/api/fixture/outbox", { delay: 0.6 }); await fx("world", { lands: ["linkedin_post", "jira_comment", "jira_move", "quickbooks_bill"] }).catch(() => {}); return d; },
+      restart: async (t) => { await fx("down", { taskId: t.taskId }); await page.reload({ waitUntil: "domcontentloaded" }); await sleep(3500); await watch(); await sleep(400); return `restarted; ${await yes(t)}`; } };
+    const KINDS = (process.env.KINDS || "email,reply,replyversions,chatreply,post,postbrowser,postset,postline,reddit,push,comment,jira,qbobill,syswrite,settings,skill,bulk,bulkposts,line,shell,handover,signin,"
+      + "question,freeq,mixedq,onequestion,twoemails,failed,mailfails,restarted,postvia,form,meeting,delete,signform,skilluse,pr,issue,pdf,image,mix,view").split(",").filter((k) => SHAPES[k] && (!ONLY.length || ONLY.includes(k)));
+    const table = ["kind | settle | what was done | cards: heights seen (px) | frames | off the foot | moves up | verdict"];
+    for (const k of KINDS) for (const [sn, f] of Object.entries(SETTLES)) {
+      if ((process.env.SETTLES || "press,twice,no,line,fails,restart").split(",").indexOf(sn) < 0) continue;
+      let row = `${k} | ${sn} | `;
+      try { const t = await SHAPES[k](); await open(t.taskId, 1440, "light");
+        if (!(await watch())) throw new Error("no chat"); await sleep(500);
+        await page.screenshot({ path: path.join(OUT, `${k}-${sn}-0.png`), captureBeyondViewport: false });
+        const did = await f(t); const z = await took();
+        await page.screenshot({ path: path.join(OUT, `${k}-${sn}-1.png`), captureBeyondViewport: false });
+        // ...a card taken down with another standing in its box from the next frame, at its height: the same footprint, built again
+        const again = (c) => Object.values(z.cards).some((n) => n !== c && n.first >= c.last && n.first <= c.last + 3 && n.hs.length === 1 && n.hs[0] === c.hs[c.hs.length - 1]);
+        const cards = Object.entries(z.cards).map(([id, c]) => `${c.what}#${id} ${c.hs.join(">")}${c.first > 3 ? " (new)" : ""}${c.last < z.frames - 2 ? (again(c) ? " (built again, same box)" : ` (GONE at frame ${c.last})`) : ""}${c.first > 3 ? ` from frame ${c.first}` : ""}`);
+        const bad = Object.values(z.cards).some((c) => c.hs.length > 1 || (c.last < z.frames - 2 && !again(c))) || z.ups || z.off;
+        row += `${String(did).slice(0, 90)} | ${cards.join("; ") || "none"} | ${z.frames} | ${z.off} | ${z.ups} | ${bad ? "MOVES" : "same"}`;
+      } catch (e) { row += `NOT RUN - ${e.message.slice(0, 160)}`; }
+      table.push(row); console.log(row); await writeFile(path.join(OUT, "SIZE.txt"), table.join("\n") + "\n");
+    }
+    said.push(...table);
+  }
   for (const [k, t] of Object.entries(made)) {
     said.push(`${k}  (task ${t.taskId})`, ...t.said);
     // ...and where each of its cards stands in the store as the page is opened: a card greyed on the screen is one something settled

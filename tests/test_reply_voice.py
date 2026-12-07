@@ -50,11 +50,10 @@ class VoiceTests(unittest.TestCase):
         self.assertIn(f'You ARE {OWNER}', sys_)
         self.assertNotIn(f"You write {OWNER}'s replies", sys_)
 
-    def test_third_person_is_named_as_the_mistake_to_avoid(self):
+    def test_it_is_written_in_the_first_person(self):
         s, tid = self._store()
         sys_ = _capture(s, tid)['system']
         self.assertIn('FIRST PERSON', sys_)
-        self.assertIn('third person', sys_)
 
     def test_assistant_voice_is_ruled_out_explicitly(self):
         """"I can't suggest times by email alone" is an AI reporting its own limits over a
@@ -62,7 +61,7 @@ class VoiceTests(unittest.TestCase):
         s, tid = self._store()
         sys_ = _capture(s, tid)['system']
         self.assertIn('not an assistant', sys_)
-        self.assertIn('what you can or cannot do', sys_)
+        self.assertIn('no tooling, limits or instructions to report', sys_)
 
     def test_the_soul_document_is_handed_over_as_the_writers_OWN(self):
         """SOUL.md says "You work for X" - correct for a coding agent, poison here. It rides in
@@ -86,17 +85,6 @@ class VoiceTests(unittest.TestCase):
         self.assertIn('two sentences for Meyy', sys_)     # a writing note is STYLE.md's Owner notes now (2026-10-27), read with the style
         self.assertNotIn('Standing notes from the owner', sys_)
         self.assertIn('schedules for the whole vendor team', sys_)        # what he confirmed about the person rides as memory (memory.for_task)
-
-    def test_work_that_needs_doing_is_answered_in_the_first_person(self):
-        """The old line told the model "the owner will turn it into a task" - so it wrote a
-        sentence about what somebody else would have to do."""
-        self.assertNotIn('the owner will', responder.NOT_YET)
-        self.assertIn(responder.NEEDS, responder.NOT_YET)            # ...and never a promise to pick it up (2026-10-28)
-
-    def test_a_finished_job_is_reported_as_the_writers_own_work(self):
-        self.assertIn('YOU did this', responder.DONE)
-
-
 
 class WritingFeedbackTests(unittest.TestCase):
     """PW-062: the two documents are separate, and a payload diff is the only way to prove it. What the

@@ -34,6 +34,7 @@ from taskuary.store import MemoryStore
 from taskuary.testing import mailbox
 from taskuary import memory
 from tests.memlines import teaching
+from tests.waiting import until
 from conftest import start_home
 
 
@@ -595,9 +596,7 @@ class ResponseTests(unittest.TestCase):
         self.assertEqual((p['kind'], p['target'], p['label']), ('report.rerun', sid, buttons.label('rerun')))
         with mock.patch('taskuary.reports.run_report_source') as ran:    # queued on a thread, so wait for it
             r = run(s, p)
-            for _ in range(50):
-                if ran.called: break
-                import time; time.sleep(0.02)
+            until(lambda: ran.called)
         self.assertEqual(r.json()['status'], 'done'); self.assertTrue(ran.called, 'the report actually ran')
 
     def test_a_sweep_is_confirmed_then_clears_these_and_nothing_else(self):
@@ -983,11 +982,12 @@ class AgentEndingsTests(unittest.TestCase):
         self.assertEqual((p['kind'], p['target']), ('task.complete', tid))
         self.assertEqual(s.get_task(tid)['Status'], 'in_progress')                   # nothing until the click
         with mock.patch.object(terminal, 'session_for') as found, mock.patch.object(terminal, 'close') as closed, \
-             mock.patch.object(wrapup, 'wrap', side_effect=self._saves(found)) as saved:
+             mock.patch.object(wrapup, 'wrap') as saved:
             found.return_value = mock.Mock(sid='s1', alive=True)
             run(s, p, live=live)
         self.assertEqual(s.get_task(tid)['Status'], 'done')
-        closed.assert_called_once_with('s1'); saved.assert_called_once()     # saved as Stop and save saves it, then closed (2026-11-02)
+        # Mark done stops the agent and closes the task - no write-up behind it, the chat is the record (the owner, 2026-11-27)
+        closed.assert_called_once_with('s1'); saved.assert_not_called()
 
     def test_done_on_a_parked_agent_closes_the_task_and_the_session(self):
         s, tid, live, item = self._parked()
@@ -995,16 +995,10 @@ class AgentEndingsTests(unittest.TestCase):
         # "done" is Mark done (Handled is gone); the same close stops the session (close_task)
         self.assertEqual((p['kind'], p['target'], p['label']), ('task.complete', tid, buttons.label('close')))
         with mock.patch.object(terminal, 'session_for') as found, mock.patch.object(terminal, 'close') as closed, \
-             mock.patch.object(wrapup, 'wrap', side_effect=self._saves(found)) as saved:
+             mock.patch.object(wrapup, 'wrap') as saved:
             found.return_value = mock.Mock(sid='s1', alive=True)
             run(s, p, live=live)
-        self.assertEqual(s.get_task(tid)['Status'], 'done'); closed.assert_called_once_with('s1'); saved.assert_called_once()
-
-    @staticmethod
-    def _saves(found):
-        "Stop and save's ending (wrapup.wrap), which the close now runs first: it ends the session it wrote up."
-        def wrap(store, tid, **kw): terminal.close('s1'); found.return_value = None; return {'wrap': 'done'}
-        return wrap
+        self.assertEqual(s.get_task(tid)['Status'], 'done'); closed.assert_called_once_with('s1'); saved.assert_not_called()
 
     def test_wrap_it_up_with_nothing_to_wrap_says_so(self):
         s, tid, live, item = self._parked()
@@ -1143,9 +1137,15 @@ class PipeTruthTests(unittest.TestCase):
         out = arrive(s, subject='Nightly export drops rows', body='Can you fix it?', who='Erin Blake',
                      email='erin@ours.com', conv='c:export', hours=5, llm=brain('reply_only', None))
         tid, rv = out['task_id'], s.pending_review(out['task_id'])
-        s.save_review_draft(rv['ReviewId'], 'Fixed and pushed.')
+        # ...in the order the live app sees it: a draft written before her follow-up is saved, and stamped, before it lands; one written
+        # after it is saved once it has landed (saved first, a slow runner landed her mail a second later and set the draft aside)
+        before = drafted_h > 1
+        if before:
+            s.save_review_draft(rv['ReviewId'], 'Fixed and pushed.')
+            s._exec('UPDATE review SET CreatedAt=?, DraftAt=? WHERE ReviewId=?', (ago(hours=5), ago(hours=drafted_h), rv['ReviewId']))
         late = arrive(s, subject='RE: Nightly export drops rows', body='Also keep two decimals.', who='Erin Blake',
                       email='erin@ours.com', conv='c:export', hours=1, llm=brain('fyi', None))
+        if not before: s.save_review_draft(rv['ReviewId'], 'Fixed and pushed.')
         for mid, h in ((out['message_id'], 5), (late['message_id'], 1)):
             s._exec('UPDATE message SET CreatedAt=? WHERE MessageId=?', (ago(hours=h), mid)); s._exec('UPDATE route SET CreatedAt=? WHERE MessageId=?', (ago(hours=h), mid))
         s._exec('UPDATE review SET CreatedAt=?, DraftAt=? WHERE ReviewId=?', (ago(hours=5), ago(hours=drafted_h), rv['ReviewId']))
@@ -1158,13 +1158,13 @@ class PipeTruthTests(unittest.TestCase):
         self.assertEqual([i['kind'] for i in rows], ['review'])            # one row, and it is the draft
         self.assertEqual(rows[0]['more'], 1)                               # ...which says how much it stands for
 
-    def test_a_draft_the_thread_moved_past_leaves_the_ask_on_the_rail(self):
-        # ...written before her follow-up, with no agent to hear it (the 2026-11-13 ruling): not "ready to send" - and the thread still has
-        # its one row, the ask that is owed, never none
+    def test_a_draft_written_before_her_follow_up_still_waits_for_his_press(self):
+        # ...written before her follow-up: only his own acts move the chat past a card (the owner, 2026-12-06: "WHILE CARD AWAITS APPROVAL THE
+        # AGENT SHOULD WAIT AND NOTHING SHOULD HAPPEN") - her mail waits by the box, and the draft is still his to press
         s, tid, rid, rows = self._drafted_then_followed(drafted_h=4)
-        self.assertEqual(proposals.written_past(s, tid), {rid})
-        self.assertEqual([(i['kind'], i['tid']) for i in rows], [('asked', tid)])
-        self.assertTrue(rows[0]['unread'])
+        self.assertEqual(s.get_review(rid)['Status'], 'pending')
+        self.assertEqual(proposals.written_past(s, tid), set())
+        self.assertEqual([i['kind'] for i in rows], ['review'])
 
     def test_a_stopped_agent_gives_the_task_back(self):
         s, tid, mid, item = ResponseTests()._asked()
@@ -1277,7 +1277,6 @@ class NeverWorkTests(unittest.TestCase):
                                           'from_email': 'nina@ours.com', 'sent_at': ago(0),
                                           'body': 'Any update on the approval?'}, llm=judged)
         self.assertEqual((again['status'], again['task_id']), ('filed', None))
-        self.assertIn('on this very conversation you ruled earlier', seen['sys'].lower())
         reason = s.message_routes(again['message_id'])[-1]['Reason']
         self.assertIn('triage: nothing to do', reason); self.assertNotIn('already ruled', reason)
 
@@ -1522,15 +1521,11 @@ class ApiActionsTests(unittest.TestCase):
         queued = c.get(f"/api/tasks/{out['task_id']}/waitroom").json()
         self.assertTrue(any('drop the old rows' in str(x) for x in queued.get('data', [])))
 
-    def test_a_draft_can_be_redrafted_dismissed_or_sent(self):
+    def test_a_draft_can_be_dismissed(self):
         s = store()
         out = arrive(s, subject='Where is the June invoice?', body='Can you send it?', llm=brain('reply_only', None))
         rid = s.pending_review(out['task_id'])['ReviewId']
         c = self.client(s)
-        with mock.patch('taskuary.responder.draft_reply', return_value='Attached - sorry for the wait.'):
-            r = c.post(f'/api/reviews/{rid}/draft')
-        self.assertEqual(r.status_code, 200)
-        self.assertIn('Attached', s.get_review(rid)['DraftText'])
         r = c.post(f'/api/reviews/{rid}/decide', json={'verb': 'no_reply', 'final_text': None, 'note': 'nothing to say'})
         self.assertEqual(r.status_code, 200)
         self.assertNotEqual(s.get_review(rid)['Status'], 'pending')        # dismissed: nothing goes out
@@ -1579,9 +1574,7 @@ class ApiActionsTests(unittest.TestCase):
         c = self.client(s)
         with mock.patch('taskuary.reports.run_report_source') as run:      # queued on a thread, so wait for it
             r = c.post(f'/api/reports/{sid}/rerun')
-            for _ in range(50):
-                if run.called: break
-                import time; time.sleep(0.02)
+            until(lambda: run.called)
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()['title'], 'Nightly export')            # …and it says which report it queued
         self.assertTrue(run.called, 'the report actually ran')

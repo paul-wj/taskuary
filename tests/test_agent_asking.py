@@ -14,7 +14,7 @@ class RailReadsTheSessionTests(unittest.TestCase):
                  'line': 'coding is waiting on you', 'tail': ['Shall I also fix the import?']}]
         card = funnel.from_agents(s, live_state=live)[0]
         self.assertFalse(card['asking'])
-        self.assertEqual(card['why'], 'coding is waiting on you')
+        self.assertEqual(card['why'], 'waiting for your input')
 
 
 class RegularAgentQuestionTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class RegularAgentQuestionTests(unittest.TestCase):
         ws.record(s, t, 'g1', 'input_needed', request_id='r1', text='Which letterhead?', choices=['Old', 'New'], source='api')
         fake = types.SimpleNamespace(store=s, task_id=t, sid='g1', label='assistant', agent='assistant', mode='chat', alive=True,
                                      busy=False, started='', provider='p', model='m', pick='p', resume_notice=None, cli_sid=None,
-                                     waiting=lambda: True, idle=lambda: 5, phase=lambda: 'parked', tail=lambda n=3: ['Which letterhead?'])
+                                     waiting=lambda: True, idle=lambda: 5, phase=lambda: 'parked', tail=lambda n=3: ['Which letterhead?'], ran=lambda: 'm')
         info = general.GeneralSession.info(fake, details=False)
         self.assertEqual((info['request'] or {}).get('choices'), ['Old', 'New'])
         self.assertEqual(info['state'], 'asking')
@@ -125,6 +125,7 @@ def test_every_worker_is_told_effort_in_proportion_and_a_missing_tool_is_no_stop
     with mock.patch.object(browserview, 'installed', return_value=False), mock.patch.object(browserview, 'can_set_up', return_value=True), \
          mock.patch.object(browserview, 'set_up', return_value='the download was refused'), \
          mock.patch.dict(apiagent.OFFERED, {}, clear=True), mock.patch.dict(apiagent.TOOLBOX, {}, clear=True):
-        try: apiagent.run_tool(None, 7, 's1', 'browser_open', {'url': 'https://trainly.example/signup'}); said = ''
+        # ...answered in the one shape every tool answers in (done / not done / next), or refused - either way it says nothing was done
+        try: said = str(apiagent.run_tool(None, 7, 's1', 'browser_open', {'url': 'https://trainly.example/signup'}))
         except ValueError as e: said = str(e)
-    assert 'Go on without it' in said and 'asking again' not in said, said
+    assert 'nothing was done in it' in said and 'asking again' not in said, said

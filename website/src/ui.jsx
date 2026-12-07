@@ -1,11 +1,9 @@
 // Shared Task Hub atoms: chips, channel icons, relative time. Light + compact.
 import { says } from "./laneSays.js";
-import { laneMeta, taskStateMeta } from "./funnelPile.js";
-import { chatReady } from "./railStatus.js";
-import { isGeneralKind } from "./autostart.js";
+import { taskStateMeta } from "./funnelPile.js";
 import { AGENT, NOT_SENT, READY } from "./taskLifecycle.js";
 import { WORD } from "./lanes.js";
-import { ago, agoMins, dur, durSince } from "./timeWords.js";
+import { ago, agoMins, dur, durSince, plural } from "./timeWords.js";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t, translateDescriptor } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
@@ -66,6 +64,7 @@ import { ROLES, ACTION_COLORS, TAGS, ASSISTANT, ALERT, BORDER, CATPPUCCIN, TASK_
 import { MESSAGE, shownAgent } from "./kinds.js";
 import { codingChoice, codingChoices } from "./brainOptions.js";
 import { devSeen, rememberDev } from "./devSeen.js";
+import { CODE_ROWS } from "./codeBox.js";
 // a waiting note the Assistant passed on keeps the owner's words and its own version apart (waitroom.SEP): the owner's are what is shown
 export const ownWords = (note) => String(note || "").split("\x1f")[0].trim();
 const message = (source, values = {}) => ({ source, values });
@@ -497,11 +496,15 @@ export const DiffFiles = ({ files, cwd, branch }) => {
    the set. One list, one shape per row: what it is, and what it does. */
 /* ── Voice into prompts. Is there a speech-to-text connector at all (Connections → AI — voice)?
    Asked once per mount; the mic explains itself when there is none. ── */
+// ...the answer kept a minute for every mic drawn after it (a task opened asked again beside its chat); a choice changed asks at once
+let voiceHeld = null;
 export const useVoiceReady = () => {
-  const [v, setV] = React.useState(null), [n, setN] = React.useState(0);
+  const [v, setV] = React.useState(() => (voiceHeld && Date.now() - voiceHeld.at < 60000 ? voiceHeld.data : null)), [n, setN] = React.useState(0);
   React.useEffect(() => {
     let alive = true;
-    api.get("/api/voice/status", { params: { builtin: true } }).then(({ data }) => alive && setV(data)).catch(() => alive && setV({ ready: false }));
+    if (!n && voiceHeld && Date.now() - voiceHeld.at < 60000) { setV(voiceHeld.data); return () => { alive = false; }; }
+    api.get("/api/voice/status", { params: { builtin: true } }).then(({ data }) => { voiceHeld = { at: Date.now(), data }; if (alive) setV(data); })
+      .catch(() => alive && setV({ ready: false }));
     return () => { alive = false; };
   }, [n]);
   React.useEffect(() => {
@@ -742,8 +745,8 @@ export const AgentReport = ({ body, artifacts: all = [] }) => {
   // ...and what it MADE: pages it published, files a chat showed (the owner, 2026-10-09: "agent work ... should reflect what it
   // did. simple task and any related artifacts it creates. replies, actions should be on the close out tab")
   const pages = all.filter((a) => isPublished(a) || a.kind === "shown");
-  // the session's last message rides at the END of the report (the agent's finish: AGENT REPORT ... LAST MESSAGE ...; CODER REPORT on older rows)
-  const [report, last] = String(body || "").replace(/^((?:AGENT|CODER) REPORT|HANDOVER NOTE)\n?/, "").trim().split(/\n+LAST MESSAGE\n/);
+  // the session's last message rides at the END of the report (the agent's finish: AGENT REPORT ... LAST MESSAGE ...)
+  const [report, last] = String(body || "").replace(/^(AGENT REPORT|HANDOVER NOTE)\n?/, "").trim().split(/\n+LAST MESSAGE\n/);
   const lead = (/^Summary:[ \t]*([\s\S]*?)(?=^(?:Triage|Determination|Actions|Found|Did|Next):|(?![\s\S]))/m.exec(report)?.[1] ?? report).trim();
   const [said, setSaid] = useState(answer?.url ? null : "");
   useEffect(() => {
@@ -776,7 +779,8 @@ export const AgentReport = ({ body, artifacts: all = [] }) => {
 
 // ...and every task page opens on the LAST READ, re-read behind it: each page read /api/agents afresh, so its agent buttons drew as
 // "nothing known yet" and flipped a beat later (the owner, 2026-10-26: "when you load task the buttons load then go gray then reload")
-let agentsLast = null;
+let agentsLast = null, agentsAt = 0;
+const AGENTS_MS = 60000;
 const agentsOf = (data) => ({
   agentsRead: true, codingReady: data.coding_ready ?? !!(data.brain_list || []).length,
   // ...and Developer mode (agents.developer_mode): off, every job is a general agent's and no coding door is drawn (the owner, 2026-11-02)
@@ -800,8 +804,12 @@ export const useAgents = () => {
   const [v, setV] = useState(() => agentsLast || { ...AGENTS_UNREAD, devMode: devSeen() });
   useEffect(() => {
     let on = true;
-    const read = () => api.get("/api/agents").then(({ data }) => { agentsLast = agentsOf(data); rememberDev(agentsLast.devMode); if (on) setV(agentsLast); }).catch(() => {});
-    read(); window.addEventListener(SETUP_CHANGED, read);      // ...and again when an AI card or setting moves (wrote.movesSetup)
+    const read = () => { agentsAt = Date.now(); return api.get("/api/agents").then(({ data }) => { agentsLast = agentsOf(data); rememberDev(agentsLast.devMode); if (on) setV(agentsLast); })
+      .catch(() => { agentsAt = 0; }); };
+    // ...ONCE A MINUTE AT MOST, not on every view that mounts (the owner, 2026-12-03: "opening a task is just loading a transcript"): every task
+    // opened read every AI's state again beside its chat - a change still reads at once (SETUP_CHANGED)
+    if (!agentsLast || Date.now() - agentsAt > AGENTS_MS) read();
+    window.addEventListener(SETUP_CHANGED, read);      // ...and again when an AI card or setting moves (wrote.movesSetup)
     return () => { on = false; window.removeEventListener(SETUP_CHANGED, read); };
   }, []);
   return v;
@@ -913,55 +921,17 @@ export const isWaiting = (s) => (s?.waiting ?? (s?.idle >= IDLE_WAITING));
 // reads, so this costs nothing, and a question left for an hour should say so on the rail rather than only inside the task. The task
 // list and the task page each typed this once (2026-10-18).
 export const askedAgo = (task) => (task?.Session && isWaiting(task.Session) ? t("asked you {time}", { time: agoMins((Number(task.Session.idle) || 0) / 60) }) : "");
-// A LIVE SESSION SPEAKS FOR ITSELF. The run row says `running` for as long as the pty is up,
-// including while the CLI sits at its prompt waiting for an answer - so the rail read "agent
-// working" on TQ-0004 while the page header, the Wall and the toast all said the agent had
-// stopped and was waiting (2026-09-18). The run row decides only when there is no session to ask.
-export const busyNow = (t) => (t?.Session?.alive ? !isWaiting(t.Session) : t?.RunStatus === "running");
-// The ladder, top down: dropped, done, an agent is ACTUALLY running it, else it is yours.
-// "in_progress with nothing running" used to read as "agent working" - a task whose agent
-// finished without closing it then sat there looking busy and nobody was told.
-// THE RAIL SAYS WHAT THE WORK RAIL SAYS. Everything that was not done, dropped or busy fell
-// through to ONE red "needs you", so an agent parked on a question and a reply waiting for your
-// yes wore the identical chip - two different moves, one word (the owner, 2026-09-22: "right now
-// it has tags needs you, which is agent stopped but now you are going to move that to reply
-// needed... just keep the same tags in in progress like in work").
-// The words come from taskuary/lanes.json, the one vocabulary the Work rail, chat and the
-// Timeline already build their tables from, so this rail cannot invent a fourth one.
-const taskLane = (t) => {
-  if (t.Session?.alive) return isWaiting(t.Session) ? "blocked" : "working";
-  if (t.RunStatus === "running") return "working";
-  if (t.RunStatus === "error") return "broken";        // it failed: your move, never back to queued
-  if (t.ReviewStatus === "pending") return "approve";  // a reply, or an action, waits for your yes
-  return "yours";                                      // real work with nobody on it
-};
-const laneState = (lane) => {
-  const m = laneMeta(lane), c = ROLES[m.role || "muted"];
-  return { key: lane, label: m.word, solid: c.solid, c: { bg: c.tint, fg: c.ink, bd: c.bd } };
-};
-// THE SERVER'S STATE WINS (taskstate.py, T1-T9): one rule for the list and the Board, the rail's own. `key` stays the
-// bucket the list files it under - a closed task, the agent's or yours, is done; a continued one is live work again.
-const fromServer = (k) => {
+export const stateOf = (task) => {
+  const s = task?.State, k = s?.key;
+  if (!k) return task?.Status === "dropped" ? ST.dropped : task?.Status === "done" ? ST.done : ST.queued;
   if (k === "closed") return ST.done;
   if (k === "dropped") return ST.dropped;
-  const m = taskStateMeta(k);
-  if (!m) return null;
-  const c = ROLES[m.role || "muted"];
-  return { key: k === "agentdone" ? "done" : k, state: k, label: m.word, mark: m.mark,
-    solid: c.solid, c: { bg: c.tint, fg: c.ink, bd: c.bd } };
-};
-export const stateOf = (t) => {
-  if (!t) return ST.queued;
-  const server = t.State && fromServer(t.State);
-  if (server) return server;
-  if (t.Status === "dropped") return ST.dropped;
-  if (t.Status === "done") return ST.done;
-  return laneState(taskLane(t));
+  const c = ROLES[(taskStateMeta(k) || {}).role || "muted"];
+  return { key: k === "agentdone" ? "done" : k, state: k, label: s.word, mark: s.mark, solid: c.solid, c: { bg: c.tint, fg: c.ink, bd: c.bd } };
 };
 export const StateChip = ({ task }) => {
   useLocale();
-  // ...a chat task's waiting move reads "agent ready for you" (railStatus.chatReady) - the key, and the filter it files under, stay
-  const s0 = stateOf(task), st = { ...s0, label: chatReady({ key: s0.state || s0.key, word: s0.label }, isGeneralKind(task?.Kind)).word };
+  const st = stateOf(task);
   // the rail's mark leads the word, as it does on the rail (⏳ waiting to start, 👋 agent waiting on you)
   return <Chip size="small" label={st.mark && st.mark !== "spinner" ? `${st.mark} ${t(st.label)}` : t(st.label)}
     sx={{ bgcolor: st.c.bg, color: st.c.fg, border: `1px solid ${st.c.bd}`, height: 19, fontSize: 10.5, fontWeight: 600 }} />;
@@ -1701,9 +1671,10 @@ export const SubjectRow = ({ subject, onChange, disabled }) => (
 // and still grows past it with the text.
 // `marks`: [start, end] spans of the text to light - the blanks Send refuses over (blanks.js, the owner 2026-10-30). A textarea
 // cannot colour its own words, so a copy of the text set the same way lies over it, transparent but for the marks, and scrolls with it.
-export const DraftField = ({ value, onChange, sx, inputProps, marks = [], ...rest }) => {
+// `code`: a command, a query, a script - wrapped, never scrolled sideways, and as tall as a generous height before it scrolls (codeBox.js)
+export const DraftField = ({ value, onChange, sx, inputProps, marks = [], code = false, ...rest }) => {
   const ref = useRef(null), drag = useRef(null), wrap = useRef(null);
-  const [rows, setRows] = useState(0), [cap, setCap] = useState(24);
+  const [rows, setRows] = useState(0), [cap, setCap] = useState(code ? CODE_ROWS : 24);
   const [box, setBox] = useState(null), [top, setTop] = useState(0);
   const marked = marks.length > 0;
   useLayoutEffect(() => {
@@ -1729,7 +1700,7 @@ export const DraftField = ({ value, onChange, sx, inputProps, marks = [], ...res
       // ...64px under it: Send's row and its margins - at 56 Send stood 1-3px past the column's foot (1366, and 1440 once the silent
       // strip gave the dock's 31px back, 2026-10-26), was scrolled to, and the column opened scrolled; four rows at least, so a short column keeps Send in view
       const room = col ? col.clientHeight - (el.getBoundingClientRect().top - col.getBoundingClientRect().top + col.scrollTop) - 64 : Infinity;
-      setCap(Math.max(col ? 4 : 8, Math.floor(Math.min(window.innerHeight * 0.6, room) / line(el))));
+      setCap(code ? CODE_ROWS : Math.max(col ? 4 : 8, Math.floor(Math.min(window.innerHeight * 0.6, room) / line(el))));
     };
     fit(); window.addEventListener("resize", fit);
     const cro = col && new ResizeObserver(fit); cro?.observe(col);
@@ -1744,7 +1715,7 @@ export const DraftField = ({ value, onChange, sx, inputProps, marks = [], ...res
   const field = <TextField fullWidth multiline minRows={Math.max(2, rows)} maxRows={Math.max(cap, rows)} value={value} onChange={onChange} {...rest}
     inputRef={ref} inputProps={{ ...inputProps, "data-tq-draft": "", onPointerDown: () => { drag.current = { t: 0 }; },
       onScroll: (e) => { if (marked) setTop(e.currentTarget.scrollTop); inputProps?.onScroll?.(e); } }}
-    sx={{ ...sx, "& textarea": { ...(sx?.["& textarea"] || {}), resize: "vertical" } }} />;
+    sx={{ ...sx, "& textarea": { ...(sx?.["& textarea"] || {}), resize: "vertical", ...(code ? { overflowX: "hidden" } : {}) } }} />;
   const text = String(value ?? "");
   const pieces = [];
   // ...a mark's kind (textDiff.changeMarks): "add" lights words a change brings, "del" a thin tick where words it takes out stood; none is a blank

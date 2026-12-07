@@ -96,7 +96,7 @@ class MergedPullRequestOwesNoReplyTests(unittest.TestCase):
                        'FromEmail': 'erin@northwind.example', 'BodyText': 'PR opened', 'Status': 'routed'})
         prev, wrapup.REFRESH = wrapup.REFRESH, None
         try:
-            with mock.patch('taskuary.responder.write_draft', return_value='Merged, thanks.') as draft:
+            with mock.patch('taskuary.responder.draft_for_review', return_value='Merged, thanks.') as draft:
                 out = wrapup.finish(s, tid, {'summary': 'merged', 'outcome': 'did_work'}, None, 'coding', no_reply=True)
         finally: wrapup.REFRESH = prev
         draft.assert_not_called()
@@ -132,4 +132,3 @@ class SavedIsItsOwnLaneTests(unittest.TestCase):
         with mock.patch('taskuary.terminal.live_sessions', return_value=[]):
             lanes = [i['lane'] for i in processing_unread.build(s, live_state=[], include_read=True)['items'] if i.get('tid') == tid]
         self.assertEqual(lanes, ['saved'])
-        self.assertEqual(funnel.LANE_WORDS['saved'][0], 'stopped and saved')

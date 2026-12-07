@@ -5,23 +5,26 @@ import React from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { findAndReplace } from "mdast-util-find-and-replace";
-import { Box, Button, Dialog, DialogContent, DialogTitle, IconButton } from "@mui/material";
-import CloseIcon from "@mui/icons-material/Close";
+import { Box } from "@mui/material";
+import api from "./api.js";
+import { linkOpened, linkOpener } from "./browserSplit.js";
 import { BORDER, DIM, INK, PANEL, mono } from "./theme.jsx";
 
 import { linkRefs, looksMd, refParts } from "./mdText.js";
-import { appLink, linkRoad, openAppLink, ownPath, placeOnly } from "./appLinks.js";
+import { appLink, linkRoad, openAppLink, ownPath, placeOnly, taskNum } from "./appLinks.js";
 import { codeLocalPaths, localFile, plainCitations } from "./taskOutputs.js";
+import { isPath, linkPaths, lookup, pathOf } from "./localPaths.js";
 import CopyCorner from "./CopyCorner.jsx";
 import { t } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
 import { attUrl, saveFile } from "./fileSave.js";
 import { FileView, isPdf } from "./PublishedPages.jsx";
 import { PictureDialog } from "./PictureView.jsx";
-import ViewSpec from "./ViewSpec.jsx";
+import ViewSpec, { WordsTable } from "./ViewSpec.jsx";
 import { fencedView } from "./viewSpec.js";
-import { useOverlay } from "./overlays.js";
 import { useTableFit } from "./tableFit.js";
+import { SkillNames } from "./skillNames.js";
+import { linkSkills } from "./skillLinks.js";
 export { looksMd };
 
 const TASK_LINK = /#task=(\d+)/;
@@ -29,44 +32,26 @@ const TASK_LINK = /#task=(\d+)/;
 // card, its buttons live, and its link #new-task&kind=send&to=<them> opened a send ready-addressed. Inside an Outside - a message's body - a
 // link to a page of ours opens only the page (placeOnly), and a fence is the text it is
 const Outside = React.createContext(false);
-// A WEB LINK IN A CHAT'S ANSWER OPENS OVER IT, as a file the agent made does (the owner, 2026-11-05: "links should show in popup view as well
-// like preview of all other files"): inside a LinkPopups - an agent's turns, an item's answers - an http(s) link is a framed page with its
-// address for a title, Open in browser and Close. A site that refuses framing stays blank, which the page cannot always tell, so it says so
-const LinkPop = React.createContext(null);
+// A WEB LINK IN A TASK'S CHAT OPENS IN THE TASK'S OWN BROWSER (the owner, 2026-12-01): a framed preview with a press to his own browser, twice, was "useless.
+// if they do that it won't be sent back to taskuary" - his own Chrome, which neither Taskuary nor the agent sees. Inside a TaskLinks the press
+// opens the page in a tab of the Chrome the task's agent drives (browserview.open_link), shown beside the chat; the server never opens the app's
+// own address there, and a link to a page of ours still opens only that page, here (placeOnly, T8)
+const TaskBrowser = React.createContext(null);
 export const isWebLink = (h) => /^https?:\/\//i.test(String(h || "").trim());
-export function LinkDialog({ url, onClose }) {
-  useOverlay(!!url, onClose, { typeThrough: true });
-  if (!url) return null;
-  const out = () => { window.open(url, "_blank", "noopener,noreferrer"); onClose(); };
-  return (
-    <Dialog open onClose={onClose} maxWidth="lg" fullWidth data-tq-link-dialog={url}>
-      <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1, py: 1, fontSize: 14 }}>
-        <span title={url} style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 600 }}>{url}</span>
-        <Button size="small" onClick={out} data-tq-link-out="">Open in browser</Button>
-        <IconButton size="small" aria-label="Close" onClick={onClose}><CloseIcon fontSize="small" /></IconButton>
-      </DialogTitle>
-      <DialogContent dividers sx={{ p: 0, display: "flex", flexDirection: "column" }}>
-        {/* ...in an opaque origin (no allow-same-origin): a page of ours framed here would have run as Taskuary, its token in reach (T8) */}
-        <iframe src={url} title={url} sandbox="allow-scripts allow-forms allow-popups" referrerPolicy="no-referrer"
-          style={{ border: 0, width: "100%", height: "70vh", background: "var(--tq-panel, #fff)" }} />
-        <Box data-tq-link-blank="" sx={{ px: 1.5, py: 0.75, fontSize: 12, color: DIM, borderTop: `1px solid ${BORDER}` }}>
-          If it stays blank, this site won't show inside Taskuary - <Box component="button" type="button" onClick={out}
-            sx={{ border: 0, p: 0, bgcolor: "transparent", color: "var(--tq-link, #55697a)", fontWeight: 600, cursor: "pointer", font: "inherit" }}>Open in browser</Box>
-        </Box>
-      </DialogContent>
-    </Dialog>
-  );
-}
-export function LinkPopups({ children }) {
-  const [url, setUrl] = React.useState("");
-  return <LinkPop.Provider value={setUrl}>{children}<LinkDialog url={url} onClose={() => setUrl("")} /></LinkPop.Provider>;
+const openLink = linkOpener((tid, url) => api.post(`/api/tasks/${tid}/browser/open`, { url }, { timeout: 0 }));
+const opener = (tid) => (url) => openLink(tid, url)
+  .then((r) => linkOpened(r.data?.sid), (e) => { throw new Error(e?.response?.data?.detail || "the page did not open in the task's browser"); });
+export function TaskLinks({ tid, children }) {
+  const open = React.useMemo(() => (taskNum(tid) ? opener(taskNum(tid)) : null), [tid]);   // no task, no task browser: the link opens as the web does
+  return <TaskBrowser.Provider value={open}>{children}</TaskBrowser.Provider>;
 }
 const fileName = (u) => { const n = String(u).split(/[?#]/)[0].split("/").pop() || "PDF"; try { return decodeURIComponent(n); } catch { return n; } };
 // `onTask` (the chat's): a task link opens it as a press of its rail row does, and a bare ref keeps its own words
 const A = ({ href, children, onTask }) => {
   // ...A FILE OF THIS TASK'S, LINKED IN THE WORDS, IS THAT FILE (walk 20: [x.html](<C:/.../outputs/TQ-0003/x.html>) was emptied by the markdown's
   // URL check, and the empty link opened a second Taskuary): the road a path named in a code span takes (LocalPath), an emptied link its words
-  const at = React.useContext(LocalFiles), lf = at && localFile(href, at.tid);
+  const at = React.useContext(LocalFiles), lf = at && localFile(href, at.tid), named = pathOf(href);
+  if (named != null) return at ? <HomePath tid={at.tid} raw={named}>{children}</HomePath> : <>{children}</>;
   if (lf) href = lf.url;
   // ...BY ITS ROAD (appLinks.linkRoad, the owner 2026-11-02): the web alone opens a new tab - the system browser, from the desktop window -
   // and the app's own address, written out whole or as a path, stays in the window like its #links
@@ -82,9 +67,11 @@ const A = ({ href, children, onTask }) => {
   // ...SAVED where it is (fileSave.saveFile), never a new tab: the desktop window handed that tab to the system browser, and a file
   // moved or deleted since the link was written opened a raw 404 there - now it is a line beside the link
   const [err, setErr] = React.useState(""), [saved, setSaved] = React.useState(""), raw = file ? own : href;
+  // ...A WEB LINK SAYS IT IS OPENING AT ONCE (his live app, 2026-12-06: "i click and nothing happens" - the task's browser took 5-8 s to open
+  // its tab, and the link stood as if dead): the line beside it, as a saved file's, gone when the page is up
   // ...but a PDF is READ under the link, Download beside it (PublishedPages.FileView, the viewer every file opens in; the owner, 2026-11-04)
   const [view, setView] = React.useState(false), pdf = file && isPdf({ name: fileName(raw) });
-  const pop = React.useContext(LinkPop), web = !!pop && road === "outside" && isWebLink(href);
+  const browse = React.useContext(TaskBrowser), web = !!browse && road === "outside" && isWebLink(href);
   if (file) href = attUrl({ url: own }, true);
   else if (page && outside) href = page;
   if (!String(href ?? "").trim()) return <>{children}</>;
@@ -94,7 +81,7 @@ const A = ({ href, children, onTask }) => {
       onClick={(e) => {
         if (m) { e.preventDefault(); if (onTask) onTask(Number(m[1])); else openAppLink(`task=${m[1]}`); }
         else if (page) { e.preventDefault(); openAppLink(page); }
-        else if (web) { e.preventDefault(); pop(String(href).trim()); }
+        else if (web) { e.preventDefault(); setErr(""); setSaved("opening in the task's browser…"); browse(String(href).trim()).then(() => setSaved(""), (x) => { setSaved(""); setErr(x.message); }); }
         else if (pdf) { e.preventDefault(); setView((v) => !v); }
         else if (file) { e.preventDefault(); setErr(""); setSaved(""); saveFile({ url: raw }).then(setSaved, (x) => setErr(x.message)); }
       }}>
@@ -118,18 +105,21 @@ const sx = {
   "& code": { ...mono, fontSize: 12, bgcolor: PANEL, px: 0.5, borderRadius: 0.5 },
   "& pre": { ...mono, fontSize: 12, bgcolor: PANEL, border: `1px solid ${BORDER}`, borderRadius: 1, p: 1, overflowX: "auto" },
   "& pre code": { bgcolor: "transparent", p: 0 },
+  // ...a name in a code span that is a link (his skill, skillLinks) reads as the link it is
+  "& a code": { color: "inherit" },
   "& blockquote": { m: 0, mb: 0.75, pl: 1.25, borderLeft: `3px solid ${BORDER}`, color: DIM },
   "& hr": { border: 0, borderTop: `1px solid ${BORDER}`, my: 1 },
   // a wide table scrolls inside its own box; the panel never grows sideways
   "& .tbl": { overflowX: "auto", mb: 0.75 },
-  "& table": { borderCollapse: "collapse", fontSize: 12.5, minWidth: "100%" },
+  // ...the words' own table only: a view drawn in the words (Pre, MdTable) keeps the view's look
+  "& .tbl table": { borderCollapse: "collapse", fontSize: 12.5, minWidth: "100%" },
   // a cell never splits a word: an `anywhere` inherited from the card let the table shrink a column below its
   // longest word, so "11" stood on two lines and "JavaScript" broke after "JavaScri" (the owner, 2026-09-25).
   // break-word still breaks a word too long for any line; the table scrolls sideways in .tbl before that.
-  "& th, & td": { border: `1px solid ${BORDER}`, px: 0.9, py: 0.45, textAlign: "left", verticalAlign: "top",
+  "& .tbl th, & .tbl td": { border: `1px solid ${BORDER}`, px: 0.9, py: 0.45, textAlign: "left", verticalAlign: "top",
     overflowWrap: "break-word", wordBreak: "normal" },
   "& .ref": { whiteSpace: "nowrap" },
-  "& th": { bgcolor: PANEL, fontWeight: 600, whiteSpace: "nowrap" },
+  "& .tbl th": { bgcolor: PANEL, fontWeight: 600, whiteSpace: "nowrap" },
   "& > :first-of-type": { mt: 0 }, "& > :last-child": { mb: 0 },
 };
 
@@ -157,10 +147,27 @@ const LocalPath = ({ f, children }) => {
     {f.image && <PictureDialog file={big ? { url: f.url, name: f.name, path: f.rel } : null} onClose={() => setBig(false)} />}
   </>);
 };
+// ...AND A PATH ON HIS COMPUTER ANYWHERE ELSE (localPaths.js): a link once the server says it is there - its click shows it in Explorer, Finder or
+// the file manager, the file selected, and says so on the link; until then, and where it is not there, the words it was
+const HomePath = ({ tid, raw, children }) => {
+  const [got, setGot] = React.useState(null), [said, setSaid] = React.useState("");
+  React.useEffect(() => { let on = true; lookup(api.post, tid, raw).then((f) => on && setGot(f)); return () => { on = false; }; }, [tid, raw]);
+  if (!got) return <>{children}</>;
+  const open = (e) => { e.preventDefault(); setSaid("");
+    api.post(`/api/tasks/${tid}/local-path`, { open: raw }).then((r) => setSaid(r.data?.opened ? (got.folder ? "opened in your file manager" : "shown in your file manager") : r.data?.note || ""),
+      (x) => setSaid(x?.response?.data?.detail || "it did not open")); };
+  return (<>
+    <a href={`file://${got.path}`} onClick={open} title={got.path} data-tq-home-path={got.folder ? "folder" : "file"}
+      style={{ color: "var(--tq-link, #55697a)", fontWeight: 600, textDecoration: "none" }}>{children}</a>
+    {said && <span data-tq-home-path-said="" style={{ color: DIM, fontWeight: 400 }}> — {said}</span>}
+  </>);
+};
 const Code = ({ children, node, ...rest }) => {
   const at = React.useContext(LocalFiles), kids = React.Children.toArray(children);
   const f = at && kids.length === 1 && typeof kids[0] === "string" ? localFile(kids[0], at.tid) : null;
-  return f ? <LocalPath f={f}>{children}</LocalPath> : <code {...rest}>{children}</code>;
+  if (f) return <LocalPath f={f}>{children}</LocalPath>;
+  const outside = React.useContext(Outside), raw = at && !outside && kids.length === 1 && typeof kids[0] === "string" && isPath(kids[0]) ? kids[0].trim() : null;
+  return raw ? <HomePath tid={at.tid} raw={raw}><code {...rest}>{children}</code></HomePath> : <code {...rest}>{children}</code>;
 };
 
 const keepRefs = (kids) => React.Children.map(kids, (k) => typeof k !== "string" ? k
@@ -185,14 +192,23 @@ export const MdLine = ({ text }) => (
   <ReactMarkdown remarkPlugins={PLUGINS} components={{ a: A, img: Img, p: ({ children }) => <>{children}</> }}>{plainCitations(text || "")}</ReactMarkdown>
 );
 // ...every table fits by the one rule (tableFit.js): its frame widens, then its font steps down, then it wraps at words, then it scrolls
-const FitTable = ({ children }) => { const ref = React.useRef(null); useTableFit(ref, [children]); return <div className="tbl" ref={ref}><table>{children}</table></div>; };
-export const Md = ({ text, onTask = null, outside = false }) => {
-  const at = React.useContext(LocalFiles), words = at ? codeLocalPaths(plainCitations(text || ""), at.tid) : plainCitations(text || "");
-  const within = React.useContext(Outside);
+// ...ONE TABLE FOR EVERY FILE: a markdown table and a sheet (PublishedPages) keep their columns and scroll in their card by the one rule (tableFit.js)
+export const FitTable = ({ children }) => { const ref = React.useRef(null); useTableFit(ref, [children]); return <div className="tbl" ref={ref}><table>{children}</table></div>; };
+// ...IN A TASK'S CHAT, AN AGENT'S TABLE IS DRAWN AS A VIEW'S (ViewSpec.WordsTable): one table, whether it was written or shown
+const MdTable = ({ children }) => { const at = React.useContext(LocalFiles), outside = React.useContext(Outside);
+  return at && !outside ? <WordsTable>{children}</WordsTable> : <FitTable>{children}</FitTable>; };
+// ...`rest`: what the box says of itself (data-tq-words: the agent's own words in its turn, as the screen's rules read them)
+export const Md = ({ text, onTask = null, outside = false, ...rest }) => {
+  const at = React.useContext(LocalFiles), plain = at ? codeLocalPaths(plainCitations(text || ""), at.tid) : plainCitations(text || "");
+  const within = React.useContext(Outside), skills = React.useContext(SkillNames);
+  // ...and HIS SKILL NAMED IN AN AGENT'S WORDS opens it (skillLinks.linkSkills) - never in someone else's (Outside)
+  const skilled = skills?.length && !outside && !within ? linkSkills(plain, skills) : plain;
+  // ...and a path on his computer in an agent's words (localPaths.linkPaths) - never in someone else's (Outside)
+  const words = at && !outside && !within ? linkPaths(skilled) : skilled;
   return (
-  <Outside.Provider value={outside || within}><Box sx={sx} className="tq-md">
-    <ReactMarkdown remarkPlugins={PLUGINS} urlTransform={(u) => (at && localFile(u, at.tid) ? u : defaultUrlTransform(u))}
-      components={{ a: onTask ? (p) => <A {...p} onTask={onTask} /> : A, img: Img, td: Td, pre: Pre, code: Code, table: FitTable }}>
+  <Outside.Provider value={outside || within}><Box sx={sx} className="tq-md" {...rest}>
+    <ReactMarkdown remarkPlugins={PLUGINS} urlTransform={(u) => (at && (localFile(u, at.tid) || pathOf(u) != null) ? u : defaultUrlTransform(u))}
+      components={{ a: onTask ? (p) => <A {...p} onTask={onTask} /> : A, img: Img, td: Td, pre: Pre, code: Code, table: MdTable }}>
       {/* a Codex citation marker reads as the file's name wherever an answer is shown; the chat makes it a file (taskOutputs.js) */}
       {/* ...and in the chat a task it names is a link that opens it (linkRefs); a path into the task's own folder, the file (Code) */}
       {onTask ? linkRefs(words) : words}

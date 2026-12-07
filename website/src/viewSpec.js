@@ -122,6 +122,11 @@ const KIND = {
       return rs.includes(null) ? null : { name: text(o.name), ranges: rs }; });
     return ps && new Set(ps.map((p) => p.name)).size === ps.length && new Set(ps.flatMap((p) => (p.ranges || []).map((r) => r.day))).size <= CAPS.days ? ps : null; },
   records: (v) => list(v),           // ...a chart's: made its points in element()
+  vl: (v) => plotSpec(v),
+  // a flow's rows, its links (viewspec._links): {source, target, value > 0}, never a node to itself, never a loop back
+  links: (v) => { const ls = all(list(v, CAPS.links), (o) => { const s = isObj(o) ? text(o.source ?? o.from) : null, t = isObj(o) ? text(o.target ?? o.to) : null;
+      return s && t && s !== t && typeof o.value === "number" && Number.isFinite(o.value) && o.value > 0 ? { source: s, target: t, value: o.value } : null; });
+    return ls && !loops(ls) ? ls : null; },
   num: (v) => (typeof v === "number" && Number.isFinite(v) ? v : null),
   // a control's value: the state name it moves - "seats", "/seats" or json-render's {$bindState: "/seats"}
   bind: (v) => { const n = isObj(v) ? v.$bindState : v; const s = typeof n === "string" ? n.trim().replace(/^\//, "") : "";
@@ -129,6 +134,44 @@ const KIND = {
   verb: (v) => verbOf(v),
   link: (v) => (typeof v === "string" && LINK.test(v) && v !== "#setup" ? v : null),
 };
+// ── A PLOT (viewspec._vl): a Vega-Lite spec, checked again here as the server did - its size and depth, its data inline, no link a mark
+// opens, nothing loaded - its `usermeta` and `$schema` dropped. What it draws is Vega's (PlotView.jsx, loaded only when a view holds one)
+const PLOT = cat.plot, BODY = ["mark", "layer", "hconcat", "vconcat", "concat", "facet", "repeat", "spec"], DATA = new Set(["values", "name", "format", "sequence"]);
+export function plotSpec(v) {
+  if (!isObj(v) || !BODY.some((k) => k in v) || JSON.stringify(v).length > CAPS.plot) return null;
+  let rows = 0, has = false;
+  const count = (x) => (typeof x === "string" ? x.split("\n").length - 1 : Array.isArray(x) ? x.length : NaN);
+  const walk = (o, depth) => {
+    if (depth > CAPS.depth) throw 0;
+    if (Array.isArray(o)) return o.map((x) => walk(x, depth + 1));
+    if (typeof o === "string" && o.length > CAPS.long) throw 0;
+    if (!isObj(o)) return o;
+    const out = {};
+    for (const [k, x] of Object.entries(o)) {
+      if (PLOT.stripped.includes(k)) continue;
+      if (PLOT.refused.includes(k)) throw 0;
+      if (k === "data" && x != null) { if (!isObj(x) || Object.keys(x).some((d) => !DATA.has(d))) throw 0; if ("values" in x) rows += count(x.values); has = true; out[k] = x; continue; }
+      if (k === "datasets") { if (!isObj(x)) throw 0; for (const r of Object.values(x)) rows += count(r); has = true; out[k] = x; continue; }
+      if (k === "mark" && !PLOT.marks.includes(isObj(x) ? x.type : x)) throw 0;
+      if (k === "encoding" && (!isObj(x) || Object.keys(x).some((c) => !PLOT.channels.includes(c)))) throw 0;
+      out[k] = walk(x, depth + 1);
+    }
+    return out;
+  };
+  try { const out = walk(v, 0); return has && rows <= CAPS.values ? out : null; } catch { return null; }
+}
+export const nodesOf = (links) => [...new Set(links.flatMap((l) => [l.source, l.target]))];
+// A PICTURE'S BOX FROM ITS FIRST FRAME (the owner, 2026-12-03: nothing drawn changes size): known from the spec before its code comes - the
+// room held while Vega or the Sankey loads is the room it is drawn in, never its own height once drawn
+export const plotBox = (spec) => (spec?.height > 0 ? spec.height + 40 : 200);
+export const flowBox = (rows) => Math.max(140, Math.min(480, nodesOf(rows || []).length * 26));
+function loops(links) {
+  const next = {}; for (const l of links) (next[l.source] ||= []).push(l.target);
+  const done = new Set(), on = new Set();
+  const go = (n) => { if (on.has(n)) return true; if (done.has(n)) return false; on.add(n); const r = (next[n] || []).some(go); on.delete(n); done.add(n); return r; };
+  return Object.keys(next).some(go);
+}
+
 // one of the words; a count (a grid's columns) is a number, or its digits
 const oneOf = (kind, v) => { const ws = kind.split("|");
   return ws.every((w) => /^\d+$/.test(w)) ? (typeof v !== "boolean" && ws.includes(String(v)) ? Number(v) : null) : ws.includes(v) ? v : null; };
@@ -179,6 +222,7 @@ function element(e) {
   if (e.on != null && (!on || e.type !== "button")) return null;
   if (e.type === "button" && ["verb" in out, "open" in out, !!on].filter(Boolean).length !== 1) return null;
   if (e.type === "slider" && !(out.min < out.max)) return null;
+  if (e.type === "flow" && nodesOf(out.rows).length > CAPS.items) return null;
   if (e.type === "availability" && !((out.minutes ?? 30) >= 15 && (out.minutes ?? 30) <= 480)) return null;
   const kids = e.children ?? [];
   if (!Array.isArray(kids) || kids.length > CAPS.children || kids.some((k) => typeof k !== "string")) return null;
@@ -256,9 +300,10 @@ export const SHOW = /^(mcp__taskuary__)?show$/;
 export const specIn = (out) => { const s = String(out || ""), i = s.indexOf(MARK); if (i < 0) return undefined;
   try { return JSON.parse(s.slice(i + MARK.length).replace(/ ⏎ /g, "\n").trim()); } catch { return null; } };
 // ...and the FILES it showed (agenttools.show_files, 2026-11-09): copies kept on the task, their rows after FILES_MARK and before any view's
-// mark - drawn in the turn as the pictures and pages they are. Only rows the server wrote: a task artifact's own address, nothing else
+// mark - drawn at that step as the pictures and pages they are. Only rows the server wrote: a task artifact's own address or a file of the task's
+// folder (`output`, agenttools.show_files) - nothing else
 export const FILES_MARK = "TASKUARY-FILES ";
-const ARTIFACT = /^\/api\/task-artifacts\/\d+$/;
+const ARTIFACT = /^\/api\/task-artifacts\/\d+$/, FOLDER = /^\/api\/tasks\/\d+\/local-path$/, OUTPUT = /^\/api\/task-outputs\/\d+\/[^?#]+$/;
 export function filesOf(e, result) {
   if (e?.type !== "tool_call" || !SHOW.test(String(e.name || "")) || result?.detail?.is_error) return null;
   const s = String(result?.detail?.result ?? e.detail?.output ?? ""), i = s.indexOf(FILES_MARK);
@@ -266,9 +311,18 @@ export function filesOf(e, result) {
   // ...its rows end at their own last "]": a view's words and mark may follow them in the same answer
   const j = s.indexOf(MARK, i), upto = s.slice(i + FILES_MARK.length, j < 0 ? undefined : j), raw = upto.slice(0, upto.lastIndexOf("]") + 1).replace(/ ⏎ /g, "\n");
   let rows; try { rows = JSON.parse(raw); } catch { return null; }
-  const files = (Array.isArray(rows) ? rows : []).filter((r) => isObj(r) && ARTIFACT.test(String(r.url || "")) && text(r.name))
-    .map((r) => ({ id: r.id, name: text(r.name), path: `shown:${r.id}`, kind: "shown", content_type: String(r.content_type || ""), size: Number(r.size) || 0, url: r.url }));
-  return files.length ? { type: "files", files } : null;
+  const own = (r) => r.kind === "output" && OUTPUT.test(String(r.url || "")) && text(r.path);
+  // ...a FOLDER (agenttools._folder_row): its files listed where they are, each opened through the task's path door - one artifact
+  const folder = (r) => r.kind === "folder" && FOLDER.test(String(r.url || "")) && text(r.path) && Array.isArray(r.files);
+  const all = (Array.isArray(rows) ? rows : []).filter(isObj);
+  const folders = all.filter((r) => folder(r) && text(r.name)).map((r) => ({ id: `folder:${r.path}`, kind: "folder", name: text(r.name), path: text(r.path), url: r.url,
+    ...(text(r.title) ? { title: text(r.title) } : {}),
+    files: r.files.filter((f) => isObj(f) && text(f.name) && text(f.path)).map((f) => ({ name: text(f.name), path: text(f.path), folder: !!f.folder, size: Number(f.size) || 0 })) }));
+  const files = all.filter((r) => (ARTIFACT.test(String(r.url || "")) || own(r)) && text(r.name))
+    .map((r) => ({ id: r.id, name: text(r.name), ...(text(r.title) ? { title: text(r.title) } : {}), path: own(r) ? text(r.path) : `shown:${r.id}`, kind: own(r) ? "output" : r.kind === "claude_artifact" ? r.kind : "shown",
+      content_type: String(r.content_type || ""), size: Number(r.size) || 0, url: r.url, ...(own(r) && r.preview ? { preview: String(r.preview) } : {}),
+      ...(/^https:\/\//.test(String(r.external_url || "")) ? { external_url: r.external_url, version: String(r.version || "") } : {}), ...(Array.isArray(r.dims) ? { dims: r.dims } : {}) }));
+  return files.length || folders.length ? { type: "files", files: [...files, ...folders] } : null;
 }
 export function viewOf(e, result) {
   if (e?.type !== "tool_call" || !SHOW.test(String(e.name || ""))) return null;

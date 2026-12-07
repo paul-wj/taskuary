@@ -54,12 +54,13 @@ globalThis.__R = { useState: (v) => { const i = at++; if (!(i in slots)) slots[i
     return [slots[i], (n) => { slots[i] = typeof n === "function" ? n(slots[i]) : n; draw(); }]; },
   useRef: (v) => { const i = at++; if (!(i in slots)) slots[i] = { current: v }; return slots[i]; },
   useEffect: () => {}, useLayoutEffect: () => {}, useMemo: (f) => f(), jsx: (type, props) => ({ type, props: props || {} }), Fragment: "Fragment",
-  Children: { toArray: (c) => [].concat(c || []) } };
+  Children: { toArray: (c) => [].concat(c || []) }, createContext: (v) => ({ v, Provider: "Provider" }), useContext: (c) => c.v };
 globalThis.__R.jsxs = globalThis.__R.jsx; globalThis.__R.createElement = (type, props, ...children) => ({ type, props: { ...props, children } });
-const MUI = "export const Box = 'Box', Button = 'Button', Checkbox = 'Checkbox', CircularProgress = 'Spin', Typography = 'Typography', Dialog = 'Dialog', IconButton = 'IconButton';";
-const BASE = { "react": "export const { useState, useRef, useEffect, useLayoutEffect, useMemo, Children, createElement } = globalThis.__R; export default globalThis.__R;",
+const MUI = "export const Box = 'Box', Button = 'Button', Checkbox = 'Checkbox', CircularProgress = 'Spin', Typography = 'Typography', Dialog = 'Dialog', IconButton = 'IconButton', Popover = 'Popover';";
+const BASE = { "react": "export const { useState, useRef, useEffect, useLayoutEffect, useMemo, useContext, Children, createElement } = globalThis.__R; export default globalThis.__R;", "react-dom": "export const flushSync = (f) => f();",
   "react/jsx-runtime": "export const { jsx, jsxs, Fragment } = globalThis.__R;", "@mui/material": MUI,
-  "./fileSave.js": "export const attUrl = (f) => f.url, useSave = () => ['', () => {}, ''];", "./theme.jsx": "export const INK = '', ACCENT = '', ALERT_INK = '', BORDER = '', DIM = '', FAINT = '', label = {};" };
+  "./fileSave.js": "export const attUrl = (f) => f.url, useSave = () => ['', () => {}, ''];", "./theme.jsx": "export const INK = '', ACCENT = '', ALERT_INK = '', BORDER = '', DIM = '', FAINT = '', label = {};",
+  "./ExportMenu.jsx": "export default 'ExportMenu';" };
 const ICONS = Object.fromEntries(["Add", "ChevronLeft", "ChevronRight", "Close", "Remove", "OpenInNew"].map((n) => [`@mui/icons-material/${n}`, `export default '${n}';`]));
 const expand = (n) => Array.isArray(n) ? n.map(expand) : n && typeof n === "object" && typeof n.type === "function" ? expand(n.type(n.props))
   : n && typeof n === "object" ? { ...n, props: { ...n.props, children: expand(n.props.children) } } : n;
@@ -84,10 +85,10 @@ test("a press on a picture the turn handed over opens the one viewer with that p
 
 test("a press on a post card's picture opens it in the card's viewer", async () => {
   const { ReviewCard } = await ESB(`export { ReviewCard } from "./src/Artifact.jsx";`, { ...BASE, ...ICONS,
-    "./cardLine.js": "export const lineAt = () => 0, lineStep = () => 0, shownTab = () => null;", "./PassedCard.jsx": "export const PressedButton = 'PressedButton';",
+    "./PassedCard.jsx": "export const PressedButton = 'PressedButton', KeptPresses = 'KeptPresses', keptRow = (x) => x || [], tookOf = () => null;", "./AgentSummary.jsx": "export const PromptBox = 'PromptBox';",
     "./ui.jsx": "export const CcRow = 'CcRow', DraftField = 'DraftField', ToRow = 'ToRow';", "./pressable.js": "export const FOCUS_RING = {}, pressable = () => ({});",
     "./md.jsx": "export const MdLine = 'MdLine';", "./bulkCard.js": "export const listCap = () => 0;",
-    "./textDiff.js": "export const changeMarks = () => [], hasChange = () => false, lengthSaid = () => '', wordDiff = () => [];" });
+    "./textDiff.js": "export const changeMarks = () => [], hasChange = () => false, lengthSaid = () => '', wordDiff = () => [], keptHead = () => '';" });
   const seen = [], f = pic("expense-tools.png");
   slots = []; at = 0;
   const tree = expand(ReviewCard({ id: 1, kind: "post", fields: [{ key: "image", type: "picture", value: f.path, file: f }], onView: (x) => seen.push(x) }));

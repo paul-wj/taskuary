@@ -91,7 +91,7 @@ class GithubIngestTests(unittest.TestCase):
         with the switch off it cannot be SENT from here - Send is hidden, the reason said, and the
         owner's exit is Close without sending - but the answer itself is never suppressed."""
         from taskuary import wrapup
-        for on, status, reviews in ((False, 'waiting', 1), (True, 'waiting', 1)):
+        for on, status, reviews in ((False, 'waiting', 0), (True, 'waiting', 0)):      # ...the card is the agent's to raise (2026-11-27)
             s = self._store(on)
             tid = s.create_task({'Title': 'pr work', 'Kind': 'coding'}, 'o')
             s.add_message({'TaskId': tid, 'ExternalId': 'gh:o/app#5', 'Channel': 'github',
@@ -455,6 +455,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(c.get('/api/tasks', params={'q': 'no such words here'}).json()['data'], [])
 
     def test_feed_304s_when_nothing_changed(self):
+        from taskuary import chatlog
+        chatlog.settled(10)         # ...an earlier test's card write still landing moves the feed's tag between the two reads
         r1 = c.get('/api/feed')
         self.assertEqual(r1.status_code, 200)
         tag = r1.headers.get('etag')
@@ -546,6 +548,39 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(row['Attachments'], 3)
         self.assertEqual(c.post(f'/api/messages/{mid}/attachments/fetch', json={}).status_code, 422)  # no Outlook connection
         self.assertEqual(c.get('/api/messages/999999/attachments').status_code, 404)
+
+    def test_the_whole_email_carries_the_mails_it_forwards_and_a_watch_its_back_line(self):
+        # a note forwarding a chain: the open message hands the screen the chain as its mails (2026-11-30: it was nowhere on the task)
+        tid = server.store.create_task({'Title': 'SFTP host change', 'Kind': 'task', 'Status': 'open'}, 'test')
+        mid = server.store.add_message({'ExternalId': 'graph:CHAIN1', 'Channel': 'email', 'Subject': 'FW: SFTP host change', 'TaskId': tid,
+                                        'FromEmail': 'paula@northwind.example', 'SentAt': '2026-11-30 09:00', 'Status': 'routed',
+                                        'BodyText': 'Adding Alex to this.\n\nFrom: Ray Colton <ray@vendor.example>\nSent: Friday, November 27, '
+                                                    '2026 4:12 PM\nSubject: SFTP host change\n\nThe new host is live on our side.'})
+        got = c.get(f'/api/messages/{mid}').json()
+        self.assertEqual([(x['from'], x['text']) for x in got['Chain']], [('Ray Colton', 'The new host is live on our side.')])
+        self.assertEqual(c.get(f'/api/tasks/{tid}').json()['watchBack'], '')
+        server.store.update_task(tid, {'WatchedAt': '2026-11-30 09:05:00'}, 'test')
+        self.assertTrue(c.get(f'/api/tasks/{tid}').json()['watchBack'].startswith('back when the thread moves'))
+
+    def test_a_reply_on_an_outlook_chain_opens_as_its_note_over_each_earlier_mail(self):
+        # the owner, 2026-12-02: a reply with a signature on a two-mail Outlook chain read as one long email; each From:/Sent:/To:/Subject:
+        # block is a mail of its own, with its own header, and the note is the reply's words alone
+        mid = server.store.add_message({'ExternalId': 'graph:CHAIN2', 'Channel': 'email', 'Subject': 'RE: Q4 planning review',
+                                        'FromEmail': 'erin@northwind.example', 'SentAt': '2026-12-02 07:32', 'Status': 'filed',
+                                        'BodyText': 'Thursday works for me. I will send the agenda tonight.\n\nErin Blake\nOperations Lead | Northwind\n'
+                                                    '555-010-4400\n\nFrom: Gail Moreno <gail@northwind.example>\nSent: Thursday, November 19, 2026 3:30 PM\n'
+                                                    'To: Erin Blake <erin@northwind.example>\nSubject: RE: Q4 planning review\n\nCould we move the review '
+                                                    'to Thursday afternoon instead?\n\nGail\n\nFrom: Erin Blake <erin@northwind.example>\nSent: Wednesday, '
+                                                    'November 18, 2026 9:12 AM\nTo: Gail Moreno <gail@northwind.example>\nSubject: Q4 planning review\n\n'
+                                                    'Here is the draft schedule for the quarter. Comments welcome.'})
+        got = c.get(f'/api/messages/{mid}').json()
+        self.assertEqual([(x['from'], x['email'], x['sent'], x['subject']) for x in got['Chain']],
+                         [('Gail Moreno', 'gail@northwind.example', 'Thursday, November 19, 2026 3:30 PM', 'RE: Q4 planning review'),
+                          ('Erin Blake', 'erin@northwind.example', 'Wednesday, November 18, 2026 9:12 AM', 'Q4 planning review')])
+        self.assertTrue(got['Chain'][0]['text'].startswith('Could we move the review'))
+        self.assertEqual(got['Chain'][1]['text'], 'Here is the draft schedule for the quarter. Comments welcome.')
+        self.assertTrue(got['ReadText'].startswith('Thursday works for me.'))
+        self.assertNotIn('Sent:', got['ReadText'])
 
     def test_a_chat_photo_is_not_mail_so_it_is_never_a_signature_logo(self):
         """A WhatsApp photo is saved inline and small - the shape of a signature's logo in mail - and stood as a chip in the open
@@ -947,22 +982,24 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(c.post(f'/api/messages/{mid}/not-mine', json={'scope': 'weird'}).status_code, 422)
 
     def test_editing_a_draft_teaches_learned_md(self):
-        """The README's promise, made true: your edit to a draft leaves a lesson behind - a learned line
-        citing the review, written the moment you decide (in use once he confirms it)."""
+        """The README's promise, made true: your edit to a draft leaves a lesson behind - the draft against what went, citing the
+        review, which the background reflection reads (learning.gather); the press itself asks no model (the code judge, 2026-12-03)."""
         tid = c.post('/api/tasks', json={'Title': 'a question'}).json()['taskId']
         server.store.add_review({'TaskId': tid, 'Kind': 'draft', 'Status': 'pending', 'Reason': 'r',
                                  'DraftText': 'Dear sir, I will most certainly look into it.'})
         rid = next(r['ReviewId'] for r in c.get('/api/reviews', params={'status': 'pending'}).json()['data']
                    if r['TaskId'] == tid)
         from taskuary import memory
-        seen = {}
-        fake = lambda sys_, usr, **kw: seen.update(usr=usr) or json.dumps({'line': 'You drop formal openers.', 'subject': 'formal openers'})
+        from taskuary import learning
+        asked = []
+        fake = lambda sys_, usr, **kw: asked.append(usr) or json.dumps({'line': 'You drop formal openers.', 'subject': 'formal openers'})
         with mock.patch('taskuary.llm.build_llm', return_value=fake):
             r = c.post(f'/api/reviews/{rid}/decide', json={'verb': 'approve', 'final_text': 'On it.'})
         self.assertEqual(r.json()['status'], 'edited')            # the diff, not the verb, says edited
-        self.assertIn('DRAFT:', seen['usr']); self.assertIn('On it.', seen['usr'])   # the edit IS the lesson
-        learned = lambda: [r for r in memory.rows(server.store, memory.INFERRED) if f'rv{rid}' in r['ev']]
-        self.assertEqual([r['Text'] for r in learned()], ['You drop formal openers.'])        # a learned line, citing the review
+        self.assertEqual(asked, [])                                # ...and the press asks no model
+        lesson = learning.gather(server.store, '2000-01-01')       # the edit IS the lesson, citing the review, read by the reflection
+        self.assertIn(f'rv{rid} [edited]', lesson)
+        self.assertIn('DRAFT: Dear sir, I will most certainly look into it.', lesson); self.assertIn('SENT:  On it.', lesson)
         # and a plain approve teaches nothing hot-path: it is aggregate confirmation, counted at reflection
         before = memory.rows(server.store, memory.INFERRED)
         server.store.add_review({'TaskId': tid, 'Kind': 'draft', 'Status': 'pending', 'Reason': 'r', 'DraftText': 'ok'})
@@ -1046,14 +1083,14 @@ class ApiTests(unittest.TestCase):
                                                 'body': '[issue by kai - association: NONE]\ncan you explain this?',
                                                 'from_email': 'kai@users.noreply.github.com', 'channel': 'github'}).json()
         mid = push['message_id']
-        c.post(f'/api/messages/{mid}/reply')
+        c.post(f'/api/messages/{mid}/reply', json={'write': True})
         row = next(r for r in c.get('/api/reviews', params={'status': 'pending'}).json()['data'] if r['MessageId'] == mid)
         # github: his Send is the say-so (the owner, 2026-11-25) - no card switch over it; with no GitHub card set up, its Connect stands instead
         self.assertNotIn('replies are off', row['SendBlock']); self.assertTrue(row['CanSend'] or 'connected' in row['SendBlock'], row)
         push2 = c.post('/api/ingest/push', json={'external_id': 'cansend2', 'subject': 'rota',
                                                  'body': 'can you explain the rota?', 'from_email': 'a@b.example',
                                                  'channel': 'email'}).json()
-        c.post(f"/api/messages/{push2['message_id']}/reply")
+        c.post(f"/api/messages/{push2['message_id']}/reply", json={'write': True})
         row2 = lambda: next(r for r in c.get('/api/reviews', params={'status': 'pending'}).json()['data'] if r['MessageId'] == push2['message_id'])
         self.assertFalse(row2()['CanSend'])                    # no mailbox: its card says Connect email, never Send
         from taskuary.testing import mailbox
@@ -1066,7 +1103,7 @@ class ApiTests(unittest.TestCase):
         mid = server.store.add_message({'ExternalId': 'notice-reply', 'Channel': 'email', 'Subject': 'Run failed: CI - main', 'BodyText': 'The run failed.',
                                         'FromName': 'Code host', 'FromEmail': 'builds@codehost.example', 'Status': 'routed', 'SenderClass': 'automated'})
         before = len(server.store.list_reviews('pending'))
-        r = c.post(f'/api/messages/{mid}/reply', json={'draft': False})
+        r = c.post(f'/api/messages/{mid}/reply', json={'write': True})
         self.assertEqual(r.status_code, 422)
         self.assertIn('Nobody reads a reply', r.json()['detail'])
         self.assertEqual(len(server.store.list_reviews('pending')), before)
@@ -1080,11 +1117,11 @@ class ApiTests(unittest.TestCase):
         mid = server.store.add_message({'TaskId': tid, 'ExternalId': 'closed-thread-reply', 'Channel': 'whatsapp',
                                         'Subject': '', 'BodyText': "So what's their move if it's free?",
                                         'FromName': 'Tess', 'FromEmail': 'tess@example.com', 'Status': 'routed'})
-        rid = c.post(f'/api/messages/{mid}/reply', json={'draft': False}).json()['reviewId']
+        rid = c.post(f'/api/messages/{mid}/reply', json={'write': True}).json()['reviewId']
         rows = c.get('/api/reviews', params={'status': 'pending'}).json()['data']
         self.assertIn(rid, [r['ReviewId'] for r in rows])
         self.assertEqual(server.store.get_task(tid)['Status'], 'waiting')
-        self.assertEqual(c.post(f'/api/messages/{mid}/reply', json={'draft': False}).json()['reviewId'], rid)
+        self.assertEqual(c.post(f'/api/messages/{mid}/reply', json={'write': True}).json()['reviewId'], rid)
 
     def test_a_tasks_draft_says_who_it_answers_and_whether_its_channel_can_carry_it(self):
         """The walk's task card read its drafts from the task detail, which carried neither: every inbound reply said
@@ -1136,7 +1173,7 @@ class ApiTests(unittest.TestCase):
                                                 'body': 'can you check her accounts?', 'from_email': 'hr@work.example',
                                                 'channel': 'whatsapp'}).json()
         mid = push['message_id']
-        tid = c.post(f'/api/messages/{mid}/reply').json()['taskId']
+        tid = c.post(f'/api/messages/{mid}/reply', json={'write': True}).json()['taskId']
         rid = next(r['ReviewId'] for r in c.get('/api/reviews', params={'status': 'pending'}).json()['data']
                    if r['MessageId'] == mid)
         with mock.patch.object(server.outbound, 'reply_to_message',
@@ -1161,11 +1198,11 @@ class ApiTests(unittest.TestCase):
         carries the place that fixes it, on the answer and in the envelope a reload reads."""
         mid = c.post('/api/ingest/push', json={'external_id': 'sendfix1', 'subject': 'the cutover', 'body': 'still Thursday?',
                                                'from_email': 'ray@northwind.example', 'channel': 'whatsapp'}).json()['message_id']
-        c.post(f'/api/messages/{mid}/reply')
+        c.post(f'/api/messages/{mid}/reply', json={'write': True})
         rid = next(r['ReviewId'] for r in c.get('/api/reviews', params={'status': 'pending'}).json()['data'] if r['MessageId'] == mid)
         with mock.patch.object(server.outbound, 'reply_to_message', side_effect=server.outbound.Fixable('no mailbox', *server.outbound.MAIL)):
             out = c.post(f'/api/reviews/{rid}/decide', json={'verb': 'approve', 'final_text': 'Yes, Thursday.'}).json()
-        self.assertEqual(out['send_fix'], {'label': 'Connect a mailbox', 'href': '#connections=Email'})
+        self.assertEqual(out['send_fix']['href'], '#connections=Email')
         self.assertEqual(json.loads(server.store.get_review(rid)['Deliver'])['fix'], out['send_fix'])
 
     def test_a_malformed_attachment_path_is_a_404_not_a_500(self):
@@ -1314,42 +1351,28 @@ class ApiTests(unittest.TestCase):
         mid = server.store.add_message({'ExternalId': 'teams:fyi-reply', 'Channel': 'teams',
                                         'ConversationId': 'chat-fyi', 'Subject': 'Team update',
                                         'FromName': 'Robin', 'BodyText': 'Taking today off.', 'Status': 'filed'})
-        opened = c.post(f'/api/messages/{mid}/reply', json={'draft': False}).json()
+        opened = c.post(f'/api/messages/{mid}/reply', json={'write': True}).json()
         rid = opened['reviewId']
-        self.assertEqual(opened['draft'], '')
         self.assertEqual(c.patch(f'/api/reviews/{rid}', json={'body': 'Feel better. Talk tomorrow.'}).status_code, 200)
         detail = c.get(f'/api/messages/{mid}/thread').json()
         self.assertEqual(detail['reviews'][0]['ReviewId'], rid)
         self.assertEqual(detail['reviews'][0]['DraftText'], 'Feel better. Talk tomorrow.')
         self.assertEqual(next(r for r in server.store.feed() if r['MessageId'] == mid)['HasDraft'], 1)
 
-    def test_generate_with_ai_works_for_a_taskless_fyi_reply(self):
-        mid = server.store.add_message({'ExternalId': 'teams:fyi-generate', 'Channel': 'teams',
-                                        'ConversationId': 'chat-fyi-ai', 'Subject': 'Team update',
-                                        'FromName': 'Robin', 'BodyText': 'Taking today off.', 'Status': 'filed'})
-        rid = c.post(f'/api/messages/{mid}/reply', json={'draft': False}).json()['reviewId']
-        with mock.patch.object(server.responder, 'draft_for_message', side_effect=lambda st, m, rid, **k: st.update_review_draft(rid, 'Feel better soon.', None) or 'Feel better soon.') as draft:
-            out = c.post(f'/api/reviews/{rid}/draft').json()
-        self.assertEqual(out['draft'], 'Feel better soon.')
-        self.assertEqual(draft.call_args.args[2], rid)
 
-    def test_handoff_drafts_then_sends(self):
-        tid = c.post('/api/tasks', json={'Title': 'AD account for Christina'}).json()['taskId']
-        with mock.patch.object(server.outbound, 'draft_handoff', return_value='Ross - this one is yours: …') as d:
-            out = c.post(f'/api/tasks/{tid}/handoff', json={'to': 'ross@corp.com', 'draft_only': True}).json()
-        self.assertEqual(out['draft'], 'Ross - this one is yours: …')
-        self.assertEqual(d.call_args[0][2], 'ross@corp.com')
-        with mock.patch.object(server.outbound, 'send_email', return_value={'channel': 'email', 'to': ['ross@corp.com']}):
-            out = c.post(f'/api/tasks/{tid}/handoff', json={'to': 'ross@corp.com', 'text': 'take this please'}).json()
-        self.assertEqual(out['sent']['to'], ['ross@corp.com'])
-        self.assertTrue(any('Handed off to ross@corp.com' in cm['Body'] for cm in server.store.list_comments(tid)))
-        # a chat hand-off needs a chat: this task never came from one
-        self.assertEqual(c.post(f'/api/tasks/{tid}/handoff',
-                                json={'to': 'ross', 'channel': 'teams', 'text': 'x'}).status_code, 422)
+    def test_handoff_puts_his_own_words_on_one_card(self):
+        tid = c.post('/api/tasks', json={'Title': 'AD account for Erin'}).json()['taskId']
+        with mock.patch('taskuary.capabilities.can_send', return_value=True), mock.patch.object(server.outbound, 'send_email') as send:
+            out = c.post(f'/api/tasks/{tid}/handoff', json={'to': 'ray@northwind.example', 'text': 'take this please'}).json()
+        rv = server.store.get_review(out['review'])
+        self.assertEqual((rv['DraftText'], json.loads(rv['Deliver'])['to'], send.called), ('take this please', ['ray@northwind.example'], False))
+        # a chat hand-off needs somewhere to go: nobody named and no chat it came from
+        with mock.patch('taskuary.capabilities.can_send', return_value=True):
+            self.assertEqual(c.post(f'/api/tasks/{tid}/handoff', json={'channel': 'teams', 'text': 'x'}).status_code, 422)
         # ...and a send with no words is refused: it used to have the model write the forward and send it in one step, unseen
-        with mock.patch.object(server.outbound, 'draft_handoff', return_value='Erin - yours.') as d, mock.patch.object(server.outbound, 'send_email') as send:
+        with mock.patch.object(server.outbound, 'send_email') as send:
             no = c.post(f'/api/tasks/{tid}/handoff', json={'to': 'erin@northwind.example', 'text': '  '})
-        self.assertEqual((no.status_code, d.called, send.called), (422, False, False))
+        self.assertEqual((no.status_code, send.called), (422, False))
 
     def test_a_live_session_is_visible_work(self):
         """A pty session is not a 'run', so the board used to show a task as Queued while its
@@ -1456,42 +1479,7 @@ class ApiTests(unittest.TestCase):
         self.assertFalse([x for x in c.get('/api/reviews', params={'status': 'pending'}).json()['data'] if x['TaskId'] == tid])
         self.assertTrue([x for x in server.store.list_comments(tid) if 'nobody reads a reply' in x['Body']])
 
-    def test_a_reply_can_be_opened_on_any_message(self):
-        """After a coding agent ran (or triage filed it) there was NO way to answer from the panel -
-        nothing pending meant the draft box was unreachable. Opening a reply creates the review
-        and drafts it; opening again reuses the same one."""
-        tid = c.post('/api/tasks', json={'Title': 'an agent finished this', 'Kind': 'coding'}).json()['taskId']
-        mid = server.store.add_message({'TaskId': tid, 'ExternalId': 'graph:REPLY1', 'Channel': 'email',
-                                        'FromEmail': 'asker@corp.com', 'BodyText': 'is it fixed?', 'Status': 'routed'})
-        with mock.patch('taskuary.responder.write_draft', side_effect=lambda st, t, rid, **k: st.update_review_draft(rid, 'Fixed - deploys again tonight.', None) or 'Fixed - deploys again tonight.') as wd:
-            out = c.post(f'/api/messages/{mid}/reply', json={}).json()
-        self.assertEqual(out['draft'], 'Fixed - deploys again tonight.')
-        self.assertEqual(wd.call_args.args[2], out['reviewId'])
-        pend = [r for r in c.get('/api/reviews', params={'status': 'pending'}).json()['data'] if r['TaskId'] == tid]
-        self.assertEqual(len(pend), 1)
-        again = c.post(f'/api/messages/{mid}/reply', json={'draft': False}).json()
-        self.assertEqual(again['reviewId'], out['reviewId'])            # reused, never stacked
-        self.assertEqual(c.post('/api/messages/999999/reply', json={}).status_code, 404)
 
-    def test_replying_to_a_filed_message_creates_no_task(self):
-        """Answering chatter is a REPLY, not a project - promoting the filed message to a task
-        just to hold the review put a TQ badge on 'it was just his demo'. The review rides
-        task-less, still lands in the pending queue, and approving still sends."""
-        mid = server.store.add_message({'ExternalId': 'tg:FILED1', 'Channel': 'telegram',
-                                        'FromName': 'J. D. Ortiz', 'ConversationId': 'telegram:-100123',
-                                        'BodyText': 'It was just his demo. Ready to move over.', 'Status': 'filed'})
-        tasks_before = len(server.store.list_tasks())
-        with mock.patch('taskuary.responder.draft_for_message', side_effect=lambda st, m, rid, **k: st.update_review_draft(rid, 'Got it - send it over.', None) or 'Got it - send it over.'):
-            out = c.post(f'/api/messages/{mid}/reply', json={}).json()
-        self.assertIsNone(out['taskId'])
-        self.assertEqual(len(server.store.list_tasks()), tasks_before)          # no task materialized
-        pend = [r for r in c.get('/api/reviews', params={'status': 'pending'}).json()['data']
-                if r['ReviewId'] == out['reviewId']]
-        self.assertEqual(len(pend), 1)                                          # still visible in the queue
-        with mock.patch('taskuary.outbound.reply_to_message', return_value={'channel': 'telegram', 'to': []}):
-            r = c.post(f"/api/reviews/{out['reviewId']}/decide", json={'verb': 'approve', 'final_text': 'Got it.'}).json()
-        self.assertTrue(r['sent'])
-        self.assertEqual(len(server.store.list_tasks()), tasks_before)          # approving made none either
 
     def test_not_a_task_without_learning_deletes_and_teaches_nothing(self):
         """Someone answered 'yes' - that is chatter, not a verdict about the sender. The lighter

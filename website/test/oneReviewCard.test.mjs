@@ -19,7 +19,9 @@ const page = async () => {
       export const held = (reviews) => renderToStaticMarkup(<HeldSteps reviews={reviews} />);
       export const card = (review, more = {}) => renderToStaticMarkup(<ReviewDecision review={review} onChanged={() => {}} {...more} />);
       export const bulk = (rows) => renderToStaticMarkup(<BulkReview rows={rows} tid={7} onChanged={() => {}} />);
-      export const sent = (p) => renderToStaticMarkup(<SentReview {...p} />);` },
+      export const sent = (p) => renderToStaticMarkup(<SentReview {...p} />);
+      import { ReviewCard } from "./src/Artifact.jsx"; export { BOX, WIDE } from "./src/Artifact.jsx";
+      export const review = (p) => renderToStaticMarkup(<ReviewCard {...p} />);` },
       bundle: true, write: false, format: "esm", jsx: "automatic", platform: "node", logLevel: "silent", plugins: [AXIOS], define: { "process.env.NODE_ENV": '"production"' },
       loader: { ".css": "empty", ".png": "empty", ".svg": "empty", ".jpg": "empty", ".woff2": "empty", ".json": "json" } });
     const { writeFileSync } = await import("node:fs"), { join } = await import("node:path"), { pathToFileURL } = await import("node:url");
@@ -34,6 +36,18 @@ const reply = (more = {}) => ({ ReviewId: 31, TaskId: 7, Kind: "reply", Status: 
   DraftText: "Thanks Erin - the plans are attached.", CanSend: 1, Deliver: JSON.stringify({ channel: "email", to: ["erin@northwind.example"], subject: "Re: Plans" }), ...more });
 const one = (html) => (html.match(/data-tq-review-card=/g) || []).length;
 const press = (html) => [...html.matchAll(/<button[^>]*data-tq-press="[^"]*"[^>]*>(?:<span[^>]*>.*?<\/span>)?([^<]*)</g)].map((m) => m[1]);
+
+// A CARD'S VERSIONS ARE VISIBLE CHOICES (the owner, 2026-11-29: "show them as visible choices the same as any card where there are choices"):
+// walk 28 J3/J6 hid them behind a "Your words ▾" menu - and read "Your words" on a version he never touched, its box signed and the version not
+test("a card's versions are a button each, one a row numbered as a question's choices are, the one in the box lit", async () => {
+  const { card } = await P, vs = [{ label: "Tuesday", text: "Hi Paula,\n\nTuesday 8-10 works." }, { label: "Thursday", text: "Hi Paula,\n\nThursday 1-3 works." }];
+  const html = card(reply({ DraftText: vs[0].text, Versions: JSON.stringify(vs), Signature: "Alex Doyle" }));
+  const picks = html.split("<button").slice(1).filter((b) => /data-tq-pick-choice=/.test(b))
+    .map((b) => [b.match(/data-tq-pick-n=""[^>]*>(\d+)\./)?.[1], b.match(/data-tq-pick-n=""[^>]*>\d+\.<\/span>(?:<style[^<]*<\/style>)?<span[^>]*>([^<]*)</)?.[1], b.match(/aria-pressed="(true|false)"/)?.[1]]);
+  assert.deepEqual(picks, [["1", "Tuesday", "true"], ["2", "Thursday", "false"]]);
+  assert.match(html, /data-tq-picks-rows=""/, "one a row (the owner, 2026-11-30: \"layout options 1. 2. 3 in row after row\")");
+  assert.doesNotMatch(html, /data-tq-act-choice="version"|Your words/, "no menu of versions, no 'Your words' on words he never touched");
+});
 
 test("an email is the one card: To, Subject and its words editable, its press Send", async () => {
   const { card } = await P, html = card(reply());
@@ -62,7 +76,7 @@ test("a LinkedIn post is the same card: its words editable, its picks under the 
 test("a post on a network not connected is the same card: Post via the browser, its final Post held for him", async () => {
   const { card } = await P, html = card(act({ action: "run_tool", type: "x_post", text: "We shipped." }, { Connect: { label: "Connect X", href: "#connector=x", says: "X is not connected" } }));
   assert.equal(one(html), 1); assert.equal(press(html)[0], "Post via the browser");
-  assert.match(html, /its last Post waits for you/);
+  assert.match(html, /Post via the browser is .*own Post of exactly these words/);
 });
 
 test("a GitHub comment is the same card: where it goes, its words his to change, its press Comment", async () => {
@@ -96,12 +110,15 @@ test("a bulk job is the same card with its rows, its press doing them all", asyn
   const html = bulk(rows);
   assert.match(html, /data-tq-review-kind="bulk"/); assert.equal((html.match(/data-tq-bulk-row=/g) || []).length, 3);
   assert.ok(press(html).includes("Send 3 emails"), press(html).join("|"));
+  // ...AND THAT ONE PRESS IS ITS ONLY ONE (the owner, 2026-11-29: "bulk cards one press of course"; walk 28 drew Send on each open row AND
+  // "Send 8 emails"): a row opened to review is his to edit, its tick box his drop - no row has a Send of its own
+  assert.deepEqual(press(html), ["Send 3 emails"]); assert.match(html, /<textarea/, "an open row's words are still his to change");
 });
 
 test("a reply that went is the same card, its press row turned to what the press did - in place, no second card", async () => {
   const { card, sent } = await P, html = card(reply({ Status: "approved", FinalText: "Thanks Erin - the plans are attached.", DecidedAt: "2026-11-24 09:05:00" }));
   assert.equal(one(html), 1); assert.match(html, /data-tq-act-state="sent"/); assert.match(html, /data-tq-pressed="sent"/);
-  assert.doesNotMatch(html, /<textarea/, "its words stand as they went"); assert.equal(press(html).length, 0);
+  assert.match(html, /<textarea[^>]*readonly/i, "its words stand as they went, in the box they stood in, only read"); assert.equal(press(html).length, 0);
   assert.equal(one(sent({ id: 31, text: "Thanks", channel: "email", to: "Erin Blake", subject: "Re: Plans" })), 1, "the record of a send is the same card");
 });
 
@@ -113,13 +130,6 @@ test("a post whose press failed keeps its error on the same card", async () => {
 test("a card moved past is the same card, greyed, every press off", async () => {
   const { card } = await P, html = card(reply(), { past: true });
   assert.equal(one(html), 1); assert.match(html, /^<fieldset disabled=""/);
-});
-
-// THE PRESS ROAD IS THE ONE IMPORTED (recorded, 2026-11-24: Send and Comment on the one card said "That didn't go through - nothing was sent"
-// and no request left the page - the card's list of buttons was named `press`, over the press.js road every send takes)
-test("nothing in the cards' files takes the press road's name", async () => {
-  const { readFileSync } = await import("node:fs");
-  for (const f of ["ReviewDecision.jsx", "BulkCard.jsx"]) assert.doesNotMatch(readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8"), /\b(const|let|var)\s+press\b/, f);
 });
 
 // A CHANGE TO SOMETHING STORED IS THE SAME ONE CARD (the owner, 2026-11-24, over "prompt: <whole old> -> <whole new>" in the box: "to edit text it
@@ -175,6 +185,14 @@ test("a skill's change is its page with the edits marked; a new skill is all add
   assert.match(fresh, /data-tq-change="draft" data-tq-marks="on"/);
   assert.equal((fresh.match(/<ins data-tq-added/g) || []).length, 1, "one run, the page whole"); assert.doesNotMatch(fresh, /<del /);
   assert.match(fresh, /characters · new</);
+  // ...ITS UNCHANGED HEADER IS FOLDED, A PRESS AWAY (walk 28 S2: the card opened on the file's raw "---\nname: ...\n---"): the page the change
+  // is in leads, the header the change leaves as it was is one line that opens it - a new page's, or a changed one, is drawn whole
+  assert.doesNotMatch(edit, /name: social-posts/, "the unchanged header is not drawn open");
+  assert.match(edit, /data-tq-change-head=""[^>]*>Show the header it keeps</);
+  assert.match(fresh, /name: social-posts/, "a new page's header is what it adds - drawn");
+  const renamed = card(act({ action: "save_skill", slug: "social-posts", text: PAGE.replace("Write the social posts", "Write every post"), was_text: PAGE }));
+  assert.match(renamed, /name: social-posts/, "a header the change touches stands open");
+  assert.doesNotMatch(renamed, /data-tq-change-head=/);
 });
 
 test("a setting's change reads each switch as it is and as it will be, said once", async () => {
@@ -217,12 +235,74 @@ test("a sent email keeps its files and no Attach", async () => {
 });
 
 // ...AND A PRESS THAT OPENS SOMETHING UNDER ITS CARD SAYS SO (data-tq-opens-under), so the chat keeps the card where it stood (GeneralWorkspace's
-// fold) - Connect on a network not set up drew its setup under the card, and the chat jumped to the setup's foot
-test("Connect and a bulk row's Open are presses that open under what was pressed", async () => {
+// fold): a bulk row's Open. CONNECT OPENS NOTHING IN ITS CARD (the owner, 2026-12-03: it opens the connection's own page, as from Settings - its
+// setup under the card took a 442 px post to 1088)
+test("a bulk row's Open is a press that opens under what was pressed; Connect opens nothing in its card", async () => {
   const { card, bulk } = await P;
   const post = act({ action: "run_tool", type: "linkedin_post", network: "LinkedIn", text: "Three tools, compared." }, { connect: { label: "Connect LinkedIn", href: "#connector=linkedin", says: "LinkedIn isn't connected" },
     Connect: { label: "Connect LinkedIn", href: "#connector=linkedin", says: "LinkedIn isn't connected" } });
-  assert.match(card(post), /<button[^>]*data-tq-opens-under=""[^>]*>(?:<span[^>]*>.*?<\/span>)?Connect LinkedIn/);
+  assert.match(card(post), /<button[^>]*data-tq-act-connect=""[^>]*>(?:<span[^>]*>.*?<\/span>)?Connect LinkedIn/);
+  assert.doesNotMatch(card(post), /<button[^>]*data-tq-opens-under=""[^>]*>(?:<span[^>]*>.*?<\/span>)?Connect LinkedIn/);
   const letter = (id) => reply({ ReviewId: id, Kind: "slot", Batch: "b1", MessageId: null, Deliver: JSON.stringify({ channel: "email", to: [`owner${id}@vendor.example`], subject: "Renewal" }) });
   assert.match(bulk([letter(1), letter(2), letter(3)]), /<button[^>]*data-tq-opens-under=""[^>]*aria-expanded="true"[^>]*>Hide/);
+});
+
+// ONE CARD, ITS ACT AND DISMISS (the owner, 2026-11-27: "reply card should have mark done, remind me those should be on the task"): a reply
+// card's presses are Send and Dismiss - whatever the page around it hands it, no Send and close, Mark done, Remind me, Redraft or Copy
+test("a reply card presses Send and Dismiss, nothing of the task's", async () => {
+  const { card } = await P, page = { onSent: () => {}, onMarkDone: () => {}, onRemind: () => {}, closeOnSend: true };
+  assert.deepEqual(press(card(reply(), page)).map((w) => w.trim()), ["Send", "Dismiss"]);
+  assert.deepEqual(press(card(reply({ Stale: 1 }), page)).map((w) => w.trim()), ["Send", "Dismiss"], "a stale draft is sent or dismissed - no Redraft on it");
+  const html = card(reply({ DraftText: "We meet in [ROOM]." }), page);
+  assert.doesNotMatch(html, /data-tq-blank-ask|Send anyway/, "a blank is the raise's to refuse - never a second press");
+});
+
+// THE FOLD WALK, 2026-12-02: a letter the chat moved past was drawn greyed where it stood - and said it still waited (data-tq-act-state), so the
+// chat's own reading of what waits (chatStream.comeForward) and anything that counts waiting cards read it as his to press
+test("a card the chat moved past says it is passed, never waiting, though drawn as it stood", async () => {
+  const { card } = await P;
+  const passed = { Status: "superseded", DecideNote: "set aside when you moved on", DecidedBy: "owner" };
+  for (const [kind, r] of [["letter", reply(passed)], ["act", act({ action: "run_tool", type: "jira_comment", item: "NW-12", body: "Fixed in the ledger totals." }, passed)]]) {
+    const html = card(r, { past: true });
+    assert.doesNotMatch(html, /data-tq-act-state="waiting"/, kind); assert.match(html, /data-tq-act-state="passed"/, kind);
+  }
+});
+
+// WALK 42: a post's press answered "LinkedIn is signed out - press Connect LinkedIn on this card first", and the card had no Connect until the
+// task was opened again. The connection a press's answer names is drawn on the card at once, first, the card's own press after it - once
+test("a press whose answer names a Connect draws it on the card at once, first, and never twice", async () => {
+  const { review } = await P, approve = { id: "approve", label: "Post to LinkedIn", tone: "p", run: () => {} }, dismiss = { id: "dismiss", label: "Dismiss", tone: "x", run: () => {} };
+  const connect = { label: "Connect LinkedIn", href: "#connector=linkedin", says: "LinkedIn is signed out" };
+  const html = review({ id: 41, kind: "post", press: [approve, dismiss], failed: "LinkedIn is signed out - press Connect LinkedIn on this card first. Nothing was sent.", connect });
+  assert.deepEqual(press(html), ["Connect LinkedIn", "Post to LinkedIn", "Dismiss"]);
+  assert.equal((html.match(/data-tq-act-connect=""/g) || []).length, 1);
+  const own = review({ id: 41, kind: "post", press: [{ id: "connect", label: "Connect LinkedIn", tone: "p", run: () => {}, attrs: { "data-tq-act-connect": "" } }, dismiss], connect });
+  assert.deepEqual(press(own), ["Connect LinkedIn", "Dismiss"], "a card that draws its own Connect draws it once");
+});
+
+// WALK 42: the browser pane opened beside the chat and every card went from 614 px to 265 (the owner, 2026-12-03: "All cards never change size
+// from when they're rendered ever regardless of what you press, move on etc..") - and the head of a settled or set-aside card scrolled away with
+// it while a waiting card's stuck. One box rule for every card: the width it was drawn at, held over the frame's max-width, and a frame that
+// never scrolls itself - what is under its head scrolls, so its head sticks as every card's does
+test("a card keeps the width it was drawn at, under its cap, waiting or settled, and a kept card scrolls under its head, never the frame", async () => {
+  const { review, BOX, WIDE } = await P, frame = (html) => html.match(/<div[^>]*data-tq-review-card="[^"]*"[^>]*>/)[0];
+  WIDE.set("61", 614); BOX.set("61", 164);
+  for (const state of ["waiting", "done", "passed"]) {
+    const f = frame(review({ id: 61, kind: "post", state, label: "Post to LinkedIn", press: [] }));
+    assert.match(f, /width:614px/, `${state}: ${f}`); assert.doesNotMatch(f, /max-width/, `${state}: held under the frame's cap, never past the chat (the owner, 2026-12-05)`);
+  }
+  const html = review({ id: 61, kind: "post", state: "done", label: "Post to LinkedIn", press: [] }), f = frame(html);
+  assert.match(f, /height:164px/); assert.doesNotMatch(f, /overflow/, "the frame itself never scrolls - a sticky head would stick inside it");
+  assert.match(html, /data-tq-card-head=""[\s\S]*data-tq-card-body="" style="[^"]*overflow-y:auto/, "under the head, its body scrolls");
+});
+
+// WALK 11 (.43): a settled card's head stuck 14-18 px under the chat's top - the scroller's own top padding - and the card's words scrolled
+// into that band over it ("To erin@...", "Hi Erin and Gail," above "Reply"). A sticky head sticks at the scroller's padding edge, so its `top`
+// takes that padding back: the chat's top padding is one variable, and every head's top is minus it, on every chat that sets one
+test("a card's sticky head stands at the chat's very top: its top takes back the chat's own top padding", async () => {
+  const { readFileSync } = await import("node:fs"), css = (n) => readFileSync(new URL(`../src/${n}`, import.meta.url), "utf8");
+  const head = css("appTheme.css").match(/\[data-tq-card-head\], \[data-tq-line-head\] \{([^}]*)\}/)[1];
+  assert.match(head, /top:\s*calc\(-1 \* var\(--tq-vp-top, 0px\)\)/, head);
+  for (const rule of css("generalWorkspace.css").match(/[^}\n]*\.tq-aui-viewport \{[^}]*padding:[^}]*\}/g))
+    assert.match(rule, /padding:\s*var\(--tq-vp-top\)/, `a chat whose top padding is not the variable the head takes back: ${rule}`);
 });

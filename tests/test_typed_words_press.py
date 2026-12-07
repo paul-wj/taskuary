@@ -143,9 +143,8 @@ class ANamedTaskIsFound(unittest.TestCase):
         def llm(system, user, **kw): systems.append(system); seen.append(user); return 'The seat count.'
         ask(s, "what's left to do?", item['key'], llm)
         # said ONCE, in the instructions the conversation is launched with (concierge.TURN_GUIDE), not again on every turn
-        self.assertIn('never the whole pipe', systems[0])
-        self.assertIn('ANOTHER task', systems[0])
-        self.assertNotIn('never the whole pipe', seen[0])
+        self.assertIn(concierge.TURN_GUIDE, systems[0])
+        self.assertNotIn(concierge.TURN_GUIDE, seen[0])
 
 
 class NoThreadNoInventedRefs(unittest.TestCase):
@@ -199,7 +198,10 @@ class AFileGoesWithTheJob(unittest.TestCase):
         self.assertTrue(kept.is_file(), 'the file is in the task folder')
         from taskuary.store import files_of
         self.assertEqual(files_of(s.get_task(tid)), [str(kept)], 'the task keeps it, beside his words, where its agent can read it')
-        ownwork.ensure(s, tid)
+        # ...its session opens (ownwork.ensure) and its first turn is heard: the chat opens on his words, the file a pill on them (chatlog.opener)
+        import time
+        from taskuary import chatlog
+        ownwork.ensure(s, tid); chatlog.heard(s, tid, [('turn', 'first')], time.time())
         line = next(x for x in conversation.items(s, tid)['items'] if x['kind'] == 'line')
         self.assertEqual((line['text'], line['files']), ('summarise this for Erin', [str(kept)]))
         self.assertEqual(s.get_task(tid)['Title'][:9], 'Summarise', 'a title made of his words, never of a path')
@@ -234,8 +236,9 @@ class AFileGoesWithTheJob(unittest.TestCase):
         pdf = d / '20990228-101011-abc124-q3 census.pdf'; pdf.write_bytes(b'%PDF-1.4 census'); self.addCleanup(pdf.unlink, missing_ok=True)
         llm, _ = scripted('CALL: ' + json.dumps({'kind': 'task.create_from_text', 'params': {'kind': 'send', 'channel': 'email',
                                                                                           'to': 'erin@northwind.example', 'text': 'The Q3 census, attached'}}))
-        with mock.patch('taskuary.capabilities.send_refusal', return_value=''), mock.patch.object(outbox, 'draft_message', return_value='Hi Erin'), \
-                mock.patch.object(outbox, 'subject_for', return_value='Q3 census'), mock.patch('taskuary.server.store', s), \
+        from taskuary import general
+        with mock.patch('taskuary.capabilities.send_refusal', return_value=''), mock.patch.object(concierge, 'start_refusal', return_value=''), \
+                mock.patch.object(general, 'to_agent', return_value='started'), mock.patch('taskuary.server.store', s), \
                 mock.patch.object(terminal, 'live_sessions', return_value=[]):
             out = concierge.say(s, 'send this to erin@northwind.example', llm=llm, images=[str(pdf)])
         tid = int(out['open'].split('=')[1])
@@ -248,9 +251,10 @@ class AFileGoesWithTheJob(unittest.TestCase):
     def test_a_chat_messages_title_is_his_words_not_the_file_block(self):
         from taskuary import outbox
         s = T.store()
-        with mock.patch('taskuary.capabilities.send_refusal', return_value=''), mock.patch.object(outbox, 'draft_message', return_value='Hi'):
-            o = outbox.compose(s, 'whatsapp', 'erin', 'see this', 'draft', llm=None)
+        from taskuary import general
+        with mock.patch('taskuary.capabilities.send_refusal', return_value=''), mock.patch.object(general, 'to_agent', return_value='started'):
+            o = outbox.compose(s, 'whatsapp', 'erin', 'see this')
         self.assertEqual(s.get_task(o['taskId'])['Title'], 'see this')
-        with mock.patch('taskuary.capabilities.send_refusal', return_value=''), mock.patch.object(outbox, 'draft_message', return_value='Hi'):
-            o = outbox.compose(s, 'whatsapp', 'erin', 'see this', 'draft', llm=None, files=['/x/q3.pdf'])
+        with mock.patch('taskuary.capabilities.send_refusal', return_value=''), mock.patch.object(general, 'to_agent', return_value='started'):
+            o = outbox.compose(s, 'whatsapp', 'erin', 'see this', files=['/x/q3.pdf'])
         self.assertEqual(s.get_task(o['taskId'])['Title'], 'see this')

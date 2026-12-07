@@ -176,6 +176,7 @@ def test_stop_api_reports_cleanup_failure_without_claiming_the_task_stopped(rout
 
 def test_omp_acp_close_reports_failed_descendant_cleanup():
     client = acp.ACPClient.__new__(acp.ACPClient)
+    client.after = []
     client.p = mock.MagicMock()
     client.p.poll.return_value = None
     with mock.patch('taskuary.spawn.end', side_effect=PermissionError('descendant is inaccessible')):

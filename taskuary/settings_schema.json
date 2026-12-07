@@ -54,6 +54,7 @@
     "Other"
   ],
   "knobs": {
+    "suggest_by": {"group": "Which AI does what", "label": "Suggestions by", "type": "select", "options": ["off"], "optionLabels": {"off": "Off"}, "desc": "As you type in New or a task's box, a list under the caret offers what you can pick: an act your connections can take (Email, Post on LinkedIn, Schedule a meeting, a report...), a person with their address, an open task, a file, a Hub note - '@' lists people, '/' acts - ordered by the model you pick here. Only a decision-model card can be used: TypeSafe Jev or SubQ's Snap, switched on with its key under Connections. Chat models are too slow for typing. Off: nothing is offered.", "help": "A pick is one token in your line - Tab or a click puts it in, Backspace takes it out whole. Picking sends nothing: Enter sends your line, and its agent hears what each token is and raises the card for your press. At each pause the decision model reads your line so far and, in a task, its title and its newest message's subject and sender - scrubbed of secrets first - and the names of the things offered. It is a third party: while HIPAA AI is your engine it is never asked, and the list keeps its plain order."},
     "kb_semantic": {
       "group": "Assistant",
       "label": "Semantic search",
@@ -72,7 +73,7 @@
       "group": "Assistant",
       "label": "Embedding model",
       "type": "text",
-      "desc": "The model that turns passages into vectors (default nomic-embed-text).",
+      "desc": "The model that reads your documents for their meaning, so a search finds a passage by what it says.",
       "help": "Changing it re-embeds the library on the next Reindex; passages embedded with the old model are ignored meanwhile, so results fall back to keywords until then."
     },
     "kb_semantic_min": {
@@ -82,25 +83,11 @@
       "desc": "How close a passage must be in meaning to count as a hit.",
       "help": "A nearest-neighbour search always has a nearest neighbour, even when nothing is related, so passages below this cosine similarity are dropped. Raise it if unrelated passages turn up; lower it if related ones are missed. Scales differ between models, and the default 0.5 is a starting point, not a measurement for yours."
     },
-    "intent_classify_enabled": {
-      "group": "Which AI does what",
-      "label": "Sort new mail with AI",
-      "type": "switch",
-      "desc": "Read every new message and decide: a task to do, a question to answer, or something to file.",
-      "help": "On: each new message is read by the AI chosen for sorting above. A task gets an agent, a question gets a reply drafted for your approval, and the rest is filed with no task.\n\nOff: every message becomes a task, newsletters included. Leave it on unless you are checking how mail is sorted."
-    },
     "triage_ai": {
       "group": "Which AI does what",
       "label": "AI that sorts your mail",
       "type": "brain",
       "desc": "Which AI reads each new message and decides: a task to do, a question to answer, or something to file."
-    },
-    "triage_backup_ai": {
-      "group": "Which AI does what",
-      "label": "Backup AIs, in order",
-      "type": "brains",
-      "desc": "Tried in this order when the AI chosen for a job has hit its limit, is signed out or will not answer - for every job but a coding session, which has its own list.",
-      "help": "Each backup runs on its own default model: a model chosen for one AI is never handed to another.\n\nIt starts empty because moving from a cloud AI to one on this computer, or the other way, can change cost and privacy."
     },
     "playbooks_enabled": {
       "group": "Agents",
@@ -208,7 +195,7 @@
       "group": "Advisor",
       "label": "Lines per post, at most",
       "type": "number",
-      "desc": "The Advisor checks in every 30 minutes and on startup (the 'Advisor' report under Reports — edit its prompt for what it watches for, change the cadence, delete it to turn it off) and posts only when it has something to say. How it SPEAKS is COUNSEL.md in Settings → Docs: edit that to change its voice, how bold it is, what it takes a position on. This caps how much one post says. 5 by default.",
+      "desc": "The Advisor checks in every 30 minutes and on startup (the 'Advisor' report under Reports — edit its prompt for what it watches for, change the cadence, delete it to turn it off) and posts only when it has something to say. How it speaks - its voice, how bold it is, what it takes a position on - is written in COUNSEL.md under Settings → Docs. This caps how much one post says. 5 by default.",
       "help": "One AI call per post, and none when there is nothing new. Every line has a key and a state, so it never says the same thing twice. Talk back under a suggestion to correct it or ask a follow-up; the answer and your correction stay with the idea and inform later checks. 'Follow up' drafts the chase in your voice onto the task — nothing is sent by itself; 'Make it a task' starts the agent. Voice: COUNSEL.md (Settings → Docs); what to watch for: the report's prompt. Without an AI connector the facts still post, in the hub's own words. 'Run now' on the Advisor's row under Reports posts regardless of the schedule."
     },
     "assistant_followup_hours": {
@@ -243,8 +230,9 @@
         "cold",
         "idea"
       ],
-      "desc": "followup = your unanswered asks · promise = what you said you would do and have not · prep = meetings in the next two days, with what came before them · cold = tasks gone quiet · idea = the model's own thoughts from the day's mail, guided by the report's prompt.",
-      "help": "Switch a kind off and it never appears in a post again; lines already posted keep their actions and conversation. 'idea' is the only one that needs an AI connector — the others are read straight off the hub's own tables and your calendar. With 'idea' off no model is called at all: the facts post in the hub's own words."
+      "optionLabels": {"followup": "unanswered asks", "promise": "your promises", "prep": "meeting prep", "cold": "gone quiet", "idea": "ideas"},
+      "desc": "Unanswered asks: what you asked and got no answer to. Your promises: what you said you would do and have not. Meeting prep: meetings in the next two days, with what came before them. Gone quiet: tasks nobody has touched. Ideas: the AI's own thoughts from the day's mail, guided by the report's prompt.",
+      "help": "Switch a kind off and it never appears in a post again; lines already posted keep their actions and conversation. Ideas is the only one that needs an AI connection — the others are read straight from Taskuary's own records and your calendar. With Ideas off no AI is called at all: the facts post in plain words."
     },
     "default_brain": {
       "group": "Which AI does what",
@@ -252,25 +240,11 @@
       "type": "text",
       "desc": "Which AI works the coding tasks: a CLI on this computer, or an AI card."
     },
-    "backup_brains": {
-      "group": "Which AI does what",
-      "label": "Backup AIs for coding sessions, in order",
-      "type": "text",
-      "desc": "Tried in order when a coding session's AI has used its allowance, is signed out or will not start. * = every other one you have set up.",
-      "help": "Only for an AI that cannot run - a limit, a sign-in, a missing program - never for one that made a mistake. The task, its messages, its files and its repository go to the next AI, which starts a fresh conversation on its own model."
-    },
     "signup_identity": {
       "group": "Agent permissions",
       "label": "Sign-ups use",
       "type": "detail",
       "desc": "The mailbox and company details an agent's sign-up fills in - each sign-up still waits for your press."
-    },
-    "acp_cli": {
-      "group": "Agent permissions",
-      "label": "Taskuary approves each step of an agent",
-      "type": "switch",
-      "desc": "Agents on Claude Code, Codex, Gemini and the other AI tools ask before each tool they use, and Taskuary answers by your rules. Off: they run on their own, as before.",
-      "help": "On (the default): each tool an agent wants to use is asked for first, and Taskuary answers by its own rules - its own tools and anything that only reads or works in the agent's folder are allowed; a tool that sends mail or chat, a push, a publish or a delete outside the folder waits for you, as it does in a pane. What the agent did is shown step by step, the same as before. Claude Code and Codex speak it through a small adapter, started with npx (installed with `npm i -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp`, each start is about 2 seconds quicker); it drives the CLI you already have, with its own login.\n\nIf an agent cannot start that way, that run goes on the command line instead and the log says so once. Off: every CLI run goes on the command line. Coding sessions in a terminal are not affected."
     },
     "general_agent_hands": {
       "group": "Agent permissions",
@@ -280,6 +254,13 @@
       "optionLabels": {"cli": "do what your CLI agent can", "look": "only look things up"},
       "desc": "What a general (non-coding) agent on a CLI may do. Same as the CLI agent = a shell, files and the connections below, each up to its Authority. Only look things up = read files and search the web, change nothing.",
       "help": "A general agent used to be read-only by inheritance from the brain that reads incoming mail - not by a decision (2026-10-05). It now runs with your CLI agent's own permissions, in Taskuary's scratch folder, unless you choose 'only look things up'.\n\nWhat it may change in your other systems is each connection's Authority, in the table below. Every connection starts at full - what your CLI agent could already do with those credentials - and you narrow the ones you want: at read it can look, and any change becomes a proposal you approve on the task; at write it makes the change itself. A SQL query through a read-level connection is rolled back, whatever it contains.\n\nMail from someone you do not know never starts an agent by itself - general or coding - so these permissions are only used on work you or a trusted sender started."
+    },
+    "agents_spend_limit": {
+      "group": "Agent permissions",
+      "label": "Ask me before an agent spends more than (dollars, one task)",
+      "type": "number",
+      "desc": "A picture, a video clip or an Apify run costs money. Within this much on one task they run; past it, the next one is a card you press. Blank = never ask.",
+      "help": "What each call costs is an estimate (about 5 cents a picture or an Apify run, 50 cents a clip) - your provider's bill is the truth. 0 asks before every one."
     },
     "repo_trust_private": {
       "group": "Agent permissions",

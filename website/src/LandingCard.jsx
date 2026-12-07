@@ -9,13 +9,14 @@ import React, { useEffect, useRef, useState } from "react";
 import { Box, Button, CircularProgress, Dialog, DialogContent, IconButton, Typography } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
 import api from "./api";
-import { landingFiles, landingWords } from "./landing.js";
+import { landingFiles, landingReads, landingWords } from "./landing.js";
 import { hunkText, parseUnified } from "./diffView.js";
 import DiffView from "./DiffView.jsx";
 import { plural } from "./timeWords.js";
 import { FOCUS_RING, pressable } from "./pressable.js";
-import { MovedPast, PressedButton } from "./PassedCard.jsx";
+import { KeptPresses, MovedPast, PressedButton } from "./PassedCard.jsx";
 import Artifact from "./Artifact.jsx";
+import { safeHref } from "./shownPages.js";
 import { ALERT_INK, BORDER, DIM, FAINT, INK, mono } from "./theme.jsx";
 
 const btn = { minHeight: 32, py: 0, px: 1.4, fontSize: 12.5, textTransform: "none" };
@@ -25,8 +26,7 @@ const FileLine = ({ f }) => (
     <Box component="span" sx={{ color: "var(--tq-success, #47654a)" }}>+{f.plus}</Box> <Box component="span" sx={{ color: "var(--tq-danger, #7a2f3c)" }}>-{f.minus}</Box> {f.path}
   </Typography>);
 export const SHOWN = 8;
-// the row's Review changes asks the task's own card to open its diff (TaskPage): `handled` says a card took it
-export const LANDING_DIFF = "tq-landing-diff";
+const READ = new Map();             // each task's landing key its card last read at
 
 export default function LandingCard({ taskId, onChanged, onState, inChat = false, initial = null, rev = "" }) {
   const [s, setS] = useState(initial), [diff, setDiff] = useState(null), [busy, setBusy] = useState(""), [said, setSaid] = useState(""),
@@ -34,16 +34,14 @@ export default function LandingCard({ taskId, onChanged, onState, inChat = false
     [diffErr, setDiffErr] = useState(""), [filesOpen, setFiles] = useState(false);
   const load = () => api.get(`/api/tasks/${taskId}/landing`).then(({ data }) => { setS(data?.data || null); onState?.(data?.data || null); })
     .catch(() => { setS(null); onState?.(null); });
-  useEffect(() => { if (!initial) setS(null); setDiff(null); setOpen(false); setSaid(""); setErr(""); setSure(false); setMarks({}); setFiles(false); load(); }, [taskId]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!initial) setS(null); setDiff(null); setOpen(false); setSaid(""); setErr(""); setSure(false); setMarks({}); setFiles(false); }, [taskId]);   // eslint-disable-line react-hooks/exhaustive-deps
   // ...AND READ AGAIN AS THE CHAT CHANGES (recorded on the real CLI, 2026-11-16): read once per task, a push the agent set up while the task
   // was open stood nowhere until he left and came back - and the email behind it in the line of cards (cardqueue) waited on a card unseen
-  useEffect(() => { if (rev) load(); }, [rev]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const seeRef = useRef(null);
-  useEffect(() => {
-    const on = (e) => { if (Number(e.detail?.taskId) === Number(taskId) && seeRef.current) { e.detail.handled = true; seeRef.current(); } };
-    window.addEventListener(LANDING_DIFF, on); return () => window.removeEventListener(LANDING_DIFF, on);
-  }, [taskId]);
-  seeRef.current = null;
+  // ...ONCE AS IT OPENS, THEN AS ITS KEY MOVES (landing.landingKey): every line a turn streamed read it again, and drawn again where it stands
+  // (its turn found) the card read twice more - kept per task (READ), so a card drawn afresh with what it read (`initial`) asks nothing
+  const first = useRef(true);
+  useEffect(() => { const was = READ.get(taskId); READ.set(taskId, rev);
+    if ((first.current && !initial) || landingReads(was, rev)) load(); first.current = false; }, [taskId, rev]);   // eslint-disable-line react-hooks/exhaustive-deps
   if (!s || (!s.ask && !s.landed && !s.changed)) return null;
   const w = landingWords(s);
   // THE DIFF OPENS AT THE PRESS (the owner, 2026-11-09: it waited for the read, and the button felt dead for a second): the window first, saying
@@ -51,9 +49,6 @@ export default function LandingCard({ taskId, onChanged, onState, inChat = false
   const readDiff = () => { setDiffErr(""); return api.get(`/api/tasks/${taskId}/landing`, { params: { full: true } }).then(({ data }) => setDiff(data?.data?.diff || ""))
     .catch((e) => { setDiff(null); setDiffErr(e?.response?.data?.detail || "The changes could not be read - close this and try again."); }); };
   const seeDiff = () => { if (open) return setOpen(false); setOpen(true); setDiff(null); readDiff(); };
-  // ...AND THE ROW'S REVIEW CHANGES OPENS THIS SAME VIEW (the owner, 2026-11-10: "yes, keep it"): lit on work left to review after its session
-  // is gone, it is one road to the diff - this card's - never a second viewer (TaskPage `diff`, LANDING_DIFF)
-  seeRef.current = s ? () => { setOpen(true); setDiff(null); readDiff(); } : null;
   const answer = async (how) => {
     if (how === "discard" && !sure) { setSure(true); return; }
     setBusy(how); setErr(""); setSure(false);
@@ -62,7 +57,7 @@ export default function LandingCard({ taskId, onChanged, onState, inChat = false
     setBusy("");
   };
   const rest = (s.answers || []).map((a) => a.how).filter((h) => h !== w.first && h !== w.second);
-  const tip = s.push ? `up to ${String(s.push.tip || "").slice(0, 7)}${s.push.deploy ? ` · deploys to ${s.push.deploy}` : ""}` : s.own && (s.ask || s.passed) ? `${plural(s.ahead, "commit")} ahead` : "";
+  const tip = s.own && (s.ask || s.passed) ? `${plural(s.ahead, "commit")} ahead` : "";
   // REVIEW: only on the agent's own branch while it waits to land - the base is every agent's, and what landed is history
   const files = diff ? parseUnified(diff) : [], { src, gen } = landingFiles(s.files);
   const reviewing = !!s.ask && !!s.own;
@@ -76,7 +71,7 @@ export default function LandingCard({ taskId, onChanged, onState, inChat = false
     setBusy("");
   };
   const label = (h) => (s.answers || []).find((a) => a.how === h)?.label || h;
-  // ...its size while it has one: pushed from the shared base none of its own is left to count, and "+0 −0" said nothing
+  // ...its size while it has one: "+0 −0" says nothing
   const sub = [tip, (s.changed || !s.landed) && `+${s.plus || 0} −${s.minus || 0}`, s.ask && s.proposal?.why].filter(Boolean).join(" · ");
   const link = { ...FOCUS_RING, display: "inline-block", fontSize: 11.5, color: "var(--tq-link, #55697a)", cursor: "pointer", fontWeight: 600, "&:hover": { textDecoration: "underline" } };
   const press = (h, tone0, tone = tone0) => (
@@ -87,7 +82,7 @@ export default function LandingCard({ taskId, onChanged, onState, inChat = false
       onClick={() => answer(h)}>{h === "discard" && sure ? `Yes, discard ${plural(s.ahead, "commit")}` : label(h)}</Button>);
   const url = s.landed?.url || (said.match(/https?:\/\/\S+/) || [""])[0];
   // ONE TITLE, ONE LINE UNDER IT, THE FILES FOLDED, ONE FILLED BUTTON (the owner, 2026-11-09: "compact the land" - it listed every changed file
-  // over Push and Push & deploy): the press it waits on and how big it is, the commit and where it goes once, the files and the diff a press
+  // over its buttons): the press it waits on and how big it is, the commit and where it goes once, the files and the diff a press
   // away; once pressed it STAYS in its turn as the press it took and what came of it, as the held steps' card does (HeldSteps)
   // ...in the chat it stands in the one raised frame every card of a turn does (Artifact); in a Close out it is a part of that panel
   const Frame = inChat ? Artifact : Box;
@@ -134,10 +129,12 @@ export default function LandingCard({ taskId, onChanged, onState, inChat = false
         {w.first && press(w.first, "p")}{w.second && press(w.second, "s")}{rest.map((h) => press(h, "t"))}
         {sure && <Button size="small" sx={{ ...btn, color: DIM }} onClick={() => setSure(false)}>Keep it</Button>}
       </Box> : s.landed && <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap", mt: 0.6 }}>
-        {/* ...the press it took, drawn pressed, and what came of it on the same line */}
+        {/* ...its buttons as they stood, greyed, the one he took marked - then the press it took and what came of it on the same line */}
+        <KeptPresses press={[w.first && { id: w.first, label: label(w.first), tone: "p" }, w.second && { id: w.second, label: label(w.second), tone: "s" },
+          ...rest.map((h) => ({ id: h, label: label(h), tone: "q" }))].filter(Boolean)} took={s.landed.how} />
         <PressedButton pressed={s.landed.how} label={w.done} />
         <Typography data-tq-act-done="" sx={{ fontSize: 12, color: DIM, overflowWrap: "anywhere" }}>{said ? said.replace(url, "").replace(/[:\s]+$/, "") : w.doneLine}
-          {url && <> · <a href={url} target="_blank" rel="noreferrer">{url.replace(/^https?:\/\//, "").slice(0, 70)}</a></>}</Typography>
+          {url && <> · <a href={safeHref(url)} target="_blank" rel="noreferrer">{url.replace(/^https?:\/\//, "").slice(0, 70)}</a></>}</Typography>
       </Box>}
       {err && <Typography role="alert" variant="body2" sx={{ mt: 0.7, color: ALERT_INK }}>{err}</Typography>}
     </Frame></MovedPast>

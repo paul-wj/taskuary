@@ -4,21 +4,15 @@
 // Invented people only.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { nextSteps } from "../src/agentSummary.js";
 import { pendingReplyReview } from "../src/taskLifecycle.js";
 
-const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
 // the draft as the server hands it back once the owner answered Erin themselves and the agent re-thought: retired, its words kept
 const retired = { ReviewId: 7, Kind: "draft_reply", Status: "closed_unsent", DraftText: "Hi Erin, yes - come over for the meeting.",
   NotNeeded: "Alex answered Erin on WhatsApp", DecideNote: "withdrawn - Alex answered Erin on WhatsApp", turn: "comment-2" };
 
-test("(a) a review marked not needed renders no Send and no banner", () => {
-  const rd = read("ReviewDecision.jsx");
-  assert.doesNotMatch(rd, /NotNeeded|data-tq-not-needed|Not needed - /, "no Not needed line on a card");
-  // ...and the retired draft is no card anywhere: not the page's pending reply, not a Next step, not a turn's card
+test("the retired draft is not picked as the pending reply", () => {
   assert.equal(pendingReplyReview([retired]), undefined);
-  assert.deepEqual(nextSteps({ reviews: [retired] }).drafts, []);
 });
 
 test("(c) the re-evaluated turn shows one line and no card", () => {

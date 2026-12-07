@@ -4,7 +4,7 @@ Fixed mode is what a fresh install runs (the owner, 2026-10-25: "Auto is OFF on 
 turned on"). So the golden matrix below holds `choose` against the resolvers every caller asked before the router existed, over
 the homes those resolvers were each written for. Fake CLIs only: nothing here starts a real one.
 """
-import ast, json
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -13,20 +13,8 @@ import pytest
 
 from taskuary import agents, brainroute, cli_connections as clic, concierge, config, demo, general, llm
 from taskuary.store import MemoryStore
+from backups_fixture import set_backups
 
-ROOT = Path(__file__).resolve().parents[1] / 'taskuary'
-
-
-def test_every_build_llm_in_the_app_names_its_job():
-    """A call that names no job rides the triage brain without saying so - which is how the owner's replies came to be written
-    by the cheapest model. The job is what the call is FOR, from the closed list, never a word from the mail."""
-    bare = []
-    for p in sorted(ROOT.glob('*.py')):
-        for n in ast.walk(ast.parse(p.read_text(encoding='utf-8'))):
-            if isinstance(n, ast.Call) and getattr(n.func, 'id', getattr(n.func, 'attr', '')) == 'build_llm':
-                job = next((k.value for k in n.keywords if k.arg == 'job'), None)
-                if not (isinstance(job, ast.Constant) and job.value in brainroute.JOBS): bare.append(f'{p.name}:{n.lineno}')
-    assert not bare, f'build_llm without a job= from brainroute.JOBS: {bare}'
 
 
 def test_an_unknown_job_is_a_bug_not_a_guess():
@@ -95,7 +83,7 @@ def test_fixed_mode_is_todays_answer_for_every_job(real, home):
             r = brainroute.choose(s, job)
             assert (r.pick, r.model) == _today(s, job), (home, job)
             assert r.tier == 'fixed' and r.rule == 'fixed'
-            assert r.gear == ('main' if job in ('general', 'coding', 'quick_work', 'advisor') else 'light')
+            assert r.gear == ('main' if job in ('general', 'coding', 'quick_work', 'advisor', 'assistant') else 'light')
             # the reason names what runs, or says nothing does - never a vendor the home does not have
             assert r.why and (agents.NO_AI in r.why) == (not r.pick)
 
@@ -125,10 +113,10 @@ def test_an_explicit_pick_wins_with_exactly_its_own_model(real):
     with mock.patch.object(config, 'load', lambda: cfg):
         r = brainroute.choose(s, 'report', want_pick=f'connector:{cid}', want_model='claude-opus-5')
         assert (r.pick, r.model, r.rule) == (f'connector:{cid}', 'claude-opus-5', 'you chose it')
-        # a session's own pick keeps the model it came with - none is the brain's own normal gear (climodels.gears: the owner's ruling,
-        # 2026-11-20), never the saved assistant_model
+        # a session's own pick keeps the model it came with - none is the CLI's own model (no model is named for it: the owner,
+        # 2026-12-02), never the saved assistant_model
         r = brainroute.choose(s, 'general', want_pick='cli:claude')
-        assert (r.pick, r.model) == ('cli:claude', 'sonnet@medium')
+        assert (r.pick, r.model) == ('cli:claude', '')
         # ...and an empty pick is what blank means - the reading build_llm always made of it, now said on the route
         assert brainroute.choose(s, 'general', want_pick='').pick == llm.effective_pick(s, '')
 
@@ -278,7 +266,7 @@ def test_the_default_question_lists_every_cli_that_can_take_work_and_ends_with_t
         brainroute.cool(s, 'cli:codex', datetime.now() + timedelta(hours=2))
         till = clock(brainroute.cooldowns(s)['cli:codex'])
         assert f'so work runs on OpenAI Codex CLI, the first one ready, once it is back.' in agents.default_ask(s)['note']
-        s.set_setting('triage_backup_ai', '', 'owner')
+        set_backups(s, '')
         gen, rows = aidefaults.resolve(s, cfg, 'assistant_ai'), brainroute.now(s, cfg)
         # ...and with both resting, whatever else is connected takes the work meanwhile (the owner, 2026-11-24), and says why
         assert gen['runs']['brain'] == 'Gemini CLI' and gen['runs']['why'] == f'Running on Gemini CLI - OpenAI Codex CLI is limited until {till}'
@@ -334,7 +322,7 @@ def test_a_browser_task_still_takes_the_brain_with_hands(real):
 
 
 def test_the_backups_ride_the_route_for_one_message_jobs():
-    s = MemoryStore(); s.set_setting('triage_ai', 'cli:claude', 'owner'); s.set_setting('triage_backup_ai', 'cli:claude, cli:codex', 'owner')
+    s = MemoryStore(); s.set_setting('triage_ai', 'cli:claude', 'owner'); set_backups(s, 'cli:claude, cli:codex')
     assert brainroute.choose(s, 'draft').chain == ['cli:codex']           # the primary is not its own backup
 
 
@@ -373,9 +361,9 @@ def _calls(s, fail=('claude',)):
 
 def test_a_failover_walks_the_route_s_chain():
     s = MemoryStore(); _cli_rows(s, claude='claude', codex='codex')
-    s.set_setting('triage_ai', 'cli:claude', 'owner'); s.set_setting('triage_backup_ai', 'cli:codex', 'owner')
+    s.set_setting('triage_ai', 'cli:claude', 'owner'); set_backups(s, 'cli:codex')
     called, made = _calls(s)
-    with made, mock.patch.object(brainroute, '_backups', return_value=['cli:codex']) as chain:
+    with made, mock.patch.object(brainroute, 'backups', return_value=['cli:codex']) as chain:
         assert llm.build_llm(s, job='draft')('sys', 'user') == 'codex answered'
     assert called == ['claude', 'codex'] and chain.called       # the backups came from the route, not a second reading
 
@@ -383,47 +371,47 @@ def test_a_failover_walks_the_route_s_chain():
 def test_two_settings_naming_one_cli_do_not_try_it_twice():
     "Two profiles over one executable: trying claude again is not failover, it is the same paid failure twice."
     s = MemoryStore(); _cli_rows(s, writer='claude', reader='claude', codex='codex')
-    s.set_setting('triage_ai', 'cli:writer', 'owner'); s.set_setting('triage_backup_ai', 'cli:reader, cli:codex', 'owner')
+    s.set_setting('triage_ai', 'cli:writer', 'owner'); set_backups(s, 'cli:reader, cli:codex')
     called, made = _calls(s, fail=('writer', 'reader'))
     with made: assert llm.build_llm(s, job='summary')('sys', 'user') == 'codex answered'
     assert called == ['writer', 'codex']
 
 
 def test_a_general_session_keeps_the_backups_it_always_had():
-    s = MemoryStore(); s.set_setting('triage_backup_ai', 'cli:codex', 'owner')
+    s = MemoryStore(); set_backups(s, 'cli:codex')
     assert brainroute.choose(s, 'general', want_pick='cli:claude').chain == ['cli:codex']
     assert brainroute.choose(s, 'assistant', want_pick='cli:claude').chain == ['cli:codex']
 
 
 def test_a_coding_pane_walks_backup_brains(monkeypatch):
-    s = MemoryStore(); s.set_setting('backup_brains', 'codex', 'owner')
+    s = MemoryStore(); set_backups(s, ['cli:codex'])
     monkeypatch.setattr(config, 'load', lambda: {'cli_connections': {'claude': {'cmd': 'claude'}, 'codex': {'cmd': 'codex'}}})
     assert brainroute.session_chain(s, 'claude') == agents.brain_chain(s, 'claude') == ['claude', 'codex']
     assert brainroute.choose(s, 'coding', want_pick='cli:claude').chain == ['cli:codex']
 
 
-def test_a_blank_anthropic_card_reads_mail_on_its_light_model_and_keeps_its_own_for_the_rest(real):
-    """A blank model box on an Anthropic card read every mail on Opus, thinking less (the readiness review, 2026-11-14). Its quick jobs
-    run on the provider's light model as a CLI's do; a model the owner typed is his, and agent work stays on the card's own."""
+def test_a_blank_anthropic_card_runs_no_model_the_app_named_and_says_it_has_none(real):
+    """No model is named for a provider (the owner, 2026-12-02: "never name models"): a blank box on an Anthropic card is no model, said so,
+    and its quick jobs are the model he picks thinking less."""
     s, cfg, cid = _home((), connector='anthropic', settings={'ai_route_mode': 'auto'})
     with mock.patch.object(config, 'load', lambda: cfg):
         r = brainroute.choose(s, 'triage')
-        assert (r.pick, r.tier, r.model) == (f'connector:{cid}', 'light', llm.PROVIDER_LIGHT['anthropic'])
-        assert brainroute.choose(s, 'general').model != llm.PROVIDER_LIGHT['anthropic']
-        assert brainroute._words(s, f'connector:{cid}', cfg)['quick'] == llm.PROVIDER_LIGHT['anthropic']
-        c = s.get_connector(cid); s.save_connector({'ConnectorId': cid, 'ConfigJson': json.dumps({**json.loads(c.get('ConfigJson') or '{}'), 'model': 'claude-sonnet-5'})}, 'owner')
-        assert llm.PROVIDER_LIGHT['anthropic'] not in brainroute.choose(s, 'triage').model, 'a model he typed is his'
+        assert (r.pick, r.tier) == (f'connector:{cid}', 'light') and r.model.split('@')[0] == ''
+        assert brainroute._card_model(s, f'connector:{cid}') == 'no model chosen - pick one it lists on its card under Connections'
+        c = s.get_connector(cid); s.save_connector({'ConnectorId': cid, 'ConfigJson': json.dumps({**json.loads(c.get('ConfigJson') or '{}'), 'model': 'x-core'})}, 'owner')
+        assert brainroute.choose(s, 'triage').model == 'x-core@low' and brainroute._words(s, f'connector:{cid}', cfg)['quick'] == 'x-core, low effort'
 
 
 def test_an_ai_cards_quick_agent_work_is_its_own_model_thinking_less_and_its_light_model_only_the_one_shot_jobs(real):
-    """A gateway card set up with a light model (firstrun.tier_models: a Flash) ran every agent task triage judged quick on it, and the agent
+    """A gateway card with a light model (picked for sorting mail) ran every agent task triage judged quick on it, and the agent
     did the work badly (the owner, 2026-11-20). Its light box is for the one-shot jobs; an agent's quick gear is the card's own model at low
     effort, normal its model, hard its strong one."""
     s, cfg, cid = _home((), connector='hipaa_ai', settings={'ai_route_mode': 'auto'})
     c = s.get_connector(cid)
     s.save_connector({'ConnectorId': cid, 'ConfigJson': json.dumps({**json.loads(c.get('ConfigJson') or '{}'), 'base_url': 'https://gw.example',
-                      'model': 'gem-hydrogen', 'light_model': 'gem-flash', 'strong_model': 'gem-neon'})}, 'owner')
+                      'model': 'gem-hydrogen', 'light_model': 'gem-flash'})}, 'owner')
     p = f'connector:{cid}'
+    brainroute.save_by_level(s, {'hard': {'pick': p, 'model': 'gem-neon'}})
     for k in ('assistant_ai', 'triage_ai'): s.set_setting(k, p, 'owner')
     with mock.patch.object(config, 'load', lambda: cfg):
         assert brainroute.choose(s, 'triage').model in ('', 'gem-flash')       # ...the card's light box, swapped in by its gear

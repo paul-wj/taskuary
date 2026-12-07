@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from taskuary import agentchannels as ac, browsergate, devphone, ingest, origin, signin, terminal as term, waitroom, workerstate as ws
+from tests.test_origin import trust_reads_are_trust_inputs  # noqa: F401 - every judgement here reads only store.TRUST_INPUTS
 from taskuary.store import MemoryStore, task_ref
 from taskuary.testing import Factory
 
@@ -25,14 +26,14 @@ def pane(tid, mode='full', **kw):
 def w():
     s = MemoryStore(); tid = Factory(s).task(title='Fix the export', kind='coding')
     with mock.patch.dict(term.SESSIONS, {}, clear=True), mock.patch.object(origin, 'of_task', return_value=('stranger', 'a new sender')), \
-         mock.patch.object(term, 'type_into') as typed, mock.patch.object(term, 'tell') as told, mock.patch.object(term, 'answer_form') as form:
-        yield SimpleNamespace(s=s, tid=tid, typed=typed, told=told, form=form, lines=lambda: sum(c['Body'] == NOW for c in s.list_comments(tid)))
+         mock.patch.object(term, 'type_into') as typed, mock.patch.object(term, 'tell') as told:
+        yield SimpleNamespace(s=s, tid=tid, typed=typed, told=told, lines=lambda: sum(c['Body'] == NOW for c in s.list_comments(tid)))
 
 def live(w, **kw):
     t = pane(w.tid, **kw); term.SESSIONS[t.sid] = t; return t
 
 def nothing_went_in(w):
-    w.typed.assert_not_called(); w.told.assert_not_called(); w.form.assert_not_called()
+    w.typed.assert_not_called(); w.told.assert_not_called()
 
 
 # ── the check itself ─────────────────────────────────────────────────────────────────────────────────────────────

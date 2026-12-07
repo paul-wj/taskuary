@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { isOwnerAuthor } from "../src/agentIdentity.js";
 import fixtures from "../src/demoFixtures.json" with { type: "json" };
 
-
 test("the wall knows the owner by the name the server sends with the notes", () => {
   assert.equal(isOwnerAuthor("you", ""), true);
   assert.equal(isOwnerAuthor("owner", ""), true);

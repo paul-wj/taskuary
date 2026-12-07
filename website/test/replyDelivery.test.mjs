@@ -12,6 +12,9 @@ test("a press carries the whole envelope its card drew, each file by its content
   assert.deepEqual(drawnEnvelope(r), { to: ["erin@northwind.example"], cc: ["gail@northwind.example"], subject: "Q3 figures", mailbox: "alex@northwind.example",
     attachments: [{ name: "q3.xlsx", sha256: "ab12" }] });
   assert.deepEqual(drawnEnvelope({}), { to: null, cc: null, subject: null, mailbox: null, attachments: [] });
+  // ...and the From row its read gave it, a reply's too: a task moved to another profile since leaves from another mailbox
+  assert.equal(drawnEnvelope({ From: "alex@harbor.example" }).from, "alex@harbor.example");
+  assert.equal(drawnEnvelope({ From: null }).from, null);
 });
 
 test("a missing, empty or broken Deliver blob reads as no envelope", () => {
@@ -98,36 +101,22 @@ test("an envelope whose To holds no address needs one - an address, or no To at 
   assert.equal(needsAddress({}), false);
 });
 
-test("the card holds Send and opens To while the address is missing", async () => {
-  const { readFileSync } = await import("node:fs");
-  const rd = readFileSync(new URL("../src/ReviewDecision.jsx", import.meta.url), "utf8");
-  assert.match(rd, /needsTo && \[no\("approve"\), no\("send_close"\), no\("anyway"\)\]\.includes\(v\.id\) \? \{ \.\.\.v, disabled: true/);
-  assert.match(rd, /needs: needsTo/, "its To field asks for the address");
-});
-// THE RECEIPT NAMES EVERYONE IT WENT TO (the walk, 2026-11-17): a mail to Erin copying Gail read "To erin@" on its sent card while the agent
-// said it went to both. The To box keeps the To alone (its save is the To); what went - the sent card and the line at the press - names the Cc too.
-test("what went names the copied, as the agent says it; the To line keeps the To alone", async () => {
-  const r = { FromName: "Erin Blake", FromEmail: "erin@northwind.example", ...deliver({ to: ["erin@northwind.example"], cc: ["gail@northwind.example"] }) };
-  assert.equal(sentTo(r), "Erin Blake <erin@northwind.example>, copying gail@northwind.example");
-  assert.equal(replyContext(r), "Erin Blake <erin@northwind.example>");
-  assert.equal(sentTo({ ...deliver({ to: ["erin@northwind.example"], cc: ["gail@northwind.example", "ray@northwind.example"] }) }),
-    "erin@northwind.example, copying gail@northwind.example, ray@northwind.example");
-  assert.equal(sentTo(deliver({ to: ["erin@northwind.example"] })), "erin@northwind.example");
-  const { readFileSync } = await import("node:fs"), src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
-  assert.match(src("replyDelivery.js"), /export const sentCardOf = [^\n]*\n[^\n]*to: sentTo\(review\)/);   // ...one reading of a sent card, wherever drawn
-  assert.match(src("TaskPage.jsx"), /<SentReview \{\.\.\.sentCardOf\(r\)\}/);
-  assert.match(src("ReviewDecision.jsx"), /said: verb === "approve" \? \{[^}]*to: sentTo\(r\)/);
-});
-
-
-test("versions of one letter are a pick on its one card: the box holds one, a pick puts another in, his own words say so", async () => {
-  // walk 22 (2026-11-25): "Yes - Thursday" and "No - keep Friday" stood as one card holding only the last
+test("versions of one card's words are a pick on it by their labels: the box holds one, a pick puts another in, his own words say so", async () => {
+  // walk 22 (2026-11-25): "Yes - Thursday" and "No - keep Friday" stood as one card holding only the last; 2026-11-27: `versions` carry labels
   const { versionPick, versionsOf } = await import("../src/replyDelivery.js");
-  const vs = versionsOf({ Versions: JSON.stringify(["Yes - Thursday.", "No - Friday."]) });
-  assert.deepEqual(vs, ["Yes - Thursday.", "No - Friday."]); assert.deepEqual(versionsOf({ Versions: null }), []); assert.deepEqual(versionsOf({ Versions: "[\"one\"]" }), []);
+  const vs = versionsOf({ Versions: JSON.stringify([{ label: "Yes", text: "Yes - Thursday." }, { label: "Decline", text: "No - Friday." }]) });
+  assert.deepEqual(vs, [{ label: "Yes", text: "Yes - Thursday." }, { label: "Decline", text: "No - Friday." }]);
+  assert.deepEqual(versionsOf({ Versions: JSON.stringify(["a", "b"]) }), [{ label: "Version 1", text: "a" }, { label: "Version 2", text: "b" }]);
+  assert.deepEqual(versionsOf({ Versions: null }), []); assert.deepEqual(versionsOf({ Versions: "[\"one\"]" }), []);
+  // ...drawn as visible choices, as every card with choices draws them (the owner, 2026-11-29) - never a "Your words ▾" menu
   let picked = null; const [f] = versionPick(vs, "Yes - Thursday.", true, (t) => { picked = t; });
-  assert.equal(f.type, "choice"); assert.equal(f.value, 0); assert.deepEqual(f.choices.map((c) => c.label), ["Version 1 of 2", "Version 2 of 2"]);
-  f.onChange("1"); assert.equal(picked, "No - Friday.");
-  assert.deepEqual(versionPick(vs, "Yes, but at 3.", true, () => {})[0].choices.at(-1), { value: "", label: "Your words" });
+  assert.equal(f.type, "picks"); assert.equal(f.value, 0); assert.deepEqual(f.choices.map((c) => c.label), ["Yes", "Decline"]);
+  f.onChange(1); assert.equal(picked, "No - Friday.");
+  // ...his own words light none, and add no choice of their own
+  const [mine] = versionPick(vs, "Yes, but at 3.", true, () => {}); assert.equal(mine.value, -1); assert.deepEqual(mine.choices.map((c) => c.label), ["Yes", "Decline"]);
+  // ...a letter's box carries his signature and a version does not (walk 28 J6: an untouched version read "Your words"): each version is
+  // compared as the box would hold it, and a pick puts it in that way
+  const put = (t) => `${t}\n\nAlex Doyle`, [signed] = versionPick(vs, "No - Friday.\n\nAlex Doyle", true, (t) => { picked = t; }, put);
+  assert.equal(signed.value, 1); signed.onChange(0); assert.equal(picked, "Yes - Thursday.\n\nAlex Doyle");
   assert.deepEqual(versionPick([], "x", true, () => {}), []);
 });

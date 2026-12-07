@@ -14,7 +14,7 @@ import { plural } from "./timeWords.js";
 import { t } from "./i18n.js";
 import stepKinds from "../../taskuary/stepkinds.json" with { type: "json" };
 import ownTools from "../../taskuary/owntools.json" with { type: "json" };
-import { forOwner } from "./stepWhy.js";
+import { forOwner, notDoneOf } from "./stepWhy.js";
 import { CATALOGUE } from "./connectorCatalog.js";
 
 const flat = (s) => String(s || "").split(/\s+/).join(" ").trim();
@@ -326,8 +326,10 @@ const SHOWN = { table: "Showed you a table", chart: "Showed you a chart", checkl
 const asked = (w) => (w ? ` for ${quoted(w)}` : ""), asking = (w) => (w ? ` for "${clip(w, 60)}"` : "");
 const OWN = {
   mytask: () => ({ kind: "task", summary: "Looked at the task's emails" }),
-  searchmessages: (a) => ({ kind: "mail", summary: `Searched your mail${asked(a.words || a.subject || a.sender)}`,
+  searchmessages: (a) => ({ kind: "mail", stem: "Searched your mail", summary: `Searched your mail${asked(a.words || a.subject || a.sender)}`,
     doing: `Searching your mail${asking(a.words || a.subject || a.sender)}`, q: a.words || a.subject || a.sender || "" }),
+  readmailbox: (a) => ({ kind: "mail", stem: "Read your mailbox", summary: `Read your mailbox${asked(a.words || a.who || a.folder)}`,
+    doing: `Reading your mailbox${asking(a.words || a.who || a.folder)}`, q: a.words || a.who || "" }),
   readmessage: () => ({ kind: "mail", summary: "Read an email" }),
   readattachment: () => ({ kind: "read", summary: "Read an attachment" }),
   readskill: () => ({ kind: "read", summary: "Read a Skill" }),
@@ -338,23 +340,26 @@ const OWN = {
   calendar: () => ({ kind: "data", summary: "Looked at your calendar" }),
   listsystems: () => ({ kind: "data", summary: "Looked at your connected systems" }),
   runsystem: (a) => ({ kind: "data", summary: a.type ? `Looked up data in ${clip(a.type, 30)}` : "Looked up data in a connected system" }),
+  // ...THE BROWSER TOOL reads as the same step its acts read as on the page (browserStep): one wording for a page act, whichever road drove it
+  browser: (a) => a.act === "signup" ? { kind: "page", summary: "Signed up on the page", browser: true }
+    : browserStep([{ read: "snapshot" }[a.act] || a.act || "snapshot", ...(a.act === "open" ? [a.url || ""] : [])]),
   // ...THE ONE REVIEW TOOL by its kind (agenttools propose); its old names, in a kept session's steps, read as their kind
   proposereply: (a) => OWN.propose({ ...a, kind: "reply" }),
   proposeemail: (a) => OWN.propose({ ...a, kind: "email" }),
   proposepost: (a) => OWN.propose({ ...a, kind: "post" }),
-  replynotneeded: () => ({ kind: "plan", summary: "Marked the reply as not needed", tried: "Could not mark the reply as not needed" }),
-  signform: () => ({ kind: "edit", summary: "Filled in and signed a form", tried: "Could not fill in the form" }),
-  drawimage: () => ({ kind: "edit", summary: "Drew a picture", tried: "Could not draw the picture" }),
+  replynotneeded: () => ({ kind: "plan", summary: "Marked the reply as not needed" }),
+  signform: () => ({ kind: "edit", summary: "Filled in and signed a form" }),
+  drawimage: () => ({ kind: "edit", summary: "Drew a picture" }),
   // ...a post by the network's own card title ("X (Twitter)" is X), the catalogue's - never a second list of names here
   propose: (a) => { const k = a.kind || (a.network ? "post" : "");
-    if (k === "reply") return { kind: "edit", summary: "Drafted a reply", tried: "Could not set up the reply" };
-    if (k === "email") return { kind: "edit", summary: "Drafted an email", tried: "Could not set up the email" };
-    if (k !== "post") return { kind: "plan", summary: "Asked for your yes", tried: "Could not set up the step for your yes" };
+    if (k === "reply") return { kind: "edit", summary: "Drafted a reply" };
+    if (k === "email") return { kind: "edit", summary: "Drafted an email" };
+    if (k !== "post") return { kind: "plan", summary: "Asked for your yes" };
     const w = String(a.network || "").trim(), card = CATALOGUE.find((c) => c.type === w.toLowerCase()), n = card ? card.title.replace(/\s*\(.*\)\s*$/, "") : clip(w, 30);
-    return { kind: "edit", summary: n ? `Drafted a post for ${n}` : "Drafted a post", tried: n ? `Could not set up the post for ${n}` : "Could not set up the post" }; },
+    return { kind: "edit", summary: n ? `Drafted a post for ${n}` : "Drafted a post" }; },
   // ...a view by what it shows - its own title, the file it put up, its kind - never "a view" (the walk, 2026-11-17: "Showing you a view")
   show: (a) => { const el = a.elements?.[a.root] || {}, t = a.title || el.props?.title, fs = [a.files || []].flat().filter(Boolean);
-    return { kind: "plan", tried: t ? `Could not show you ${quoted(t)}` : "Could not show it", summary: t ? `Showed you ${quoted(t)}` : fs.length ? `Showed you ${baseName(fs[0])}${fs.length > 1 ? `, and ${fs.length - 1} more` : ""}`
+    return { kind: "plan", summary: t ? `Showed you ${quoted(t)}` : fs.length ? `Showed you ${baseName(fs[0])}${fs.length > 1 ? `, and ${fs.length - 1} more` : ""}`
       : SHOWN[el.type] ? `Showed you ${SHOWN[el.type]}` : "Laid it out for you" }; },
   // ...and where it works (repochoice.py): the one line the chat shows for the agent's pick - "Working in northwind/ledger - <why>"
   userepo: (a) => { const w = String(a.path_or_name || "").trim(), at = /[\\/]/.test(w) && !/^[\w.-]+\/[\w.-]+$/.test(w) ? baseName(w) : w;
@@ -365,6 +370,7 @@ const OWN = {
   remember: () => ({ kind: "data", summary: "Kept a fact you told it" }),
   persontasks: (a) => ({ kind: "read", summary: a.who ? `Looked up ${clip(a.who, 40)}'s other tasks` : "Looked up their other tasks" }),
   pastfigures: (a) => ({ kind: "read", summary: a.who || a.vendor_or_person ? `Looked up past figures for ${clip(a.who || a.vendor_or_person, 40)}` : "Looked up past figures" }),
+  pastwork: (a) => ({ kind: "read", summary: `Looked through your past work${asked(a.query)}`, doing: `Looking through your past work${asking(a.query)}` }),
   todos: () => ({ kind: "plan", summary: "Updated the to-do list" }),
   checkback: (a) => ({ kind: "task", summary: a.when ? `Set itself to look again ${clip(a.when, 30)}` : "Set itself to look again later" }),
   remind: (a) => ({ kind: "task", summary: a.when ? `Set a reminder for ${clip(a.when, 30)}` : "Set a reminder" }),
@@ -375,19 +381,21 @@ const OWN = {
   notelead: () => ({ kind: "plan", summary: "Told the Advisor something it noticed" }),
   proposeland: () => ({ kind: "plan", summary: "Set up how the work lands" }),
   withdrawdraft: () => ({ kind: "plan", summary: "Took back something it had set up" }),
-  keepcard: () => ({ kind: "plan", summary: "Brought back a card as it was", tried: "Could not bring the card back" }),
+  keepcard: () => ({ kind: "plan", summary: "Brought back a card as it was" }),
   answerinvite: (a) => ({ kind: "edit", summary: a.answer ? `Set up the answer to the invite (${clip(a.answer, 20)})` : "Set up the answer to the invite",
-    tried: "Could not set up the answer to the invite" }),
-  setupmeeting: () => ({ kind: "edit", summary: "Set up a meeting", tried: "Could not set up the meeting" }),
-  share: () => ({ kind: "edit", summary: "Set up a share", tried: "Could not set up the share" }),
+  }),
+  setupmeeting: () => ({ kind: "edit", summary: "Set up a meeting" }),
+  share: () => ({ kind: "edit", summary: "Set up a share" }),
   // ...and the tools the prompt rebuild made of its protocols (2026-11-23): its one question, the skills it reads, a step it hands him
   // ...its `withdraw` takes the question BACK (walk 19, S7: "asked you a question" over a turn that had withdrawn it - no question drawn)
-  askowner: (a) => (a.withdraw === true ? { kind: "plan", summary: "Took back its question" } : { kind: "plan", summary: "Asked you a question", tried: "Could not ask you" }),
+  askowner: (a) => (a.withdraw === true ? { kind: "plan", summary: "Took back its question" } : { kind: "plan", summary: "Asked you a question" }),
   // ...and ONE HE NAMED IS THE SKILL THE TURN USED, a row of its own kind (walk 25, 2026-11-26: read among "read 3 files", and no AI's words
   // said which skill did the job): never counted with the files, and first on the turn's one line (chatStream.foldLine)
-  skills: (a) => (a.name ? { kind: "skill", summary: `Read your skill ${quoted(a.name)}` } : { kind: "read", summary: "Read your skills" }),
-  routines: (a) => ({ kind: "read", summary: a.name ? `Read your routine ${quoted(a.name)}` : "Read your routines" }),
-  handover: () => ({ kind: "page", summary: "Handed you a step on the page", tried: "Could not hand you the step" }),
+  // ...by the tool's own `skill` as by `name` (round 36: a call made exactly as the tool says read "Read your skills"); `skill` is the name it asked
+  // for, which the chat links to that skill where it is one of his (skillLinks.skillTurn)
+  skills: (a) => { const n = a.skill || a.name; return n ? { kind: "skill", summary: `Read your skill ${quoted(n)}`, skill: String(n) } : { kind: "read", summary: "Read your skills" }; },
+  routines: (a) => { const n = a.routine || a.name; return { kind: "read", summary: n ? `Read your routine ${quoted(n)}` : "Read your routines" }; },
+  handover: () => ({ kind: "page", summary: "Handed you a step on the page" }),
 };
 // ...AND AN AI CARD'S OWN HANDS (apiagent.py) in the words the CLI's take (design round 5, 2026-11-19: the API walk read "Used browser open on ..."):
 // its browser through the browser's own grammar, the sign-up and its tool finder by what they did
@@ -397,8 +405,14 @@ const API_HANDS = {
   browsersignup: () => ({ kind: "page", summary: "Sent the sign-up form", browser: true }),
   findtools: () => ({ kind: "plan", summary: "Looked for the right tool" }),
 };
-// A STEP'S LINE IS WRITTEN FROM WHAT IT GAVE BACK (HIPAA walk 6: a `show` refused for its spec read "showed you 'Print Run Cost Comparison'"):
-// one of Taskuary's own tools that answered {ok: false} did not do it, and a failed step says what it could not do (`tried`), never what it did
+// A REFUSED CALL IS THE AGENT'S, NEVER A ROW OF HIS CHAT (locked rule 1: a bad card is never shown; HIPAA walk 6: a `show` refused for its spec
+// read "showed you 'Print Run Cost Comparison'"; the hold probe, 2026-12-01, and walk 3, 2026-12-03: "could not set up the step for your yes",
+// "could not show you 'Payworth payroll schedule'" over what the agent fixed at once). One of Taskuary's own tools that answered with a refusal
+// - {ok: false}, an error - did nothing: the agent was told the exact fix, and his chat shows only what was done. One never answered is no refusal
+const CARD_CALLS = new Set(["propose", "proposereply", "proposeemail", "proposepost", "askowner", "handover"]);
+const refused = (s) => s.status === "error" && !s.never && s.own;
+// ...said for what it is, never what it would do (the visual check, 2026-12-01: "clicked on the page" over a held Submit that had not clicked)
+export const HELD_SAY = "Held for your press";
 const refusedOwn = (out) => { try { const j = JSON.parse(String(out || "")); return !!j && typeof j === "object" && j.ok === false; } catch { return false; } };
 const KIND = Object.fromEntries(Object.entries(TOOLS).flatMap(([k, names]) => names.map((n) => [n, k])));
 
@@ -579,8 +593,8 @@ export function stepsOf(trace, { keepStart = true } = {}) {
       // ...its outcome in a few words and the same call made again, as the server's one reading of the turn says (chatlog.tool_rows)
       const step = { id, ...d, tool: e.name, raw: rawOf(e.name || "tool", args), output: String(e.detail?.output || ""), status: "running", own: ownTool(e.name),
         ...(e.detail?.outcome ? { outcome: e.detail.outcome } : {}), ...(e.detail?.why ? { why: e.detail.why } : {}), ...(e.detail?.times > 1 ? { times: e.detail.times } : {}),
-        // ...the agent's own id for the call and the options of a permission it asked for it - the ask is drawn on this row (AgentStepRows PermitCtx)
-        ...(e.detail?.call ? { call: e.detail.call } : {}), ...(e.detail?.ask?.length ? { ask: e.detail.ask } : {}),
+        // ...the agent's own id for the call
+        ...(e.detail?.call ? { call: e.detail.call } : {}), ...(e.detail?.at ? { at: e.detail.at } : {}), ...(e.detail?.cut ? { cut: e.detail.cut, more: e.detail.more } : {}),
         ...(d.kind === "helper" && args.description ? { task: clip(args.description, 70) } : {}) };
       // A HELPER'S OWN CALLS GO UNDER ITS ROW (the owner, 2026-11-06: "it's spinning but not the last thing ... shouldn't it be in order? unless
       // it's in parallel"): a call naming the helper call it runs under (`parent`: stream-json's parent_tool_use_id, ACP's parentToolUseId)
@@ -593,11 +607,20 @@ export function stepsOf(trace, { keepStart = true } = {}) {
       if (!step) continue;
       step.output = String(e.detail?.result || "") || step.erred || "";
       if (step.erred) continue;
+      if (e.detail?.never) step.never = true;
+      // ...one held at its card waits for his press - never failed, never done before he pressed (chatStream.eventsOf)
+      // ...but a call that raised that card itself did what it says (walk 38: "held for your press" over a question): only a step Taskuary held is held
+      if (e.detail?.held) { if (CARD_CALLS.has(key(String(step.tool || "").split("__").pop()))) step.status = "done"; else [step.status, step.summary] = ["held", HELD_SAY]; continue; }
       // a step Taskuary HELD for the owner's yes (shellgate, browsergate) did not fail: it waits - red "failed" over a held delete read
       // as something gone wrong (the desktop stress test, 2026-11-03); a call the server marked as put to the owner says how it stands (`state`)
       step.status = e.detail?.state || (!e.detail?.is_error && !(step.own && refusedOwn(step.output)) ? "done" : /Taskuary held this for the owner/.test(step.output) ? "held" : foundNone(step) ? "none" : "error");
-      if (step.status === "error" && step.tried) [step.did, step.summary] = [step.summary, step.tried];
-      if (step.kind === "mail" && step.q !== undefined) { const n = countOf(step.output); if (n !== null) step.count = n; }
+      if (step.status === "held") step.summary = HELD_SAY;
+      // A STEP'S LINE IS ITS OUTCOME (the tools judge, 2026-12-06: "Looked at your calendar" over "Not done: no calendar is connected, so nothing
+      // was read"): one of Taskuary's own that answered it did nothing reads what it said, never the act it would have been
+      const nd = step.status === "done" && step.own && notDoneOf(step.output);
+      if (nd) [step.status, step.summary, step.doing] = ["notdone", nd.replace(/^./, (c) => c.toUpperCase()), undefined];
+      // ...read off its answer - or, where the chat left a long answer out (chatlog._cut), the count the server read off it
+      if (step.kind === "mail" && step.q !== undefined && step.status !== "notdone") { const n = e.detail?.count ?? countOf(step.output); if (n !== null) step.count = n; }
     } else if (e.type === "progress" && e.detail) {
       const name = String(e.name || "");
       // ...A MODEL'S PRIVATE REASONING IS NO STEP (the owner, 2026-11-23: "Locating account menu", "Awaiting final approval" in italics among what
@@ -616,7 +639,7 @@ export function stepsOf(trace, { keepStart = true } = {}) {
       // failure as a note of its own, "⚠ Exit code 127 ⏎ which: no python3 in (...a PATH 600 characters long)", red under "Ran which python3")
       const call = e.name && [...byId.values()].reverse().find((s) => s.tool === e.name && s.status !== "error");
       // ...whichever comes first: the chat hands a turn's results in after its calls (chatStream.turnParts), so the result never undoes it
-      if (call) { call.status = "error"; call.erred = String(e.detail?.result || e.error || ""); call.output = call.erred || call.output; if (call.tried && !call.did) [call.did, call.summary] = [call.summary, call.tried]; continue; }
+      if (call) { call.status = "error"; call.erred = String(e.detail?.result || e.error || ""); call.output = call.erred || call.output; continue; }
       // ...A TOOL'S REFUSAL IS THE AGENT'S (design round 5, 2026-11-19: a tick refused for a missing argument stood in the chat as "⚠ ``` `item`
       // was not given Next: call tick again ... The input schema is: {...}"): one a call of this turn names - a plumbing call no row stands
       // for, or one already failed - reaches the agent only; he sees at most its row, retried
@@ -625,6 +648,7 @@ export function stepsOf(trace, { keepStart = true } = {}) {
       steps.push({ id: `error-${steps.length}`, kind: "error", summary: `⚠ ${forOwner(e.detail?.result || e.error, ownTool(e.name)) || "Taskuary could not answer."}`, detail: "", status: "error" });
     }
   }
+  for (let i = steps.length - 1; i >= 0; i -= 1) if (refused(steps[i])) steps.splice(i, 1);
   // A RETRY THAT WORKED IS NO FAILURE (the stress test, 2026-11-02): the agent's own retried steps wore red "failed" though it recovered.
   // A failed call the same step later did without error is `recovered` - a quiet word; red stays for a failure nothing made good
   steps.forEach((s, i) => { if (s.status === "error" && "raw" in s
@@ -634,7 +658,7 @@ export function stepsOf(trace, { keepStart = true } = {}) {
   // ...and WHAT IT SAID STAYS WHERE IT SAID IT, at work and filed alike: the answer's own repeat of it is the server's to leave out (chatlog `tail`)
   return group(steps).map(tidy);
 }
-const tidy = ({ src, raw, output, live, q, host, file, pattern, count, asked, retry, kids, task, ...s }) => {
+const tidy = ({ src, raw, output, live, q, host, file, pattern, count, asked, retry, kids, task, never, stem, ...s }) => {
   if (s.kind !== "helper" || !(kids?.length || task)) return s;
   // ...a helper reads by its own work: at it, "Handing part of the work to a helper: …"; done, the work itself in plain words - "Fetch Boston
   // catering prices · 4 steps" (walk 5, 2026-11-19: "helper: … (done)" said the machinery, not the work) - its steps under it
@@ -648,19 +672,30 @@ const listOf = (xs, n = 3) => { const u = [...new Set(xs.filter(Boolean))]; retu
 const together = (run) => {
   const k = run[0].kind, n = run.length;
   // ...by their names, never the folder they sit in (walk 8: "Read 2 files in TQ-0001/" - the task's own outputs folder, Taskuary's word)
-  if (k === "read") return run.every((s) => named(s.file)) ? `Read ${andList([...new Set(run.map((s) => baseName(s.file)))])}` : `Read ${n} files`;
+  // ...only files it named are files: a read of anything else is said by its own line (walk 2: reads of his documents were "Read 2 files")
+  if (k === "read" && run.every((s) => named(s.file))) return `Read ${andList([...new Set(run.map((s) => baseName(s.file)))])}`;
   if (k === "search") { const ws = listOf(run.map((s) => plainPat(s.pattern) && quoted(s.pattern))); return ws ? `Searched files for ${ws}` : "Searched files"; }
   // ...a search given no words says none (the walk, 2026-11-21: "searched your mail for , searched your documents")
   if (k === "web") { const ws = listOf(run.map((s) => s.q && quoted(s.q))); return ws ? `Searched the web for ${ws}` : "Searched the web"; }
   // ...pages read, never the agent's own browser at work: two looks at its page read "Read 2 web pages" (design round 5, 2026-11-19)
   if (k === "page" && !run.some((s) => s.browser)) { const h = [...new Set(run.map((s) => s.host).filter(Boolean))]; return h.length === 1 ? `Read ${n} pages on ${h[0]}` : h.length ? `Read ${n} pages (${listOf(h)})` : `Read ${n} web pages`; }
-  if (k === "mail" && run.every((s) => s.q !== undefined)) { const ws = listOf(run.map((s) => s.q && !s.q.includes("$") && quoted(s.q))); return ws ? `Searched your mail for ${ws}` : "Searched your mail"; }
-  if (k === "edit") return `Changed ${n} files`;
+  // ...one tool's mail calls by that tool's own words ("Read your mailbox", "Searched your mail"), their words listed (walk 2: three mailbox reads in a
+  // row read "Searched your mail")
+  if (k === "mail" && run.every((s) => s.q !== undefined)) { const ws = listOf(run.map((s) => s.q && !s.q.includes("$") && quoted(s.q))), own = run[0].stem;
+    return own ? `${own}${ws ? ` for ${ws}` : ""}` : null; }
+  // ...by the files it changed, each once: three edits of one file were "Changed 3 files"
+  if (k === "edit" && run.every((s) => named(s.file))) return `Changed ${andList([...new Set(run.map((s) => baseName(s.file)))])}`;
   return run.every((s) => s.summary === run[0].summary) ? `${run[0].summary} (${n} times)` : null;
 };
 const statusOf = (run) => run.some((s) => s.status === "running") ? "running" : run.some((s) => s.status === "error") ? "error"
-  : run.some((s) => s.status === "held") ? "held" : run.some((s) => s.status === "refused") ? "refused" : run.some((s) => s.status === "recovered") ? "recovered" : run.every((s) => s.status === "none") ? "none" : "done";
+  : run.some((s) => s.status === "held") ? "held" : run.some((s) => s.status === "refused") ? "refused" : run.some((s) => s.status === "recovered") ? "recovered" : run.every((s) => s.status === "none") ? "none"
+  : run.every((s) => s.status === "notdone") ? "notdone" : "done";
 const detailOf = (s) => [s.raw, s.output && `→ ${s.output.length > 1500 ? `${s.output.slice(0, 1500)}…` : s.output}`].filter(Boolean).join("\n");
+// A ROW WHOSE OUTPUT THE CHAT LEFT OUT (chatlog._cut: a finished turn's long output, fetched when he opens the row) carries where it is fetched
+// (`more`) and each call it stands for (`outs`); `withOutputs` is its detail once the outputs came - the same words detailOf says of a whole one
+const cutOf = (run) => (run.some((x) => x.cut) ? { more: run.find((x) => x.more)?.more, outs: run.map((x) => ({ id: x.id, raw: x.raw, output: x.output })) } : {});
+// ...trimmed as a row's own output is (chatStream.eventsOf)
+export const withOutputs = (outs, got) => outs.map((p) => detailOf({ raw: p.raw, output: got?.[p.id] !== undefined ? String(got[p.id]).trim() : p.output })).join("\n\n");
 // A COMMAND AT WORK SHOWS ITS OUTPUT AS IT COMES (the owner, 2026-11-23: Zed and Toad draw a running command's terminal): its newest lines,
 // behind its row's own disclosure while it runs (AgentStepRows: the same row it will be, never a block that opens and shuts by itself)
 export const TAIL_LINES = 8;
@@ -677,19 +712,23 @@ function group(steps) {
     while (j < steps.length && "raw" in steps[j] && !steps[j].kids?.length && steps[j].kind === s.kind
            // ..."(2 times)" only for the same command: two scripts of one length are two - and a call the agent titled stands as its own row,
            // in its own words, never merged into ours ("Read a.ts, b.ts and 2 more"): only the same title again is "(2 times)"
+           // ...and only calls of ONE tool: a kind is a guess, a tool is what it is (walk 2: a read of his documents joined "Read 2 files")
+           && steps[j].tool === s.tool
            && (["read", "search", "web", "page", "edit"].includes(s.kind) && !s.titled && !steps[j].titled
                || (steps[j].summary === s.summary && (s.kind !== "run" || steps[j].raw === s.raw))
-               || (s.kind === "mail" && s.q !== undefined && steps[j].q !== undefined))) j += 1;
+               || (s.kind === "mail" && s.q !== undefined && steps[j].q !== undefined))
+           // ...and a call that did nothing never joins one that did: each reads its own outcome
+           && (steps[j].status === "notdone") === (s.status === "notdone")) j += 1;
     const run = steps.slice(i, j);
     const summary = run.length > 1 ? together(run) : null;
     // ...and a run still under way is doing its NEWEST call: "Reading 3 files" said less than "Reading BudgetTable.js"
     const last = run[run.length - 1], doing = last.status === "running" ? last.doing || present(last.summary) : present(summary || "");
     // ...KEYED BY ITS FIRST CALL, whatever joins it after (the owner, 2026-11-23: Zed, Toad keep a row's key for good): keyed by every call in it,
     // the row was a new one each time the run grew - drawn again from nothing, its open output shut - `n` says how many it holds
-    if (run.length > 1 && summary) out.push({ ...s, id: s.id, n: run.length, summary: withCount(summary, run), doing, status: statusOf(run), detail: run.map(detailOf).join("\n\n"),
+    if (run.length > 1 && summary) out.push({ ...s, id: s.id, n: run.length, summary: withCount(summary, run), doing, status: statusOf(run), detail: run.map(detailOf).join("\n\n"), ...cutOf(run),
       // ...and the server's why of the newest try that failed rides on the merged row (say.step_why) - the page's reading is the fallback only
       ...(run.some((x) => x.why) ? { why: run.filter((x) => x.why).at(-1).why } : {}) });
-    else for (const x of run) out.push({ ...x, summary: withCount(x.summary, [x]), detail: detailOf(x), ...(x.status === "running" && x.output ? { tail: tailOf(x.output) } : {}) });
+    else for (const x of run) out.push({ ...x, summary: withCount(x.summary, [x]), detail: detailOf(x), ...cutOf([x]), ...(x.status === "running" && x.output ? { tail: tailOf(x.output) } : {}) });
     i = j;
   }
   return out;

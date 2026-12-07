@@ -12,9 +12,9 @@ def test_the_phone_and_the_assistant_say_agent_ready_for_you_for_a_chat_task_and
     ready = lanes.word('chat_ready')
     for lane in funnel.CHAT_READY_LANES:
         assert funnel.lane_word({'lane': lane, 'chat': True}) == ready
-        assert funnel.lane_word({'lane': lane}) == funnel.LANE_WORDS[lane][0]
+        assert funnel.lane_word({'lane': lane}) == lanes.word(lane)
         assert funnel_presentation.state_of({'lane': lane, 'chat': True, 'kind': 'action'}) == ready
-    assert funnel.lane_word({'lane': 'working', 'chat': True}) == funnel.LANE_WORDS['working'][0], 'only the waiting move changes words'
+    assert funnel.lane_word({'lane': 'working', 'chat': True}) == lanes.word('working'), 'only the waiting move changes words'
     assert remote_assistant.status_line({'lane': 'approve', 'chat': True, 'why': 'a draft to Erin Blake'}).startswith(ready)
 
 
@@ -78,10 +78,25 @@ def test_after_his_press_settles_the_one_card_the_rail_row_reads_agent_done_neve
                                                  'amount': 200, 'account': 'Software subscriptions'})})
     s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'The Payworth bill is set up for your press.')
     c, owner = TestClient(server.app), {'X-Taskuary-Token': 'pytest-owner-token'}
-    row = lambda: next((i['lane'], (i.get('status') or {}).get('word')) for i in c.get('/api/funnel/pile', params={'force': 1}, headers=owner).json()['items']
+    row = lambda: next((i['lane'], (i.get('State') or {}).get('word')) for i in c.get('/api/funnel/pile', params={'force': 1}, headers=owner).json()['items']
                        if i.get('tid') == tid)
     with mock.patch.object(server, 'store', s), mock.patch.object(general, 'to_agent', lambda *a, **k: 'woke'), \
          mock.patch.dict(reports.REGISTRY, {'quickbooks_bill': lambda cfg: {'rows': [{'url': 'https://quickbooks.example/bill/1'}], 'columns': ['url']}}):
         assert row() == ('blocked', 'waiting for your input')
         assert c.post(f'/api/reviews/{rid}/decide', headers=owner, json={'verb': 'approve'}).json()['ok']
         assert row() == ('yours', 'agent done'), 'nothing is on him'
+
+
+def test_a_chat_task_whose_agent_waits_on_his_card_wears_the_hand_not_the_flag():
+    """The fold walk, 2026-12-02 (the owner: "rail row and header show the waving hand"): an agent's email card waiting for his Send on a chat
+    task read "waiting for your input" with the flag of a reply ready to send - chat_ready's words over approve's mark. The state says it whole."""
+    from taskuary import general, lanes, taskstate
+    s = MemoryStore()
+    tid = s.create_task({'Title': 'Email Erin the plans', 'Kind': 'general', 'Status': 'open', 'OriginBase': 'owner'}, 'owner')
+    s.add_comment(tid, general.BRIEF_ACTOR, general.USER_TYPE, 'Email Erin the vendor plans.')
+    s.add_review({'TaskId': tid, 'Kind': 'draft', 'Status': 'pending', 'Origin': 'agent', 'DraftText': 'Hi Erin, the vendor plans are attached.',
+                  'Deliver': '{"channel": "email", "to": ["erin@northwind.example"]}'})
+    from unittest import mock
+    with mock.patch('taskuary.capabilities.can_send_draft', return_value=True):        # ...a mailbox that sends it
+        st = taskstate.status(s, s.get_task(tid), key='approve')
+    assert (st['key'], st['word'], st['mark']) == ('approve', lanes.word('chat_ready'), lanes.MARK['chat_ready']), st

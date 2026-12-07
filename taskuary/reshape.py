@@ -16,22 +16,9 @@ import json, re
 from .timewords import plural
 from .routing import WEIGHTS, score_candidate
 from .store import task_ref
+from . import shipped
 
-SPLIT_SYSTEM = (
-    'One work task, and the mail it came from. Decide whether it is really TWO independent jobs '
-    'that were filed as one, and if so name them. Answer JSON only:\n'
-    '{"two": true|false, "why": "<10 words max>", '
-    '"first": {"title": "...", "summary": "..."}, "second": {"title": "...", "summary": "...", "items": ["<id>"]}}\n'
-    'two = the task carries two jobs that could be finished, handed over or dropped separately - '
-    'usually two asks that happened to arrive in the same message. Steps of one job are NOT two jobs; '
-    'neither is one job with a deadline, a caveat or a question attached.\n'
-    'Torn? Answer false. Splitting doubles the tracking for the owner, and they can still split by hand.\n'
-    '"first" KEEPS this task - its ref, its agent session, its report - so put the job already under way, '
-    'or the larger one, first. "second" becomes a brand-new task.\n'
-    'Each title is one imperative line under 90 characters, in the sender\'s own words where you can. '
-    'Each summary quotes the part of the ask that belongs to that half - do not invent detail.\n'
-    '"items" are the ids of the task\'s to-do items (its "checklist") that belong to the SECOND job - they move to the new '
-    'task with it; the rest stay. [] when none belongs to it or there is no checklist.')
+SPLIT_SYSTEM = shipped.prompt('reshape-split')
 
 MAX_SUMMARY = 4000
 
@@ -105,6 +92,14 @@ def split_task(store, tid: int, second: dict, first: dict = None, move_message_i
     store.audit('task', new, 'split_from_task', actor, detail={'from_task': tid, 'messages': moved, 'items': [i['id'] for i in going]})
     store.audit('task', tid, 'split_into_task', actor, detail={'new_task': new, 'title': title[:120]})
     return new
+
+
+def bring(store, tid: int, mids, why: str, actor: str) -> list:
+    """The messages of `mids` no task holds yet, made task `tid`'s own - each joined NOW, on its route (general.JOINED reads when from it: with
+    none, a thread's replies stood above the mail they answer, by when they were stored). The ones placed."""
+    put = [int(m) for m in mids if (x := store.get_message(int(m))) and not x.get('TaskId') and store.arrive(int(m), tid, 'routed')]
+    for m in put: store.add_route(m, tid, 'attach', None, why, [], actor)
+    return put
 
 
 def move_part(store, tid: int, dst: int, message_ids, items, actor: str = 'owner') -> tuple:

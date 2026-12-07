@@ -39,25 +39,29 @@ Keep roughly within the lengths noted; they're what the layout holds without ref
 
 ---
 
-## The copy as it stands (2026-11-05 - "Your AI work partner" voice)
+## The copy as it stands (2026-12-02 - the owner's draft: "Your proactive work partner. Not another chat box.")
 
-What it is: **Taskuary is your AI work partner.** Short, plain, one idea per line. Two lines from the mockup this voice came from were left out on purpose: **"HIPAA
-Certified"** (there is no official HIPAA certification and Taskuary has had no compliance audit - a public claim we
-cannot back) and **"Free in beta, limited time"** (the site says MIT licensed, free, no subscription; "limited time"
-contradicts it). Put either back only with that settled.
+His words, in the page's own design, with every claim made true: no **"HIPAA-Certified"** (there is no official HIPAA
+certification and Taskuary has had no compliance audit; "HIPAA AI" is the name of an AI connection, not a claim), no
+**"100% local" / "never leaves your machine"** (it runs on your computer and keeps your data there; only what a task
+needs goes to the AI you choose, and with a local model nothing does), and "never changes a system on its own" kept to
+what is true: writes to his connected systems wait for his press. Every system named is in `taskuary/connectorcatalog.json`.
 
 | # | Slot | Now |
 |---|---|---|
-| 1a | Headline | `Your work,` / accent line `in the right order.` |
-| 1b | Under it | `Most AI tools help you finish a task. Taskuary helps you manage the entire responsibility.` (bold) then `Taskuary understands your role and responsibilities, pulls in work from mail, chats and business systems, spots what needs attention and what is slipping, and works alongside you to get it done - with you approving anything that leaves.` |
+| 1a | Headline | `Your proactive work partner.` / accent `Not another chat box.` |
+| 1b | Under it | `Taskuary connects to your emails, chats, Slack, WhatsApp, Teams, texts, calendar invites, PDFs, spreadsheets, tickets and notifications` (bold) then `— turning every inflow into a prioritized task list, thinking through the next step with you, and waiting for your click before anything goes out.` |
 | 1c | Button / line under | `Download today` / `Windows · or pip install taskuary on macOS and Linux · try it in your browser` |
-| 1d | Four promises | `Runs on your computer` - Your data stays with you. · `Private by design` - Only what a task needs goes to the AI model you choose, with secrets removed first. · `Free and open source` - No subscription. · `Minutes to set up` - Download and start working. |
-| 2 | Three steps | `01 · IT ARRIVES` Everything in one place - Email, Teams, Slack, WhatsApp, tickets and reports - one list, in the order it came in. · `02 · IT GETS SORTED` Only what's yours - It reads the whole thread, drafts the answers, and turns real work into tasks. · `03 · IT GETS DONE` You say yes - Agents do the work while you're elsewhere. Nothing goes out until you approve. |
-| 3 | What it does | `Everything people ask of you, in one list.` / Sorted, started, and waiting on your yes. |
-| 3a-f | Six cards | Nothing goes out without you · Watch the work happen · Reports in plain English · Tell it once · Uses the AI you have · Your data stays home (`Runs on your computer and keeps your data in one file there. Only what a task needs goes to the AI model you choose, with secrets removed first.` + a Privacy link) - one line each |
-| 4 | Download | `Download today.` / One app, three ways to install. Everything stays in one folder on your computer. New to it? Start here. |
-| 5 | Open source | `Built in the open.` / MIT licensed, and running its author's own inbox every day. |
-| 6 | Bottom strip | links incl. Privacy (docs/PRIVACY.md) · `it arrives → it gets sorted → it gets done` |
-| - | Tab title / previews | `Taskuary — your AI work partner. Your work, in the right order.` · search and social preview: `Your AI work partner. Mail, chats and tickets become one list in the right order; your agents do the work, and nothing goes out until you approve. Free, open source, runs on your computer.` |
+| 1d | Four promises | `Runs on your computer` - Your data stays there. · `Built for sensitive work` - A HIPAA AI option for healthcare, legal and finance. · `Zero prompt engineering` - It starts working before you ask. · `Minutes to set up` - Engineered with real depth, never vibe-coded. |
+| 2 | Three steps | `01 · INFLOW` Every inflow, one workspace - Emails, chats, texts, calendar invites, tickets, documents and notifications become one prioritized task list. · `02 · TASKUARY` It thinks through the next step - Taskuary sorts and preps each task: reads the thread, checks your files and calendar, drafts the reply. · `03 · YOU` Review it and press Send - Edit the card if you like, or say no. Nothing goes out until you press it. |
+| 3 | Why Taskuary | `Simple to set up. Built with real engineering depth.` / Anyone can use it on day one, and developers can inspect the architecture underneath. Built over months of real-world beta testing by engineers with decades of experience. |
+| 3a-f | Six cards | Hard-coded control (`Nothing leaves without your click. Taskuary never sends an email, posts a message or changes one of your connected systems on its own: it sits in a clean approval card until you review it and press Send.`) · All your tools (`Every inflow, one workspace. Connects to the tools you already use — Outlook, Gmail, Slack, Teams, WhatsApp, SMS, calendars, spreadsheets, CRMs and local files — without changing how your team works.`) · Zero prompt engineering (`It starts working before you ask. You don't have to know how to “talk to AI”: every email, chat, text, calendar invite, ticket, document or notification becomes a task that Taskuary sorts and preps for you.`) · Not vibe-coded (`Months of testing, decades of craft. This isn't a weekend prototype: Taskuary was engineered over months of rigorous beta testing by programmers with decades of experience, built for reliability.`) · Built for healthcare, legal and finance (`For work where privacy is non-negotiable: run it on your organisation's HIPAA AI, or on a local model. Or use Claude Code, Codex or Gemini on your own plan.`) · Local. Fully yours. (`Most AI tools live on someone else's cloud server. Taskuary runs on your own computer and keeps your mail, chats, client records and credentials there. Only what a task needs goes to the AI you choose; with a local model, nothing leaves.` + a Privacy link) |
+| 3x | In action | `Taskuary in action` / See how Taskuary turns everyday inflow across your tools into finished, ready-to-approve work. · three app mocks, each inflow → what Taskuary worked out → the card that waits on the press: **Daily inflow** (Paula Vance asks to move Thursday's call; free slots; a calendar invite card, Send) · **Confidential intake** (a referral PDF from referrals@clinic.example, matched in a read-only EMR, only the referral went to the AI; a reply card, Send) · **Cross-system prep** (14 open QuickBooks bills against a vendor statement, CRM call notes, a brief for the 2:00 PM review; a `Bill for Payworth · $4,180 on QuickBooks` card, Enter the bill) |
+| 3y | FAQ | Do I need to know how to write AI prompts? · Can Taskuary send emails or messages without me? (`Never. Every outgoing email, message, CRM update or financial entry is held in an approval card until you click Send.`) · Is it safe for health and financial data? (`It is built for it. Taskuary runs on your computer and keeps your data there, off third-party clouds. Only what a task needs goes to the AI you choose: your organisation's HIPAA AI, or a local model, where nothing leaves at all.`) · Is this just another vibe-coded wrapper? |
+| 4 | Download | `Ready to put Taskuary to work?` / Download Taskuary for your computer today: one app, three ways to install, everything in one folder on your computer. New to it? Start here. |
+| 5 | Open source | `Built in the open.` / MIT licensed, and doing its author's own work every day. · Where it is: `One program on your computer, your data in one folder` · `15,000+ tests, run on Windows every push and on macOS every release` · Get involved: `Star the project on GitHub to follow our engineering updates. Open an issue if something is off.` |
+| 6 | Bottom strip | links incl. Privacy (docs/PRIVACY.md) · `your proactive work partner, on your computer` |
+| - | Tab title / previews | `Taskuary — Your proactive, local work partner` · search preview: `Your proactive work partner. Not another chat box. Taskuary turns your email, chats, texts, calendar invites, files, tickets and notifications into a prioritized task list, thinks through the next step with you, and waits for your click before anything goes out. Runs on your computer.` |
 
-The README (both languages), the package description, the CLI help and the docs' header tag carry the same lines.
+The package description (`pyproject.toml`) and the CLI help still carry the earlier "AI work partner ... in the right
+order" line; bring them in step when this copy is approved.

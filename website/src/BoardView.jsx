@@ -236,9 +236,7 @@ const NoteDialog = ({ open, task, onClose }) => {
 // Its columns are the agent's states, in lanes.json's words: "Queued" held waiting-to-start, stopped, saved and
 // Taskuary-closed alike, and "Waiting on you" held an asking agent, a drafted reply and a task waiting on somebody else.
 // ...a new sender's held task stands with them, in its own word on the card (taskstate, 2026-11-17)
-const COLUMN_OF = { queued: "queued", held: "queued", working: "working", blocked: "blocked", saved: "left", stopped: "left",
-  agentdone: "agentdone", approve: "agentdone" };
-const laneOf = (t) => t.Status === "done" ? "agentdone" : t.Status === "dropped" ? null : COLUMN_OF[t.State] || null;
+const laneOf = (t) => t.State?.column || null;           // ...its column is the server's (taskstate.column), never decided again here
 
 // The Today filter compares dates in the browser's local time.
 const localToday = () => {
@@ -401,11 +399,11 @@ export default function BoardView({ onOpenTask, active = true }) {
           // Closed tasks belong here regardless of who did the work; other lanes still follow agent state.
           const agentWork = (t) => t.HadAgent || t.Kind === "coding" || t.Kind === "setup" || !!t.Session
             || String(t.Assignee || "").startsWith("agent:");
-          const cards = tasks.filter((t) => laneOf(t) === col.key && (t.Status === "done" || agentWork(t))
-            // A reminder can hold open work off the board, but cannot hide completed history.
-            && (t.Status === "done" || !remindWaiting(t) || t.State === "blocked")
-            // Today keeps work handled today; All includes the archive. Approval work stays in either view.
-            && (col.key !== "agentdone" || finishedRange === "all" || t.State === "approve" || String(t.ClosedAt || t.UpdatedAt || "").startsWith(today) || t.OnWorkToday));
+          const cards = tasks.filter((t) => laneOf(t) === col.key && agentWork(t)
+            // REMIND ME holds a card off the board until its day - unless its agent is asking you (T7, A11)
+            && (!remindWaiting(t) || t.State?.key === "blocked")
+            // ...and a finished one is today's: finished today, or handled on the work rail today (2026-09-24)
+            && (col.key !== "agentdone" || ["approve", "owed", "unsendable"].includes(t.State?.key) || String(t.ClosedAt || t.UpdatedAt || "").startsWith(today) || t.OnWorkToday));
           // rank mode: the Queued lane reads top-down in the order the funnel will take them
           if (col.key === "queued") cards.sort((a, b) => (b.Queued?.value ?? 0.5) - (a.Queued?.value ?? 0.5));
           return (
@@ -461,7 +459,7 @@ export default function BoardView({ onOpenTask, active = true }) {
                       sx={{ height: 15, fontSize: 8.5, bgcolor: "var(--tq-inset, #e3e6e1)", color: "var(--tq-success, #47654a)",
                         "& .MuiChip-label": { px: 0.55 }, "& .MuiChip-icon": { ml: 0.35 } }} />}
                     {t.RunStatus && (
-                      <Chip size="small" label={`${chat ? AGENT_SHOWN : brain || AGENT_SHOWN} · ${t.State === "blocked" ? (chat ? tr(KIND_META.chat_ready.word) : tr(AGENT.waiting)) : RUN_WORD[t.RunStatus] ? tr(RUN_WORD[t.RunStatus]) : t.RunStatus}`
+                      <Chip size="small" label={`${chat ? AGENT_SHOWN : brain || AGENT_SHOWN} · ${t.State?.key === "blocked" ? (chat ? KIND_META.chat_ready.word : AGENT.waiting) : RUN_WORD[t.RunStatus] || t.RunStatus}`
                         + (live[t.TaskId] ? ` · ${elapsed(live[t.TaskId].StartedAt)}` : "")}
                         sx={{ height: 15, fontSize: 8.5, fontWeight: 600, "& .MuiChip-label": { px: 0.7 },
                           bgcolor: t.RunStatus === "running" ? "var(--tq-inset, #eae4d8)" : t.RunStatus === "error" ? "var(--tq-inset, #f0e2e4)" : "var(--tq-inset, #dfeade)",
@@ -490,7 +488,7 @@ export default function BoardView({ onOpenTask, active = true }) {
                   )}
                   {/* a held-back dispatch says so ON the card - who it waits for and why, readable
                       without hovering anything */}
-                  <QueuedStart taskId={t.TaskId} queued={t.State === "queued" ? t.Queued : null} onChanged={load} compact />
+                  <QueuedStart taskId={t.TaskId} queued={t.State?.column === "queued" ? t.Queued : null} onChanged={load} compact />
                   {live[t.TaskId] && <LiveTail run={live[t.TaskId]} chat={chat} name={agentName(t)} />}
                   <Box sx={{ display: "flex", alignItems: "center", gap: 0.6, mt: 0.6 }}>
                     <Chip size="small" label={t.Kind} sx={{ height: 15, fontSize: 8.5, bgcolor: PANEL2,

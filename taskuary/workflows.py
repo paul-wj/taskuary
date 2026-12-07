@@ -101,7 +101,6 @@ def definition(store, src) -> dict:
             'connections': list(cfg.get('uses') or ([cfg['connector_id']] if cfg.get('connector_id') else [])),
             # ...said by name in the brief: "CONNECTIONS: 38" told the agent nothing
             'connection_names': _names(store, cfg.get('uses') or ([cfg['connector_id']] if cfg.get('connector_id') else [])),
-            'allowed_actions': ['write'] if cfg.get('access') == 'write' or cfg.get('type') == 'zoho_monthly_invoices' else ['read'],
             'approvals': str(cfg.get('ask_first') or cfg.get('approvals') or '').strip(), 'done_when': str(cfg.get('done_when') or '').strip(),
             'browser': bool(cfg.get('browser')),
             'on_mail': str(cfg.get('on_mail') or '').strip(),
@@ -284,6 +283,17 @@ def brain_options(store) -> dict:
 # the save - the one door by which anything but the editor puts a script on a schedule. The steps are the ones the editor would hold: an
 # optional read (never a write), the script with that read on its stdin, and an AI step where its output wants reading.
 CLOCK = ('cron', 'daily_at', 'every_minutes')
+# ...THE SKILL IT USES IS HIS, OR COMES ON THE SAME CARD (the owner, 2026-12-04: a routine for a skill kept in his own Claude was raised with words
+# telling him to import the skill first): `skill` names one of his, or a SKILL.md, a skill's folder or a .zip its agent may read - that one is
+# carried on the routine's card (proposals.ADDS) and saved by the same press, first
+NO_SKILL = ('no skill is named {!r} - name one the skills tool lists; or give the path of its SKILL.md, its folder or a .zip in `skill`, '
+            'and the card adds it to his skills with the routine; or leave `skill` out')
+def has_skill(uses: str, p: dict) -> bool:
+    "Is skill `uses` his, or the one card `p` carries to his skills?"
+    from . import skills
+    return skills.read(uses) is not None or skills.key(uses) == str((p.get('adds_skill') or {}).get('slug') or '')
+
+
 def script_routine(store, p: dict) -> tuple:
     "(the routine's config, '') from a save_routine proposal - or ({}, why it cannot be saved), by the editor's own checks."
     from . import flow
@@ -298,15 +308,15 @@ def script_routine(store, p: dict) -> tuple:
         # ...and the skill of his it uses, where it names one: a link, never a copy - and never to one that is not there
         from . import skills
         uses = str(p.get('skill') or '').strip().lstrip('/')
-        if uses and skills.read(uses) is None: return {}, f'no skill is named {uses!r} - name one the skills tool lists, or leave `skill` out'
+        if uses and not has_skill(uses, p): return {}, NO_SKILL.format(uses)
         cfg = {'type': 'agent', **({'access': 'write'} if kind == 'routine' else {}), 'title': title, 'prompt': str(p['prompt']).strip(),
                'goal': ' '.join(str(p.get('why') or '').split())[:300], **({'based_on': based} if based else {}),
                **({'skill': skills.key(uses)} if uses else {}), **{k: p[k] for k in CLOCK if p.get(k)}}
         if why := schedule_error(cfg): return {}, why
         if any(x.get('Channel') == 'report' and str(x.get('Address') or '').casefold() == title.casefold() for x in store.list_sources(active_only=False)):
-            return {}, f'a routine or report named {title!r} already exists - give this one its own name, or change that one (change_routine)'
+            return {}, f'a routine or report named {title!r} already exists - give this one its own name, or change that one (propose kind routine with that title)'
         return cfg, ''
-    if not title or not script.strip(): return {}, 'save_routine needs `title` and `script` (the Python source, whole) - or `prompt`, its instructions'
+    if not title or not script.strip(): return {}, 'a new routine needs its title in `routine` and its `prompt` (its instructions) or `script` (the Python source, whole)'
     reads, steps = p.get('reads'), []
     if reads:
         if not isinstance(reads, dict) or flow.writes(reads.get('type')):
@@ -375,15 +385,18 @@ def save(store, fields: dict, actor: str) -> int:
     return sid
 
 
-def save_script_routine(store, p: dict, actor: str) -> dict:
-    "The owner's Approve on a save_routine card: the routine, saved as the editor saves one - checked again now, switched on, never run here."
+def save_script_routine(store, p: dict, actor: str, then=None) -> dict:
+    """The owner's Approve on a save_routine card: the routine, saved as the editor saves one - checked again now, switched on, never run here.
+    `then`: what else the press saves once the routine is checked, before it is kept (the skill it carries) - its answer said with the routine's."""
     cfg, why = script_routine(store, p)
     if why: raise RuntimeError(f'{why} - nothing was saved')
+    k = then() if then and p.get('adds_skill') else None
     try: sid = save(store, {'Channel': 'report', 'Address': cfg['title'], 'Owner': actor, 'Active': 1, 'ConfigJson': json.dumps(cfg)}, actor)
-    except ValueError as e: raise RuntimeError(f'{e} Nothing was saved.')
+    except ValueError as e: raise RuntimeError(f"{e} {'The skill ' + repr(k['slug']) + ' was saved; the routine was not.' if k else 'Nothing was saved.'}")
     kind = 'routine' if is_workflow(cfg) else 'report'
     store.audit('source', sid, 'routine_saved', actor, detail={'title': cfg['title'], 'steps': len(cfg.get('flow') or []), 'runs': runs_words(cfg), 'kind': kind})
-    return {'source': sid, 'link': f'#report={sid}', 'said': f"Saved the {kind} \"{cfg['title']}\" - it runs {runs_words(cfg)}."}
+    return {'source': sid, 'link': f'#report={sid}', **({'skill': k['slug']} if k else {}),
+            'said': (f"Saved the skill \"{k['slug']}\" in your skills, and " if k else '') + f"{'s' if k else 'S'}aved the {kind} \"{cfg['title']}\" - it runs {runs_words(cfg)}."}
 
 
 # A RUN OF A ROUTINE MAY ASK TO CHANGE IT (the design round, 2026-11-18: the agent had no way to change its own routine, so "I can't"):
@@ -397,8 +410,12 @@ def change_of(store, tid: int, p: dict) -> tuple:
     # .txt and handed back "save them from your signed-in app"): `routine` - its number or its title - else the one this task is a run of
     src = named_setup(store, p.get('routine')) if str(p.get('routine') or '').strip() else source_of(store, store.get_task(int(tid)) or {})
     if not src: return {}, ('no routine is called that - name it by its title or number as Reports lists it' if p.get('routine') else
-                            'change_routine changes the routine this task is a run of, or the one named in `routine` - this one did not come from a routine (save_routine keeps a new one)')
+                            'this task is no run of a routine - name the one to change in `routine` (a new title makes a new routine)')
     if origin.of_task(store, tid)[0] == 'stranger': return {}, 'a routine is not changed from work a stranger started'
+    # ...ITS NAME CHANGES ONLY WHERE A NEW ONE IS ASKED FOR (walk 26, 2026-11-27: asked to make a routine's posts punchier, the agent headed
+    # its ask `title: "Make Social posts punchier"` - what propose's other acts call the thing they make - and his press renamed "Social posts"
+    # to it): the routine is named by `routine`, its new name by `rename`, and an ask's `title` is no field of this card
+    p = {**p, 'title': p.get('rename')}
     cfg = cfg_of(src)
     if not is_workflow(src): return setup_change(src, cfg, p)             # ...a report or a dashboard: its own fields, the same one card and save
     was, new = flow.steps_of(cfg), p.get('flow')
@@ -412,7 +429,7 @@ def change_of(store, tid: int, p: dict) -> tuple:
     uses, had = str(p.get('skill') or '').strip().lstrip('/'), definition(store, src)['skill']
     if uses:
         from . import skills
-        if skills.read(uses) is None: return {}, f'no skill is named {uses!r} - name one the skills tool lists, or leave `skill` out'
+        if not has_skill(uses, p): return {}, NO_SKILL.format(uses)
         uses = skills.key(uses)
     if patch:
         from .reports import schedule_error
@@ -426,7 +443,7 @@ def change_of(store, tid: int, p: dict) -> tuple:
         agent = [i for i, x in enumerate(new) if isinstance(x, dict) and x.get('kind') == 'agent']
         if len(agent) != 1: return {}, 'this routine has no one agent step to use a skill - send `flow`, its steps whole, the skill on the step that uses it'
         new = [{**x, 'skill': uses} if i == agent[0] else x for i, x in enumerate(new)]
-    if not isinstance(new, list) or not new: return {}, "change_routine needs `prompt` (its agent step's new instructions), `flow` (its steps whole), or a schedule (daily_at, cron, every_minutes) or title"
+    if not isinstance(new, list) or not new: return {}, "a routine change needs `prompt` (its agent step's new instructions), `flow` (its steps whole), a schedule (daily_at, cron, every_minutes) or `rename` (its new name)"
     ok, why = flow.validate(store, new)
     if not ok: return {}, f'the changed steps do not hold: {why}'
     # ...and a script step it adds or repoints carries its script whole: a file's words are on no card, and could change after the press
@@ -440,6 +457,7 @@ def change_of(store, tid: int, p: dict) -> tuple:
     words = {k: patch[k] for k in ('goal', 'done_when') if patch.get(k) and patch[k] != cfg.get(k)}
     if not flow.diff(was, new) and not rows and not words: return {}, 'that is the routine as it already is'
     return change_card({'action': 'repair_workflow', 'source_id': src['SourceId'], 'title': cfg.get('title') or src.get('Address') or '', 'flow': new,
+            **({'adds_skill': p['adds_skill']} if uses and p.get('adds_skill') and skills.key(uses) == p['adds_skill'].get('slug') else {}),
             'was': was, 'rows': rows, 'why': ' '.join(str(p.get('why') or '').split())[:300], 'facts': facts(store, src),
             **({'patch': {**clock, **{k: patch[k] for k in ('title', 'browser', *words) if patch.get(k) not in (None, '')}}, 'before': {k: cfg.get(k) or '' for k in words}} if rows or words else {})}), ''
 
@@ -470,18 +488,36 @@ def after(p: dict) -> list:
 
 # THE `routines` TOOL'S ANSWER (the owner, 2026-11-26: an agent asked to change a routine could not read it, and wrote its instructions anew):
 # with no name every routine, report and dashboard by title; with one, that one whole - its facts, then its instructions as they are saved.
+def kind_of(s) -> str: return 'routine' if is_workflow(s) else 'dashboard' if cfg_of(s).get('type') == 'dashboard' else 'report'
+
+
+def setups(store) -> list:
+    """His routines, reports and dashboards as they are listed anywhere - the `routines` tool's list and the prompt box's picks (suggest):
+    [{id, title, kind, line}], each line its title, number, kind, when it runs and the skill it uses."""
+    out = []
+    for s in store.list_sources(active_only=False):
+        if s.get('Channel') != 'report' or not (is_workflow(s) or cfg_of(s).get('title')): continue
+        title, k = str(cfg_of(s).get('title') or s.get('Address') or ''), kind_of(s)
+        line = f"{title} (#{s['SourceId']}, {k}) - runs {runs_words(cfg_of(s))}" + (f" - uses the skill {d['skill']}" if (d := definition(store, s))['skill'] else '')
+        out.append({'id': str(s['SourceId']), 'title': title, 'kind': k, 'line': line})
+    return out
+
+
 def lookup(store, name: str = '') -> str:
     from . import flow
-    kind = lambda s: 'routine' if is_workflow(s) else 'dashboard' if cfg_of(s).get('type') == 'dashboard' else 'report'
     if not str(name or '').strip():
-        rows = [s for s in store.list_sources(active_only=False) if s.get('Channel') == 'report' and (is_workflow(s) or cfg_of(s).get('title'))]
-        return '\n'.join(f"{cfg_of(s).get('title') or s.get('Address')} (#{s['SourceId']}, {kind(s)}) - runs {runs_words(cfg_of(s))}"
-                         + (f" - uses the skill {d['skill']}" if (d := definition(store, s))['skill'] else '') for s in rows) or 'There are no routines or reports yet.'
+        return '\n'.join(x['line'] for x in setups(store)) or 'There are no routines or reports yet.'
     src = named_setup(store, name)
     if not src: return f'No routine or report is called {name!r} - ask with no name for the list.'
     cfg = cfg_of(src)
-    head = [f"{kind(src).upper()}: {cfg.get('title') or src.get('Address')} (#{src['SourceId']}){'' if src.get('Active', 1) else ' - switched off'}",
-            *(f'{k.upper()}: {v or "none"}' for k, v in facts(store, src).items() if v or k != 'Done when')]
+    # ...AND THE SKILL IT USES IS SAID AS WHAT IT IS (walk 26, 2026-11-27: "SKILL: social-posts" over 117 characters of instructions, and an
+    # agent asked to change how the routine writes rewrote the instructions, repeating the skill's own limits in them): a page of its own,
+    # read on every run beside these instructions, and how long it is - a fact of the routine, as its clock is
+    def uses(v):
+        n = len(skill_text(cfg, v))
+        return f'{v} - a skill of his, a page of its own ({n:,} characters, read whole by find_tools with its name) that every run reads beside the instructions below' if n else v
+    head = [f"{kind_of(src).upper()}: {cfg.get('title') or src.get('Address')} (#{src['SourceId']}){'' if src.get('Active', 1) else ' - switched off'}",
+            *(f'{k.upper()}: {uses(v) if k == "Skill" and v else v or "none"}' for k, v in facts(store, src).items() if v or k != 'Done when')]
     if not is_workflow(src):
         q = str(cfg.get('prompt') or cfg.get('ai_prompt') or '').strip()
         return '\n'.join([*head, *([f'QUESTION ({len(q):,} characters):\n{q}'] if q else []), *([f"QUERY:\n{cfg['query']}"] if cfg.get('query') else [])])
@@ -489,6 +525,50 @@ def lookup(store, name: str = '') -> str:
     if not flow.is_flow(cfg): return '\n'.join([*head, f"INSTRUCTIONS ({len(str(steps[0].get('prompt') or '')):,} characters):\n{steps[0].get('prompt') or ''}"])
     return '\n'.join([*head, 'STEPS:', *(f"{x.get('id')} · {x.get('label') or x.get('kind')} ({x.get('kind')}{', skill ' + str(x['skill']) if x.get('skill') else ''})"
                                          + (f":\n{x['prompt']}" if x.get('prompt') else '') for x in steps)])
+
+
+def rerun_card(store, tid: int, src: dict) -> dict:
+    "His Run now of a saved report or routine, as one card on task `tid` (proposals 'rerun_report') - {review, says}, or ValueError why not."
+    from . import proposals
+    from .selfclose import CARD_TAIL
+    title = cfg_of(src).get('title') or src.get('Address') or f"report {src['SourceId']}"
+    q = proposals.queue(store, tid, {'action': 'rerun_report', 'source_id': src['SourceId'], 'title': str(title)}, 'taskuary', refused=(miss := []))
+    if not q: raise ValueError(f"not run: {miss[0] if miss else 'it was not put to him'}")
+    return {'review': q['reviewId'], 'says': f'Not run yet: running "{title}" again: {CARD_TAIL}'}
+
+
+def read_now(store, tid: int, name: str) -> str:
+    """A saved report's or dashboard's rows NOW, as its own run reads them (reports.run_source_parts) - a read, so it runs on an agent's call
+    (locked rule 9), lands nowhere and sends nothing. A routine, or a report that writes, is his Run now: its card. Each source's card is
+    one the agent on task `tid` may use (workstreams.may_use) - down the tree: a dashboard among its sources is its own sources too."""
+    src = named_setup(store, name)
+    if not src: raise ValueError(f'no routine or report is called {name!r} - routines with no name lists them')
+    return run_now(store, tid, src)['says']
+
+
+def run_now(store, tid: int, src: dict) -> dict:
+    """An agent's run of his saved report or routine, by the ONE rule, whichever door asked (its `routines` tool, POST /reports/<id>/rerun - the
+    permission audit, 2026-12-06: the second was always a card, for a report the first read free): {'says'} with its rows where it only reads,
+    {'review', 'says'} where it is his Run now - a routine, an agent's report, one that writes."""
+    from . import reports, scopes
+    from .store import roles_of
+    from .workstreams import may_use
+    cfg = cfg_of(src)
+    name = cfg.get('title') or src.get('Address')
+    # ...each source as this task's agent reads it: the calendar its own profile's (calendar.agenda's `tid`), at any depth
+    def mine(subs): return [{**s, **({'_task': tid} if s.get('type') == 'calendar' else {}), **({'sources': mine(s['sources'])} if s.get('type') == 'dashboard'
+                             and isinstance(s.get('sources'), list) else {})} for s in subs if isinstance(s, dict) and s.get('type')]
+    def every(subs): return [x for s in subs for x in [s, *(every(s['sources']) if s.get('type') == 'dashboard' and isinstance(s.get('sources'), list) else [])]]
+    subs = mine(cfg.get('sources') or []) or mine([cfg])
+    if not subs: raise ValueError(f'{name!r} reads no source - open it on its page')
+    if is_workflow(src) or any(s['type'] in ('assistant', 'agent') or scopes.kind_of(s['type'], s) != 'read' for s in every(subs)):
+        return rerun_card(store, tid, src)
+    for s in every(subs):
+        c = reports._connector(store, reports.card_of(s['type']), s.get('connector_id'))
+        if c and not may_use(store, tid, c['ConnectorId']): raise ValueError(f"it reads {c.get('Name') or c['Type']}, an account of another profile")
+        if c and 'tool' not in roles_of(c): raise ValueError(f"it reads {c.get('Name') or c['Type']}, which the owner switched off for agents")
+    head, body = reports.stack(reports.run_source_parts(store, subs))
+    return {'says': f"{name} (#{src['SourceId']}), read now: {head}\n\n{body}"}
 
 
 # A CHANGE TO SOMETHING STORED SHOWS WHAT IT WILL SAY (the owner, 2026-11-24, over a card whose box held "prompt: <whole old> -> <whole new>":
@@ -557,7 +637,7 @@ def setup_change(src, cfg: dict, p: dict) -> tuple:
     patch = {**{k: v for k, v in want.items() if k in SETUP_KEYS and v != cfg.get(k)}, **clock}
     rows = [{'label': SETUP_KEYS[k], 'was': cfg.get(k) or '', 'now': v} for k, v in patch.items() if k in SETUP_KEYS and k not in TEXTS]
     if clock and runs_words({**cfg, **clock}) != runs_words(cfg): rows.insert(0, {'label': 'Runs', 'was': runs_words(cfg), 'now': runs_words({**cfg, **clock})})
-    if not rows and not set(patch) & set(TEXTS): return {}, 'that is the setup as it already is - give its new question (prompt), schedule (daily_at, cron, every_minutes) or title'
+    if not rows and not set(patch) & set(TEXTS): return {}, 'that is the setup as it already is - give its new question (prompt), schedule (daily_at, cron, every_minutes) or `rename` (its new name)'
     kind = 'dashboard' if cfg.get('type') == 'dashboard' else 'report'
     return change_card({'action': 'change_setup', 'source_id': src['SourceId'], 'kind': kind, 'title': cfg.get('title') or src.get('Address') or '',
             'patch': patch, 'was': {k: cfg.get(k) for k in patch}, 'rows': rows, 'why': ' '.join(str(p.get('why') or '').split())[:300]}), ''
@@ -596,14 +676,17 @@ def of_task(store, task) -> dict | None:
 
 
 def running(store, sid) -> dict | None:
-    """The previous run of this workflow while its worker still has it: a live session, a start on its way, or a queued start that
-    has not given up. One that is merely open - waiting on the owner's yes - is not running, so tomorrow's run still goes."""
-    from . import terminal
+    """The previous run of this workflow while its worker still has it: a turn at work, a start on its way, or a queued start that
+    has not given up. One that is merely open - waiting on the owner's yes - is not running, so tomorrow's run still goes; nor is a chat's
+    session kept alive between turns (walk 30: Run now within 30 minutes said "this run is still working" of an agent at rest), nor a turn held
+    at its card for his press (walk 38: the next run was queued behind that card's wait, and nothing ran - the new run sets the card aside, land)."""
+    from . import presswait, terminal
     from .agents import LIVE_STATUSES
     for t in store.dock_tasks(f'workflow:{sid}', limit=3):
-        if t.get('Status') not in LIVE_STATUSES: continue
-        q = store.get_dispatch(t['TaskId'])
-        if at_work(t['TaskId']) or terminal.for_task(t['TaskId'], details=False) or (q and q.get('State') != 'failed'): return t
+        if t.get('Status') not in LIVE_STATUSES or presswait.task_held(store, t['TaskId']): continue
+        q, tid = store.get_dispatch(t['TaskId']), t['TaskId']
+        turn = any(x.task_id == tid and x.alive and getattr(x, 'busy', True) for x in list(terminal.SESSIONS.values()))  # ...a terminal's is its work
+        if at_work(tid) or turn or (q and q.get('State') != 'failed'): return t
     return None
 
 
@@ -654,6 +737,47 @@ def run(store, src, actor: str = 'schedule', trigger: str = 'schedule', context:
     return out
 
 
+def replaces(cfg: dict) -> bool:
+    "Does a run of this routine take up its last run's task (the routine's switch, on unless switched off)?"
+    return cfg.get('replace_runs') is not False
+
+
+def home_of(store, sid):
+    "The routine's own task - its newest run's, done or not - or None before its first run."
+    return store._one("SELECT * FROM task WHERE Source='workflow' AND SourceRef=? ORDER BY TaskId DESC LIMIT 1", (f'workflow:{sid}',))
+
+
+RAN = 'routine_ran'
+def land(store, t: dict, trigger: str) -> list:
+    """A NEW RUN ARRIVES ON THE ROUTINE'S TASK: the last run's cards that still wait are greyed where they stand (proposals.RUN_REPLACED - his
+    edits kept on them, nothing taken off), its agent told so by each card's event; a closed task is opened again by the one reopen; and the run
+    is the row's arrival (store.reopened_at), as new mail on a task is. -> the review ids greyed."""
+    from . import general
+    from .proposals import RUN_REPLACED
+    tid = int(t['TaskId'])
+    rids = [r['ReviewId'] for r in store._rows("SELECT ReviewId FROM review WHERE TaskId=? AND Status IN ('pending','held')", (tid,))
+            if store.decide_review(r['ReviewId'], 'superseded', None, 'taskuary', note=RUN_REPLACED)]
+    if rids: store.audit('task', tid, 'cards_passed', 'taskuary', 'system', {'rids': rids, 'why': RUN_REPLACED})
+    if t.get('Status') in ('done', 'dropped'): general.reopen(store, tid, 'workflow', RAN, {'trigger': trigger})
+    else: store.audit('task', tid, RAN, 'workflow', 'agent', {'trigger': trigger})
+    return rids
+
+
+def anew(store, tid: int) -> None:
+    """EACH RUN IS AN AGENT OF ITS OWN (the owner, 2026-11-30: "is this the idea to keep the routine chat full history so each call brings in all
+    the data forever?? it should clear the chat and start over every day no?"): a run landed as the next turn of the last run's conversation -
+    its CLI resumed, its chat read back - so every day's run carried all the days before it. The last run's question he never answered is
+    let go (proposals.RUN_REPLACED: the next run asks its own), its session closed, and its conversation set apart (general.new_run): the run
+    starts as the first one did, on its brief alone - and Taskuary's notes of what became of the last run's cards are past its cursor."""
+    from . import events, general, workerstate as ws
+    from .proposals import RUN_REPLACED
+    ws.let_go(store, tid, RUN_REPLACED)
+    if (s := general.session_for(tid)): s.close(learn=False, report=False)
+    general.drop_session(tid); general.IDLED.pop(int(tid), None)
+    general.new_run(store, tid, 'taskuary', general.ANEW)
+    events.commit(store, tid, events.top(store, tid))
+
+
 def _run(store, src, actor, trigger, context, mail) -> dict:
     from . import chatlog, ingest, browserview, flow
     defn, steps = definition(store, src), flow.is_flow(cfg_of(src))
@@ -669,8 +793,19 @@ def _run(store, src, actor, trigger, context, mail) -> dict:
     # a browser job's run task asks for a browser the way the walk that taught it did: the tag is what
     # general.py reads to launch one, bound to this session and restored from the owner's profile
     tags = ','.join(x for x in (browserview.WANTS if kind == 'general' and defn.get('browser') else '', f'{TRIGGER_TAG}{trigger}') if x)
-    tid = store.create_task({'Title': f"{defn['title']} - {when}", 'Summary': text, 'Kind': kind, 'Status': 'open', 'Priority': 'normal',
-                             'Source': 'workflow', 'SourceRef': f"workflow:{defn['source_id']}", 'Tags': tags}, actor)
+    # ...A ROUTINE'S RUNS REPLACE EACH OTHER (the owner, 2026-11-29: "we should not have duplicates ... by default routines should overwrite each
+    # other"): with `replace_runs` on - its default - a run is the next turn of the routine's one task (home), titled by the routine alone
+    if (home := home_of(store, defn['source_id']) if replaces(cfg_of(src)) else None):
+        tid = home['TaskId']
+        land(store, home, trigger); anew(store, tid)
+        store.update_task(tid, {'Title': defn['title'], 'Summary': text, 'Kind': kind, 'Tags': tags}, 'workflow')
+        # ...the run's own input in the chat, drawn as the first run's opener draws it (chatlog.opener, conversation.started_by)
+        from .conversation import started_by
+        at, by = datetime.now().isoformat(sep=' ', timespec='seconds'), started_by(store, store.get_task(tid))
+        chatlog.put(store, tid, 'arrival', f's:{tid}:{at}', {'who': by['head'], 'head': by['head'], 'channel': by['channel'], 'own': False, 'at': at, 'files': 0,
+                                                            'words': by['words']}, src='started')
+    else: tid = store.create_task({'Title': defn['title'] if replaces(cfg_of(src)) else f"{defn['title']} - {when}", 'Summary': text, 'Kind': kind,
+                                   'Status': 'open', 'Priority': 'normal', 'Source': 'workflow', 'SourceRef': f"workflow:{defn['source_id']}", 'Tags': tags}, actor)
     b = brain(store, cfg_of(src), store.get_task(tid))
     if steps:
         n = len(flow.steps_of(cfg_of(src)))
@@ -686,6 +821,7 @@ def _run(store, src, actor, trigger, context, mail) -> dict:
             # the tid stays in _STARTING until the last step is done, so `running` still means one run at a time
             if steps: flow.execute(store, store.get_source(defn['source_id']) or src, tid, trigger, mail=mail)
             elif kind == 'coding': ingest._auto_code(store, tid)
+            # ...a run on the routine's own task starts its agent as its first run did, on a conversation of its own (anew)
             else: ingest._auto_general(store, tid, text)
         finally:
             with _LOCK: _STARTING.discard(tid)

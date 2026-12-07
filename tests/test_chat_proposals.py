@@ -82,7 +82,6 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(s.get_task(tid)['Status'], 'open')
         # ...a hand-off the phone runs on the words, its own yes (the owner, 2026-11-02: "why can't assistant start an agent. i'm okay with that")
         self.assertTrue(p.get('auto')); self.assertNotIn('nothing happens until you say yes', out['say'].lower())
-        self.assertFalse(hasattr(concierge, 'decide_words'))                        # the phrase table is gone
 
     def test_confirming_runs_it_once_and_a_second_click_is_the_same_receipt(self):
         s, tid, mid, item = asked()
@@ -360,9 +359,7 @@ class NoCodingToolTests(unittest.TestCase):
         from taskuary import agents, counsel
         s = MemoryStore()
         with mock.patch.object(agents, 'coding_ready', return_value=False): text = counsel.for_chat(s)
-        self.assertNotRegex(text.lower(), r'coding|repositor'); self.assertIn('Send to agent', text)
-        with mock.patch.object(agents, 'coding_ready', return_value=True): text = counsel.for_chat(s)
-        self.assertIn('OPTIONS: ' + ' | '.join(w for _, w in buttons.choices('agent')), text)    # the card's own answers, by name
+        self.assertNotRegex(text.lower(), r'coding|repositor')      # COUNSEL says who and what (2026-11-27): no card answers listed in it
 
     def test_an_owners_copy_that_still_talks_coding_gets_the_one_rule(self):
         from taskuary import agents, counsel

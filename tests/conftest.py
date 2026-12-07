@@ -29,7 +29,10 @@ sys.path.insert(0, str(_CHECKOUT_ROOT))
 # The suite's root is spawn's own temp folder: removed at exit, and the roots of earlier runs that are gone - killed, or held by a file
 # at their exit - swept on a thread (spawn.own_temp). Only spawn is imported this early: it reads nothing of a home.
 from taskuary import spawn as _spawn
-_TEST_ROOT = Path(_spawn.own_temp('taskuary_pytest_')).resolve()
+# ...never under the shared /tmp: the gates read /tmp as nobody's files (readgate._open, shellgate._target), and a suite home under it made
+# the owner's ~/Documents read as the agent's scratch on Linux. An owner's home is never there; /var/tmp keeps the suite's like his. And
+# never inside the TMPDIR an xdist controller hands its workers: a worker's root nested in it made Chrome's socket path too long to start
+_TEST_ROOT = Path(_spawn.own_temp('taskuary_pytest_', '/var/tmp' if os.name != 'nt' and os.access('/var/tmp', os.W_OK) else None)).resolve()
 _TASKUARY_HOME = _TEST_ROOT / 'taskuary'
 _USER_HOME = _TEST_ROOT / 'user'
 _TEMP_HOME = _TEST_ROOT / 'tmp'
@@ -56,6 +59,10 @@ os.environ.update({
     'TMP': str(_TEMP_HOME), 'TEMP': str(_TEMP_HOME), 'TMPDIR': str(_TEMP_HOME),
 })
 tempfile.tempdir = str(_TEMP_HOME)
+# ...a SAFETY NET only: a card call held for a press no test makes lets go after this, never hangs the run (presswait.hold). A test that
+# raises a card from a session at work presses it from another thread, as he would; one that leans on this limit is wrong
+from taskuary import presswait as _presswait
+_presswait.HOLD_MAX = 30.0
 os.environ.pop('TASKUARY_ALLOW_TEST_HOME', None)
 os.environ.pop('TASKUARY_DEMO', None)
 os.environ.pop('TASKUARY_API', None)
@@ -147,6 +154,18 @@ def test_safety_events():
 
 
 @pytest.fixture(autouse=True)
+def no_log_sink_outlives_its_test():
+    """A test that runs the app's start (cli.main -> logs.setup) adds a sink on ITS captured stderr, and a file sink with a writer thread:
+    left, every later line went to a closed stream ("I/O operation on closed file" in the Windows and macOS shards). Taken off with its test."""
+    from loguru import logger
+    was = set(logger._core.handlers)
+    yield
+    for i in set(logger._core.handlers) - was:
+        try: logger.remove(i)
+        except ValueError: pass
+
+
+@pytest.fixture(autouse=True)
 def no_background_lifespan_overlap():
     """A desktop test must finish server cleanup before the next test uses real boundaries."""
     from taskuary import server
@@ -174,6 +193,10 @@ def pytest_runtest_teardown(item):
     # calendar prefetch (assistant._refresh_agenda) outlived its test the same way and took the Windows
     # 3.12 job down with an access violation in the test after it (the run for d37aaa37).
     _join_store_readers()
+    # ...and the chat's writer (chatlog's worker files a card's or a turn's row a beat after it is told): a row of this test still landing
+    # moved the next test's feed tag or showed in its chat (test_api's 304, test_answered_yourself, CI 2026-12-03). Waited for, not dropped
+    cl = sys.modules.get('taskuary.chatlog')
+    if cl is not None: cl.settled(10)
     yield
     # ...and again once the fixtures are down: a finalizer (a TestClient's exit, a refresh) can start one more, and
     # left running it reads the next test's store - or this one's, closed under it.
@@ -187,12 +210,15 @@ def _join_store_readers(budget=10):
     end = time.monotonic() + budget
     for _ in range(3):
         ts = [t for t in threading.enumerate() if t is not threading.current_thread()
-              and t.name in ('taskuary-agenda', 'refresh-after', 'taskuary-new-walk', 'account-signature', 'resume-asking')]
+              and t.name in ('taskuary-agenda', 'refresh-after', 'taskuary-new-walk', 'account-signature', 'resume-asking',
+                             # ...the Assistant's after-turn swap (concierge.warm): left running it held concierge._WARMING, so the next test's
+                             # own warm(wait=True) started nothing and found no process (CI, Windows, 2026-12-04: "expected 1, got 0")
+                             'concierge-warm')]
         if not ts: return
         for t in ts:
             while time.monotonic() < end:
                 try: t.join(max(0.0, end - time.monotonic())); break
-                except RuntimeError: time.sleep(0.005)
+                except RuntimeError: time.sleep(0.005)     # the sleep is the point: a thread listed before it started cannot be joined yet - one beat, then the join waits
 
 
 # The owner token is minted on first run now (guard.ensure_tokens), so every request the suite makes
@@ -372,6 +398,8 @@ def isolated_runtime_boundaries():
         if args and Path(args[0]).resolve() == Path(__file__).resolve().parent / 'fake_recorded_cli.py': return True
         # ...and so does the timed stand-in for claude the Assistant walk-through runs on (tests/assistant_walk.py)
         if args and Path(args[0]).resolve() == Path(__file__).resolve().parent / 'fake_claude.py': return True
+        # ...and the one stand-in every agent road's wire is driven with, its own server read off what the road handed it (tests/test_road_conformance.py)
+        if args and Path(args[0]).resolve() == Path(__file__).resolve().parent / 'fake_road_cli.py': return True
         # ...and the stand-in for the owner's own reason-network CLI, never the real internet-facing one (tests/test_reason_network.py)
         if args and Path(args[0]).resolve() == Path(__file__).resolve().parent / 'fake_reason_network.py': return True
         if args and Path(args[0]).resolve() == Path(__file__).resolve().parent / 'fake_tree_process.py':
@@ -380,6 +408,8 @@ def isolated_runtime_boundaries():
                 for path in args[2:]: Path(path).resolve().relative_to(_TEST_ROOT)
             except ValueError: return False
             return True
+        # ...and the stand-in for an AI CLI's sign-in, a link and a code over a pty (tests/test_cli_setup.py SigninFlowTests)
+        if args and Path(args[0]).resolve() == Path(__file__).resolve().parent / 'fake_login_cli.py': return True
         return len(args) == 1 and Path(args[0]).resolve() in allowed_files
 
     def git_allowed(argv, kwargs) -> bool:
@@ -434,9 +464,31 @@ def isolated_runtime_boundaries():
         ps = command[:4] == ['ps', '-o', 'pid=,stat=,lstart=', '-p'] and len(command) == 5 and all(x.isdigit() for x in command[4].split(','))
         return command == ['/bin/sh', '-c', spawn.WATCH_SH] or ps or command == ['ps', '-A', '-o', 'pid=,ppid=']   # ...and spawn.end's tree read
 
+    def ffmpeg_own(argv) -> bool:
+        "The ffmpeg imageio-ffmpeg ships (linkedin.as_mp4: a post's video made the MP4 its network takes), on files of this run's own temp root only."
+        command = [str(x) for x in (argv if isinstance(argv, (list, tuple)) else [argv])]
+        try: import imageio_ffmpeg; own = Path(imageio_ffmpeg.__file__).resolve().parent
+        except ImportError: return False
+        if not command or not Path(command[0]).resolve().is_relative_to(own): return False
+        files = [Path(x) for x in command[1:] if Path(x).is_absolute()]
+        return command[1:] == ['-version'] or (bool(files) and all(f.resolve().is_relative_to(_TEST_ROOT) for f in files))
+
+    def codex_own(argv, kwargs) -> bool:
+        """`codex exec` on a home of this run's own temp root whose provider - its own, or OpenAI's pointed here - is a stand-in on this machine
+        (test_harness: Codex waits at a held call) - never the owner's home, never OpenAI."""
+        command = [str(x) for x in (argv if isinstance(argv, (list, tuple)) else [argv])]
+        home, cwd = (kwargs.get('env') or {}).get('CODEX_HOME'), kwargs.get('cwd')
+        if not (len(command) > 1 and Path(command[0]).stem.lower() == 'codex' and command[1] == 'exec' and home and cwd): return False
+        if not (Path(home).resolve().is_relative_to(_TEST_ROOT) and Path(cwd).resolve().is_relative_to(_TEST_ROOT)): return False
+        try: cfg = (Path(home) / 'config.toml').read_text(encoding='utf-8')
+        except OSError: return False
+        return ('base_url = "http://127.0.0.1:' in cfg and 'requires_openai_auth = false' in cfg
+                or cfg.startswith('model = ') and 'openai_base_url = "http://127.0.0.1:' in cfg and 'forced_login_method = "api"' in cfg
+                and 'model_provider' not in cfg)
+
     def allowed_process(argv, kwargs) -> bool:
         return (reviewed_python(argv) or git_allowed(argv, kwargs) or bool((g := shell_git(argv)) and git_allowed(g, kwargs))
-                or spawn_own(argv))
+                or spawn_own(argv) or ffmpeg_own(argv) or codex_own(argv, kwargs))
 
     def guarded_popen(argv, *args, **kwargs):
         if allowed_process(argv, kwargs): return real_popen(argv, *args, **kwargs)
@@ -524,18 +576,68 @@ def isolated_runtime_boundaries():
     _spawn.drop_temp(_TEST_ROOT)
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
+    # Under pytest-xdist each worker imports this module and allocates its OWN _TEST_ROOT, while the controller hands it a basetemp
+    # under the controller's root: every tmp_path then sat outside the root the guards above allow, and git init / python -I on it
+    # were refused. A worker's tmp_path lives under its own root - the guards keep their strictness, the harness keeps to them.
+    if os.environ.get('PYTEST_XDIST_WORKER'):
+        config.option.basetemp = str(_TEST_ROOT / 'pytest')
+    config.addinivalue_line('markers', 'wall: the test starts its agent by the real wall (agents_start_unwalled)')
     config.addinivalue_line('markers', 'acp: the test drives the ACP road itself, so it keeps clis.ADAPTERS (no_real_acp_adapters)')
     config.addinivalue_line('markers', 'mail_auth: the test reads the mail verdicts it stored as they are (mail_arrives_verified)')
     config.addinivalue_line('markers', 'real_chrome: the test drives browserview.real_chrome itself, its spawn stood in for (no_real_chrome)')
+    config.addinivalue_line('markers', 'site_post: the test stands the composer page in itself (composer_page)')
+    config.addinivalue_line('markers', 'no_browser: a post pressed for the browser takes the road of a computer with no browser (composer_page)')
+    config.addinivalue_line('markers', 'no_send: the composer a post pressed for the browser opens has no control that sends it (composer_page)')
+    config.addinivalue_line('markers', f'timeout(seconds): raise the hard limit (default {TIMEOUT}s) - past it the test is named, every thread dumped, the run ended')
+
+
+# EVERY TEST HAS A HARD LIMIT (the owner, 2026-12-01: "i hate the hung tests"): a hung test held its shard to the job's 35 minutes and
+# named nothing. Past the limit - its setup and teardown included, where a hang often sits - the test is named, every thread's stack is
+# dumped, and the run ends in seconds. The slowest test in CI takes ~50s on Windows; a file that needs longer marks itself timeout(s).
+TIMEOUT = 60
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_protocol(item, nextitem):
+    import faulthandler
+    m = item.get_closest_marker('timeout'); s = float(m.args[0]) if m else TIMEOUT
+    # ...and its backstop below Python: a thread holding the GIL while it waits on SQLite's mutex, and one inside SQLite waiting for the GIL,
+    # stop every Python thread - the Timer below too (CI, 2026-12-02: a trust test hung so, its job cancelled at 35 min). The C watchdog still
+    # runs: at the faulthandler time (120 s in CI) or 30 s past the limit, every thread is dumped and the run ended. Innermost (trylast), it
+    # takes the one watchdog slot over from pytest's own faulthandler for this test, at the same time, now ending the run
+    try: ini = float(item.config.getini('faulthandler_timeout') or 0)
+    except (ValueError, TypeError): ini = 0.0
+    try:                                                  # ...the stderr pytest's own faulthandler writes to: fd 2 itself is its capture
+        from _pytest.faulthandler import fault_handler_stderr_fd_key
+        out = item.config.stash.get(fault_handler_stderr_fd_key, None)
+    except ImportError: out = None
+    faulthandler.dump_traceback_later(max(ini, s + 30), exit=True, file=out if out is not None else sys.__stderr__)
+    def hung():
+        capman = item.config.pluginmanager.getplugin('capturemanager')
+        if capman: capman.suspend_global_capture(in_=True)   # ...else what it says goes to a capture os._exit never prints
+        sys.stderr.write(f'\n\nTIMEOUT: {item.nodeid} ran past {s:.0f}s - every thread follows\n'); sys.stderr.flush()
+        faulthandler.dump_traceback(all_threads=True); os._exit(3)
+    t = threading.Timer(s, hung); t.daemon = True; t.start()
+    try: yield
+    finally: t.cancel(); faulthandler.cancel_dump_traceback_later()
+
 
 
 @pytest.fixture(autouse=True)
 def no_stop_left_over():
-    """general.STOPPED_AT keeps a turn's stop by task number (a stop is heard once a turn, 2026-11-22): each test's tasks number from 1 again,
+    """turnend.STOPPED_AT keeps a turn's stop by task number (a stop is heard once a turn, 2026-11-22): each test's tasks number from 1 again,
     so one test's stop read as the next one's already heard."""
-    from taskuary import general
-    general.STOPPED_AT.clear(); yield
+    from taskuary import turnend
+    turnend.STOPPED_AT.clear(); yield
+
+
+@pytest.fixture(autouse=True)
+def not_closing():
+    "Quit and an update's exit make the app final - nothing new starts (spawn.CLOSING): one test's quit is never the next test's app."
+    from taskuary import spawn
+    spawn.CLOSING.clear(); yield; spawn.CLOSING.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -546,11 +648,40 @@ def no_verdict_left_over():
 
 
 @pytest.fixture(autouse=True)
+def no_found_tools_left_over():
+    "What find_tools named is listed by task number from then on (agenttools.FOUND): one test's task 1 is the next one's too."
+    from taskuary import agenttools
+    agenttools.FOUND.clear(); yield
+
+
+@pytest.fixture(autouse=True)
 def no_turn_marks_left_over():
     """A turn's end_turn and ask_owner marks wait by task number for its answer to be filed (selfclose._MARKS): a test that asked and filed
     nothing left its question standing on the next test's task 1, and that task's cards were held behind it."""
     from taskuary import selfclose
     selfclose._MARKS.clear(); yield
+
+
+@pytest.fixture(scope='session', autouse=True)
+def unwalled_world():
+    """Every agent start is walled (spawn.agent -> sandbox.popen), never without it - and the test world has no wall: a CI runner has no agents'
+    user, Linux no wall at all. Its stand-in agents start as spawn did before the wall, and never open a real ACL (sandbox.on off). For the
+    whole session, so a module's own fixture that walks a CLI before its first test (assistant_walk, road conformance) starts unwalled too.
+    -> the real (on, agent), for the wall's own tests."""
+    from taskuary import sandbox, spawn
+    mp, real = pytest.MonkeyPatch(), (sandbox.on, spawn.agent)
+    mp.setattr(sandbox, 'on', lambda: False)
+    mp.setattr(spawn, 'agent', lambda argv, task=None, bare=False, **kw: (spawn.bare if bare else spawn.popen)(argv, **kw))
+    yield real
+    mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def agents_start_unwalled(request, monkeypatch, unwalled_world):
+    "The wall's own tests - test_sandbox*, and marker `wall` - take the real road."
+    if request.module.__name__.rsplit('.', 1)[-1].startswith('test_sandbox') or request.node.get_closest_marker('wall'):
+        from taskuary import sandbox, spawn
+        monkeypatch.setattr(sandbox, 'on', unwalled_world[0]); monkeypatch.setattr(spawn, 'agent', unwalled_world[1])
 
 
 @pytest.fixture(autouse=True)
@@ -752,7 +883,7 @@ def no_card_harness():
     """An API card's agent runs on its harness CLI (harness.py) - found on this machine, or installed for it. A test's card keeps its own
     loop and starts no install; tests/test_harness.py turns it on over stand-in CLIs."""
     from taskuary import harness
-    harness.ON = False; yield; harness.ON = True
+    harness.ON = False; harness._ROWS.clear(); yield; harness.ON = True; harness._ROWS.clear()     # ...and no test's card row is the next's
 
 
 @pytest.fixture(autouse=True)
@@ -812,6 +943,18 @@ def no_browser_page_carryover():
 
 
 @pytest.fixture(autouse=True)
+def no_kept_presses_carryover():
+    """welcome.pressed keeps a press in memory on the store while a sync holds its lock (store._presses), written at the next touch: the
+    app's store outlives a test, so presses one test kept were flushed - and counted - in a later one (CI, Windows, 2026-12-04)."""
+    srv = sys.modules.get('taskuary.server')
+    st = getattr(srv, 'store', None)
+    if st is not None: st.__dict__.pop('_presses', None)
+    yield
+    st = getattr(srv, 'store', None)
+    if st is not None: st.__dict__.pop('_presses', None)
+
+
+@pytest.fixture(autouse=True)
 def no_stop_carryover():
     """workerstate.STOP is process-wide and set by a server told to exit (desktop.Server): a test that started and stopped
     a real one left every later held wait letting go at once, as if Taskuary were closing."""
@@ -820,12 +963,13 @@ def no_stop_carryover():
 
 
 @pytest.fixture(autouse=True)
-def an_ai_is_connected(request):
+def an_ai_is_connected(request, monkeypatch):
     """The suite's agent starts mock the session, not a connected AI - server._brainless (no AI, no start) would refuse every one.
-    A module that tests the refusal itself sets REAL_BRAIN_GATE = True."""
+    A module that tests the refusal itself sets REAL_BRAIN_GATE = True. On the test's own monkeypatch, so it is undone in order with
+    the test's: a test that set every taskuary callable to what it was then (test_browser_change_fixture) left this stand-in for good."""
     srv = sys.modules.get('taskuary.server')
-    if getattr(request.module, 'REAL_BRAIN_GATE', False) or srv is None: yield; return
-    with mock.patch.object(srv, '_brainless', lambda coding: ''): yield
+    if getattr(request.module, 'REAL_BRAIN_GATE', False) or srv is None: return
+    monkeypatch.setattr(srv, '_brainless', lambda coding: '')
 
 
 def start_home(store):
@@ -934,6 +1078,26 @@ def no_real_chrome(request, monkeypatch):
     from taskuary import browserview
     monkeypatch.setattr(browserview, 'real_chrome', lambda sid: 0)
     monkeypatch.setattr(browserview, 'chrome_up', lambda sid: True)
+
+
+@pytest.fixture(autouse=True)
+def composer_page(request, monkeypatch):
+    """A post pressed for the browser is put up on its card by Taskuary (sitepost) - in a test, on an invented composer page (testing.Composer)
+    answering its scripts as a page would, so every test runs the real road a computer with a browser takes (the code judge, 2026-12-02), in
+    line: its words go in, its one Post sends them and the post appears. `no_send`: a page with no control that sends
+    them, so what is left moves on to the agent at once (locked rule 2). `no_browser`: a computer with none. `site_post`: the test stands its page in."""
+    from types import SimpleNamespace
+    from taskuary import sitepost, testing
+    monkeypatch.setattr(sitepost, 'SEND_WAIT', 0); monkeypatch.setattr(sitepost, 'WENT_WAIT', 0)
+    if request.node.get_closest_marker('site_post'): return
+    if request.node.get_closest_marker('no_browser'): monkeypatch.setattr(sitepost, 'can', lambda: False); return
+    monkeypatch.setattr(sitepost, 'can', lambda: True)
+    # ...tests/contract pins the road his press took before a post went up on its card - the agent's own Post under his press - and is locked:
+    # it keeps a composer with no send until the owner's OK moves it (tests/contract/LOCK)
+    held = request.node.get_closest_marker('no_send') or 'contract' in Path(str(request.node.fspath)).parts
+    monkeypatch.setattr(sitepost, 'opened', lambda sid, page: testing.Composer(at=page, sends=0 if held else 1))
+    inline = lambda target, args=(), **k: SimpleNamespace(start=lambda: target(*args))
+    monkeypatch.setattr(sitepost, 'threading', SimpleNamespace(Thread=inline))
 
 
 @pytest.fixture(autouse=True)

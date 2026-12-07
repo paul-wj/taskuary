@@ -109,6 +109,8 @@ def read_attachments(items) -> list:
         # ...and the file that was attached, by its content (verdicts.attach keeps it): one written over since is not what the card showed
         if (it or {}).get('sha256') and hashlib.sha256(data).hexdigest() != it['sha256']:
             raise RuntimeError(f'the file "{name}" changed after it was attached, so nothing was sent - take it off and attach it again')
+        from . import handsign
+        data = handsign.at_press(data)              # ...a form a task filled carries his signature from here on, and only here (handsign.due)
         total += len(data)
         if total > ATTACH_MAX:
             raise RuntimeError(f'these files come to more than {ATTACH_MAX // (1024 * 1024)}MB, which no mailbox will accept - '
@@ -461,7 +463,8 @@ def send_probe(store, channel, mailbox: str = None) -> str:
         try: return json.loads(c.get('ConfigJson') or '{}')
         except ValueError: return {}
     kind = lambda c: str(c.get('Type') or '').lower()
-    cards = [c for c in store.list_connectors() if c.get('Active') and kind(c) in ('outlook', 'imap', *HOSTS)]
+    from .readonce import connectors
+    cards = [c for c in connectors(store) if c.get('Active') and kind(c) in ('outlook', 'imap', *HOSTS)]
     if mailbox:
         mine = [c for c in cards if str(_cfg(c).get('address') or _cfg(c).get('account') or '').lower() == str(mailbox).lower()]
         cards = mine or cards
@@ -519,8 +522,9 @@ def connect_fix(store, kind) -> dict | None:
     if not k: return None
     from .imapmail import HOSTS
     from . import connectorcatalog
-    cards = store.list_connectors()
-    live = {str(c.get('Type') or '').lower() for c in cards if c.get('Active')}
+    from .readonce import connectors
+    cards = connectors(store)
+    live ={str(c.get('Type') or '').lower() for c in cards if c.get('Active')}
     if k == 'email':
         # ...and a mailbox connected whose card cannot SEND (send_probe: no Mail.Send granted, no SMTP host) says so the same way, with its
         # fix: the reply card showed Copy alone, the reason only in Copy's hover, and nothing to press to get Send back
@@ -558,6 +562,11 @@ def review_connect(store, r: dict, memo: dict = None) -> dict | None:
     try: p = json.loads((r.get('FinalText') or r.get('DraftText') or '{}') if r.get('Kind') == 'action' else (r.get('Deliver') or '{}')) or {}
     except (TypeError, ValueError): p = {}
     p = p if isinstance(p, dict) else {}
+    if r.get('Kind') == 'action' and p.get('action') == 'add_signature':
+        # ...a form that needs his saved signature: its one move opens Settings at Your signature (handsign.where), until one is saved
+        from . import handsign
+        return None if handsign.stored() else {'says': 'Draw or upload it once in Settings', 'label': 'Add your signature', 'href': handsign.where(),
+                                               'waits': 'the agent signs the form as soon as you save it', 'title': 'Opens Settings at Your signature'}
     if r.get('Kind') == 'action':
         from . import connectorcatalog
         act = connectorcatalog.action_for(p.get('type')) if p.get('action') == 'run_tool' else None
@@ -568,7 +577,8 @@ def review_connect(store, r: dict, memo: dict = None) -> dict | None:
             k = None if c.get('Active') else str(c.get('Type') or '').lower() or None
     # ...a bare review row (rv.*) carries no Channel: the mail it answers says it
     else:
-        m = store.get_message(r['MessageId']) if r.get('MessageId') and not (r.get('Channel') or p.get('channel')) else None
+        from .continuity import answers
+        m = store.get_message(mid) if (mid := answers(r)) and not (r.get('Channel') or p.get('channel')) else None
         k = None if p.get('kind') in OWN_ROAD else str(r.get('Channel') or p.get('channel') or (m or {}).get('Channel') or '').lower()
         # ...a reply on a channel that takes none here (a ticket, a report) has nothing to connect; an act's own connection always has
         # (the card round, 2026-11-18: a tracker comment's card had Post lit with its tracker never connected)
@@ -576,7 +586,12 @@ def review_connect(store, r: dict, memo: dict = None) -> dict | None:
     if not k: return None
     memo = {} if memo is None else memo
     if ('connect', k) not in memo: memo[('connect', k)] = connect_fix(store, k)
-    return memo[('connect', k)]
+    if memo[('connect', k)] or k != 'email' or r.get('Kind') == 'action': return memo[('connect', k)]
+    # ...and a letter on a task whose profile has no mailbox (no_from): asked only where a second profile makes that possible, once a list
+    if 'hats' not in memo:
+        from . import workstreams
+        memo['hats'] = len(workstreams.streams(store)) > 1
+    return no_from(store, r) if memo['hats'] else None
 
 
 def block_fix(store, channel) -> dict | None:
@@ -611,8 +626,14 @@ def mailboxes(store, tid=None) -> list:
     """The mailboxes a new email can be sent FROM: each active email source, then any mail card's own address - one row per
     address, the connector that sends as it beside it (the owner, 2026-10-09: "add from mailbox picker"). `tid`: only those the
     agent on that task may use - its profile's and the untagged ones (workstreams.may_use)."""
+    from .readonce import kept
+    from .workstreams import wall
+    out = [dict(m) for m in kept(('mailboxes', id(store)), lambda: _mailboxes(store))]
+    return [m for m in out if ok(m['address'])] if tid and (ok := wall(store, tid)) else out
+
+
+def _mailboxes(store) -> list:
     from .channels import _cfg
-    from .workstreams import may_use
     out, seen = [], set()
     cards = {c['ConnectorId']: c for c in store.list_connectors() if c['Active'] and c['Type'] in MAILBOXES}
     def add(address, cid):
@@ -622,7 +643,7 @@ def mailboxes(store, tid=None) -> list:
     for s_ in store.list_sources():
         if s_.get('Channel') == 'email': add(s_.get('Address'), s_.get('ConnectorId'))
     for cid, c in cards.items(): add(_cfg(c).get('address') or _cfg(c).get('account'), cid)
-    return [m for m in out if may_use(store, tid, m['address'])] if tid else out
+    return out
 
 
 def _box(store, mailbox): return next((m for m in mailboxes(store) if m['address'].lower() == str(mailbox or '').strip().lower()), None) if mailbox else None
@@ -656,28 +677,19 @@ def task_mailbox(store, tid) -> str | None:
     return None
 
 
-def sending_mailbox(store, rv: dict, msg: dict = None) -> str | None:
-    """The mailbox a review's email leaves from: the envelope's own pick, else the mailbox the mail it answers came in on,
-    else its task's. None: the sender's own fallback (send_out's first card) decides, as before."""
-    try: env = json.loads((rv or {}).get('Deliver') or '{}') or {}
-    except (TypeError, ValueError): env = {}
-    if env.get('mailbox'): return env['mailbox']
+def from_box(store, tid=None, msg: dict = None, mailbox: str = None) -> str | None:
+    """THE MAILBOX A SEND LEAVES FROM - the one answer its send, its card and its agent read (the red team, round 6: it left from the first
+    Outlook card, another profile's): the pick named (`mailbox`); else where mail `msg` it answers came in, while its task may use it; else
+    where its task's mail came in, or its profile's own; else one its task may use. Fixable, with where a mailbox is connected, where none
+    may - never another profile's. None only where no mailbox address is known at all: its sender's own sign-in sends (send_out)."""
     from . import workstreams
-    tid = (rv or {}).get('TaskId')
-    if msg and msg.get('Direction') != 'out' and '@' in str(msg.get('SourceName') or '') and workstreams.may_use(store, tid, msg['SourceName']): return msg['SourceName']
-    return task_mailbox(store, tid) or workstreams.own_mailbox(store, tid)
-
-
-def new_from(store, tid) -> str | None:
-    """THE MAILBOX A NEW EMAIL WITH NO FROM LEAVES FROM (the red team, round 6: it left from the first Outlook card, another profile's): where
-    its task's mail came in, else its task's own profile's, else one every profile shares - never another profile's. None: no mailbox is
-    kept from this task, and the sender's own fallback (send_out's first card) decides, as before. Fixable, with the place a mailbox is
-    connected, when every connected one is another profile's."""
-    from . import workstreams
+    if mailbox:
+        if not (box := _box(store, mailbox)): raise Fixable(f'{mailbox} is not a connected mailbox any more - pick another one to send from', *MAIL)
+        return box['address']
+    if msg and msg.get('Direction') != 'out' and (box := reply_from(msg)) and workstreams.may_use(store, tid, box): return box
     if (box := task_mailbox(store, tid) or workstreams.own_mailbox(store, tid)): return box
-    mine, every = mailboxes(store, tid), mailboxes(store)
-    if not tid or len(mine) == len(every): return None
-    if mine: return mine[0]['address']
+    if (mine := mailboxes(store, tid)): return mine[0]['address']
+    if not mailboxes(store): return None
     name = workstreams.names(store).get(workstreams.of_task(store, int(tid)))
     raise Fixable((f"this task is under the profile {name}, and no connected mailbox is {name}'s or every profile's" if name else
                    "this task is under no profile, and every connected mailbox is one profile's own") + ', so it has no mailbox to leave from', *MAIL)
@@ -689,19 +701,83 @@ def reply_from(m: dict) -> str | None:
     return box if str((m or {}).get('Channel') or '').lower() == 'email' and '@' in box else None
 
 
-def leaves_from(store, rv: dict) -> str | None:
-    """THE MAILBOX A CARD'S SEND LEAVES FROM, as the send itself takes it (verdicts.send) - what its card and its agent are told, so neither
-    says another (walk 25: "goes from alex@northwind.example" over a reply leaving from Harbor's). A new email's own pick, else its
-    task's (new_from); a reply's is where the mail it answers came in. None: a chat's line, an act, or no mailbox known before the send."""
+# A TASK MOVED TO ANOTHER PROFILE ANSWERS FROM THAT PROFILE'S MAILBOX (the owner, 2026-11-27: "if you change profile of a item it should go out
+# from the new profile if it's connected to email"). A profile may hold several: the one the thread came in on is kept while it is the
+# task's profile's (a reply, in its thread); else the thread lives in a mailbox the task no longer uses, and the answer is a NEW email from
+# the new profile's - same people, same subject, the mail it answers quoted under it (answer_new). One decision, read by the card, the
+# agent's answer, the signature and the send
+def moved(store, tid, msg: dict) -> bool:
+    "Is the mailbox mail `msg` came in on one task `tid` may not use any more - its task was moved to another profile?"
+    from .workstreams import may_use
+    box = reply_from(msg)
+    return bool(box and tid and not may_use(store, tid, box))
+
+
+def reply_box(store, tid, msg: dict) -> str | None:
+    """The mailbox an answer to mail `msg` on task `tid` leaves from: the one it came in on, else - its task moved - the task's own
+    (from_box). Fixable, with both ways past it, when the profile it was moved to has no mailbox."""
+    box = reply_from(msg)
+    if not moved(store, tid, msg): return box
+    from . import workstreams
+    try: return from_box(store, tid)
+    except Fixable as e:
+        was = workstreams.names(store).get(workstreams.of_account(store, box))
+        raise Fixable(f"{e} - connect one, or move this task back" + (f' to {was}' if was else ''), *MAIL) from None
+
+
+def quoted(msg: dict, cap: int = 20000) -> str:
+    "Mail `msg` as it stands under an answer to it: who wrote it and when, each of its lines marked."
+    who = ' '.join(filter(None, [str(msg.get('FromName') or '').strip(), f"<{msg['FromEmail']}>" if msg.get('FromEmail') else ''])) or 'they'
+    when = str(msg.get('SentAt') or '')[:16].replace('T', ' ')
+    return (f"On {when}, {who} wrote:" if when else f"{who} wrote:") + '\n' + '\n'.join(f'> {l}'.rstrip() for l in str(msg.get('BodyText') or '')[:cap].splitlines())
+
+
+def as_new(env: dict, msg: dict) -> dict:
+    """A moved reply's envelope (`moved`: the mailbox it leaves from) as the new email it goes as: its people, Re: its subject. The card's own
+    envelope stays a reply's - moved back, it answers in its thread again."""
+    return {'channel': 'email', 'to': env.get('to') or [msg.get('FromEmail')], 'cc': env.get('cc'), 'mailbox': env['moved'],
+            'subject': ' '.join(str(env.get('subject') or '').split()) or re_subject(msg.get('Subject')), **({'bcc': env['bcc']} if env.get('bcc') else {})}
+
+
+def answer_new(store, msg: dict, body: str, env: dict) -> dict:
+    "Send the answer to mail `msg` as that new email, the mail it answers quoted under the words as a reply in its thread would carry it."
+    new = as_new(env, msg)
+    sent = send_out(store, 'email', new['to'], new['subject'], f'{body}\n\n{quoted(msg)}', cc=new['cc'], attachments=env.get('attachments'),
+                    mailbox=new['mailbox'], **({'bcc': new['bcc']} if new.get('bcc') else {}))
+    return {**sent, 'mailbox': sent.get('mailbox') or new['mailbox']}
+
+
+def _from(store, rv: dict) -> str | None:
+    "leaves_from, raising where the send itself would be refused for want of a mailbox (Fixable)."
     try: env = json.loads((rv or {}).get('Deliver') or '{}') or {}
     except (TypeError, ValueError): env = {}
     if not isinstance(env, dict) or env.get('kind') not in (None, '', 'reply') or (rv or {}).get('Kind') == 'action': return None
+    if env.get('move') and env.get('mailbox'): return env['mailbox']         # ...one whose press moves its task: where it goes from then (workstreams.move_to)
     if new_mail(env):
         if str(env.get('channel') or 'email').lower() != 'email': return None
-        try: return env.get('mailbox') or new_from(store, rv.get('TaskId'))
-        except Fixable: return None
+        return from_box(store, rv.get('TaskId'), mailbox=env.get('mailbox'))
     mid = rv.get('AnswersMid') or rv.get('MessageId')
-    return reply_from(store.get_message(mid)) if mid else None
+    return reply_box(store, rv.get('TaskId'), store.get_message(mid)) if mid else None
+
+
+def leaves_from(store, rv: dict) -> str | None:
+    """THE MAILBOX A CARD'S SEND LEAVES FROM, as the send itself takes it (verdicts.send) - what its card and its agent are told, so neither
+    says another (walk 25: "goes from alex@northwind.example" over a reply leaving from Harbor's). A new email's own pick, else its
+    task's (from_box); a reply's is where the mail it answers came in, or its task's own once moved to another profile (reply_box). None: a
+    chat's line, an act, or no mailbox known before the send."""
+    try: return _from(store, rv)
+    except Fixable: return None
+
+
+def no_from(store, rv: dict) -> dict | None:
+    """A letter whose task's profile has NO MAILBOX to leave from, as its card says it before any press - {says, label, href, waits}, the
+    send's own refusal and its fix (review_connect) - else None. It is never sent from another profile's.
+    Only a task with no mailbox it may use can be refused (from_box), so any other is answered by that one read - the rail asks this of
+    every waiting card on every build, and the whole road read the task's every message for it."""
+    if not (tid := (rv or {}).get('TaskId')) or mailboxes(store, tid): return None
+    try: _from(store, rv)
+    except Fixable as e: return {'says': str(e)[:1].upper() + str(e)[1:], **e.fix, 'waits': 'the draft waits here until it can'}
+    return None
 
 
 def shown_from(store, rv: dict, many: bool = None) -> str | None:
@@ -738,21 +814,18 @@ def send_out(store, channel: str, to, subject: str, body: str, cc: list = None, 
         if not to: raise RuntimeError('no recipient - an outbound email needs an address')
         # ...and a name is none: "To: <a bank's name>" reached the card (2026-11-09) - it never reaches a provider as the recipient
         if bad := [t for t in to if '@' not in t]: raise RuntimeError(f"{', '.join(bad)} is not an email address - give theirs in To")
-        # the mailbox the owner picked to send FROM: through the card that owns that address, never a guess at another one
-        if mailbox:
-            box = next((m for m in mailboxes(store) if m['address'].lower() == str(mailbox).lower()), None)
-            if not box: raise Fixable(f'{mailbox} is not a connected mailbox any more - pick another one to send from', *MAIL)
+        # FROM the mailbox picked, else the one mailbox answer (from_box) - through the card that owns that address, never a guess at another one
+        from .imapmail import send_smtp
+        if (box := _box(store, from_box(store, mailbox=mailbox))):
             if box['kind'] == 'outlook':
                 return send_email(store, to, subject or '(no subject)', body, mailbox=box['address'], connector_id=box['connector_id'],
                                   cc=cc, bcc=bcc, attachments=attachments, **({'html': html} if html else {}))
-            from .imapmail import send_smtp
             return send_smtp(store, store.get_connector(box['connector_id'], with_secret=True), to, subject or '(no subject)', body,
                              cc=cc, bcc=bcc, attachments=attachments, **({'html': html} if html else {}))
-        # Graph when the Outlook card is connected, otherwise the IMAP mailbox's own SMTP
+        # ...no mailbox address known at all: the mail card's own sign-in - Graph when the Outlook card is connected, else the IMAP card's SMTP
         c = store.get_connector_by_type('outlook')
         if c and c.get('Active'):
             return send_email(store, to, subject or '(no subject)', body, cc=cc, bcc=bcc, attachments=attachments, **({'html': html} if html else {}))
-        from .imapmail import send_smtp
         box = next((store.get_connector(x['ConnectorId'], with_secret=True) for x in store.list_connectors()
                     if x['Type'] in ('gmail', 'imap') and x['Active']), None)
         if not box: raise Fixable('no mailbox is connected to send from', *MAIL)
@@ -1231,28 +1304,3 @@ def reply_to_message(store, msg: dict, body: str, to: list = None, cc: list = No
         return inboxes.reply(store, msg, body)                          # on the item's own thread, through the card it came in on
     raise RuntimeError(f"nothing to answer on: {ch or 'unknown'} messages are read-only here")
 
-
-HANDOFF_SYSTEM = (
-    'You forward work to a colleague on behalf of the owner. Write the message they will '
-    'receive: one short paragraph of what is being asked and why it is theirs, then the '
-    'concrete details (systems, names, ids, errors) as short lines, then what you need back. '
-    'No greeting fluff, no "I hope this finds you well", no markdown headers. '
-    'Plain text, under 200 words, in the owner\'s voice. When an agent\'s result is given, pass on what it '
-    'found and did - that result is what is being handed over.')
-
-
-def draft_handoff(store, task_id: int, to: str, note: str = None, llm=None) -> str:
-    """The AI writes the forward message from the task's own context."""
-    from . import agents as hub_agents
-    from .llm import build_llm
-    llm = llm or build_llm(store, job='draft', task_id=task_id)
-    if not llm: raise RuntimeError('no AI connector is set up to write the message')
-    ctx = hub_agents.task_context(store, task_id)
-    # ONE HAND-OFF, WITH THE RESULT IN IT (the owner, 2026-10-02: "Send this result to someone" and "Hand it to a person" were
-    # the same button): task_context cuts every note to 300 characters, so the agent's newest report rides whole
-    from .wrapup import is_report, report_body
-    rep = next((report_body(c.get('Body')) for c in reversed(store.list_comments(task_id)) if is_report(c.get('Body'))), '')
-    if rep: ctx += f"\n\nThe agent's result:\n{rep[:4000]}"
-    ask = f'Forward this to {to}.' + (f' The owner adds: {note}' if note else '')
-    out = llm(f"{HANDOFF_SYSTEM}\n\n{store.doc('soul') or ''}", f'{ask}\n\n{ctx}', max_tokens=700)
-    return (out or '').strip()

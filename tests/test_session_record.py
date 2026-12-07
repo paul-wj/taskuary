@@ -496,6 +496,9 @@ def test_the_turn_at_work_says_when_its_agent_is_still_opening_and_what_it_is_wr
     ses = SimpleNamespace(busy=True, trace=[{'type': 'start', 'name': None, 'detail': {}}], sid='s1', last=0, task_id=tid)
     monkeypatch.setattr(general, 'session_for', lambda t: ses if t == tid else None)
     monkeypatch.setattr(general, 'at_work', lambda t: True); monkeypatch.setattr(general, 'working', lambda st, t: True)      # ...its turn is at work
+    import time
+    from taskuary import chatlog
+    chatlog.heard(s, tid, [('turn', 'h1')], time.time()); chatlog.at_work(s, tid, 's1')       # ...in the chat's log, as its hand-over writes it
     turn = lambda: [x for x in conversation.items(s, tid)['items'] if x['kind'] == 'turn'][-1]
     assert 'opening' not in turn(), 'a turn a beat in, its trace holding only its start, is no start-up (a kept conversation)'
     ses.trace.append({'type': 'opening', 'name': 'claude', 'detail': ''})            # ...the road really opens one (clipool.take)
@@ -536,7 +539,7 @@ def test_a_failed_calls_note_is_cut_in_what_happened_never_across_its_next_step(
                 {'type': 'tool_result', 'name': 'c1', 'detail': {'tool_call_id': 'c1', 'result': kept, 'is_error': True}}])
             note = steps[1]['text']
             assert note.endswith(f'{agenttools.NEXT_STEP}work from what your brief already shows of this task'), (n, note[-80:])
-            assert note.startswith(what), n
+            assert note.removeprefix(agenttools.NOT_DONE).startswith(what), n
 
 
 def test_a_call_that_failed_reads_failed_with_its_words_never_completed():

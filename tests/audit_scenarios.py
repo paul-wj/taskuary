@@ -18,6 +18,8 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
+from tests import waiting
+
 HERE = Path(__file__).parent
 FAKE_ACP, FAKE_CLAUDE = [sys.executable, str(HERE / 'fake_acp_server.py')], str(HERE / 'fake_claude.py')
 BACKENDS = ['cli', 'acp', 'api', 'coding']
@@ -26,18 +28,15 @@ ME, ERIN, PAULA, RAY = 'alex@northwind.example', 'erin@northwind.example', 'paul
 
 # EVERY WAIT IS FOR A STATE, its limit only how long a slow machine may take to reach it (CI's runners, macOS's above all): it returns the
 # moment the state holds, so the budget costs nothing on a fast one
-SLACK = 3 if os.environ.get('CI') else 1
-def until(cond, secs=20):
-    end = time.time() + secs * SLACK
-    while time.time() < end:
-        if (got := cond()): return got
-        time.sleep(0.03)
-    return cond()
+# ...and never past CI's own watchdog (faulthandler_timeout=120, which ends the whole shard): a state that never comes fails its scenario
+# with what it saw, inside it (tests/waiting.py, the one wait every test uses)
+def until(cond, secs=20): return waiting.until(cond, secs, 0.03)
+SLACK = waiting.SLACK
 
 
 # ...A SECOND BETWEEN ONE THING AND THE NEXT: the app stamps to the second, and a model's call, or the owner's press, never lands in the
 # second the answer before it was filed - a stand-in that answers in milliseconds would put two moves in one stamp
-def pace(): time.sleep(1.02 - time.time() % 1)               # ...into the next second, never a second more than that
+def pace(): time.sleep(1.02 - time.time() % 1)               # ...into the next second, never a second more than that   # the sleep is the point: two stamps a second apart
 
 
 def text_of(m) -> str: return ''.join(x.get('text', '') for x in m.get('content') or [])
@@ -91,9 +90,20 @@ class Run:
         (self.d / f'{self.k}.tmp2').write_text(say, encoding='utf-8'); os.replace(self.d / f'{self.k}.tmp2', self.d / f'{self.k}.out')
         self.k += 1
         # ...by the state, never the clock: its words drawn in the chat first (a loaded machine files them seconds after they were said)
-        if say.strip(): until(lambda: any(say.strip()[:40] in x for x in self.payload()['said']), secs)
+        # ...or kept in its log, where a card it raised still waits on a road whose calls do not block (chatlog.waits_from: drawn once it is settled)
+        if say.strip(): until(lambda: any(say.strip()[:40] in x for x in self.payload()['said']) or self.kept(say), secs)
         self.settle()
         self.snap(label or f'turn: {say[:40]}')          # ...named by what it said: a stopped turn's prompt may or may not have come
+
+    def kept(self, say: str) -> bool:
+        """Are the agent's words `say` in the task's chat log, written under a card that waits - kept there, not drawn yet (chatlog.waits_from)?
+        Or did its session end its turn under that card with nothing of it written - what a road streams while a card waits is no step of the
+        chat (chatlog.step; the owner, 2026-12-06: "NOTHING SHOULD BE WRITTEN ABOVE OR BELOW")?"""
+        from taskuary import chatlog, general
+        rows = self.s._rows('SELECT * FROM chatlog WHERE TaskId=? ORDER BY Id', (self.tid,))
+        w, bit = chatlog.waits_from(rows)[0], json.dumps(say.strip()[:40])[1:-1]
+        return w != float('inf') and (any(bit in str(r.get('Body') or '') for r in rows if r['Kind'] in ('turn', 'step'))
+                                      or not getattr(general._live_of(self.tid), 'busy', False))
 
     def turn(self, say: str, *calls, label: str = None, secs=40) -> str:
         "The agent's next turn, whole: its prompt, its `calls` while at work, its answer `say`, its end. -> the prompt it was given."
@@ -197,7 +207,7 @@ class Run:
 
     def settle(self, secs=40):
         "Until no turn is at work and nothing waits to be taken: the page's own `working` and `waiting`."
-        time.sleep(0.2)
+        time.sleep(0.2)   # the sleep is the point: a turn just asked for has no state to read until it begins, so one beat for it to begin before the state wait below
         # ...or until its next turn has begun by itself (a wake, a note told it): that turn is the script's next to answer
         until(lambda: (self.d / f'{self.k}.in').is_file() or not (p := self.payload())['working'] and not p['waiting'], secs)
 
@@ -240,7 +250,7 @@ class Run:
         pace()
         r = self.c.post(path, json=body or {})
         if ok: assert r.status_code < 300, f'{self.backend}: {path} -> {r.status_code} {r.text[:300]}'
-        time.sleep(0.3)
+        time.sleep(0.3)   # the sleep is the point: what a press starts (a wake, an execution) has no state to read until it begins: one beat, then the snap
         self.pressed.append(len(self.snaps))
         self.snap(label or f'press {path}')
         return r
@@ -295,8 +305,7 @@ class Run:
                         'passed': proposals.passed(r) or bool(r.get('Stale')),
                         'error': r.get('ActError') or (r.get('DeliveryState') if r.get('DeliveryState') in ('failed', 'unknown') else ''),
                         'note': r.get('DecideNote') or ''})
-        # ...and a coding task's landing question (landing.state): the Push card, its own door (/landing), no review row
-        # ...on any task whose work is in a checkout: a general agent's in one the owner named too (landing.adopt)
+        # ...and a coding task's landing question (landing.state): its own door (/landing), no review row
         land = (self.c.get(f'/api/tasks/{self.tid}/landing').json() or {}).get('data')
         if land and (land.get('ask') or land.get('landed') or land.get('passed')):
             out.append({'id': 'land', 'kind': 'land', 'status': 'approved' if land.get('landed') else 'pending', 'text': land.get('line') or '',
@@ -339,6 +348,10 @@ def world(backend: str, tmp: Path, monkeypatch):
     from taskuary import acpcoding, agents, clipool, general, session_artifacts, terminal
     from taskuary.store import MemoryStore
     d = tmp / 'director'; d.mkdir(); (tmp / 'artifacts').mkdir()
+    # ...ITS DIRECTOR PRESSES AFTER THE CALL HAS GONE ON (rule 2: a press after the agent stopped still runs, and wakes it once): the
+    # scripted session raises a card and is pressed later on the same thread, so its hold lets go at once instead of sitting out the net
+    from taskuary import presswait
+    monkeypatch.setattr(presswait, 'HOLD_MAX', 0.05)
     monkeypatch.setenv('FAKE_DIRECTOR', str(d))
     from fake_director import marker
     monkeypatch.setattr(session_artifacts, 'root', lambda: tmp / 'artifacts')
@@ -367,7 +380,6 @@ def world(backend: str, tmp: Path, monkeypatch):
         s.upsert_agent('coding', 'coding', 'cli', json.dumps({'cmd': 'claude', 'acp_cmd': FAKE_ACP, 'cwd': str(repo)}))
         monkeypatch.setattr(agents, '_resolve_cmd', lambda name: [FAKE_ACP[0]])
         monkeypatch.setattr(terminal, 'pretrust', lambda *a, **k: False)
-        monkeypatch.setattr(acpcoding, 'FELL_BACK', set())
     elif backend in ('cli', 'acp'):
         conn = {'cmd': 'claude', 'args': ['-p', '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose'],
                 **({'acp_cmd': FAKE_ACP} if backend == 'acp' else {})}
@@ -418,7 +430,9 @@ def world(backend: str, tmp: Path, monkeypatch):
             # ...and what its threads still do: a turn's retry or a wake that ends after this world opened a session into the suite's own
             # registry, where the next test's task 1 read it as its live agent (processing/test_one_task_state, run after the corpus)
             end = time.time() + 3
-            for t in set(threading.enumerate()) - was: t.join(max(0, end - time.time()))
+            # ...one listed but not yet started (threading's limbo) cannot be joined: it is about to run, so its start is waited for first
+            for t in set(threading.enumerate()) - was:
+                if t._started.wait(max(0, end - time.time())): t.join(max(0, end - time.time()))
     for k, t in list(terminal.SESSIONS.items()):
         if getattr(t, 'store', None) is s:
             try: t.close()
@@ -547,7 +561,7 @@ def b_email_rewritten(r: Run):
 
 @on('coding')
 def c_bug_pushed(r: Run):
-    "(c) A bug report on a coding task -> the fix -> the Push card -> press -> the agent checks it is live and replies to the requester."
+    "(c) A bug report on a coding task -> the fix -> a push asked as a card is told it is its own `git push` (one road) -> it replies to the requester."
     r.arrive({'intent': 'task', 'kind': 'coding', 'title': 'Totals add tax twice'}, from_email=RAY, from_name='Ray Colton',
              body='total() in northwind/ledger adds tax twice on refunds - can you fix it?')
     def fix():
@@ -558,10 +572,9 @@ def c_bug_pushed(r: Run):
         (r.repo / 'totals.py').write_text('def total(a, tax):\n    return a + tax if a > 0 else a\n', encoding='utf-8')
         r.git('commit', '-qam', 'Refunds carry no tax')
         codingchat.record_update(r.tid, r.sid(), {'sessionUpdate': 'tool_call_update', 'toolCallId': 'commit-1', 'status': 'completed'})
-    r.turn('Fixed in totals.py: a refund no longer adds tax. Press Push - then I check it is live and reply to Ray.',
-           fix, ('propose_land', {'how': 'push', 'why': 'the refund fix, one commit on master', 'then': 'check it is live and reply to Ray'}))
-    r.press(f'/api/tasks/{r.tid}/landing', {'how': 'push'}, label='press Push')
-    r.turn('It is on origin/master (checked the remote head). The reply to Ray waits for your Send.',
+    r.at_work(fix, ('propose_land', {'how': 'push', 'why': 'the refund fix, one commit on master'}))
+    assert 'your own `git push`' in r.results[-1], r.results[-1]
+    r.turn('Fixed in totals.py: a refund no longer adds tax. The reply to Ray waits for your Send.',
            ('propose_reply', {'text': 'Hi Ray - fixed: refunds no longer add tax. It is live on master.'}), DONE_AT_SEND)
     r.send()
     assert r.quiet(label='sent: its card says it went'), 'a Send of his words with no step after it wakes nobody'
@@ -834,22 +847,26 @@ def v_attachments(r: Run):
 @on('cli', 'acp', 'api')            # ...a mail's reply owed: a coding task's chat is not that road (OPEN_PARITY j)
 def w_owed_answer(r: Run):
     """(w) A sender asks for three options, then writes "did you hear back?" before the reply went (the walk, 2026-11-19: the agent called the
-    options "no longer needed" and drafted only "Not yet") -> the agent's next turn is told the options it drafted, so the one reply answers
-    what is still owed, then the new question."""
+    options "no longer needed" and drafted only "Not yet") -> while the reply waits for his press nothing happens (the owner, 2026-12-06:
+    "WHILE CARD AWAITS APPROVAL THE AGENT SHOULD WAIT AND NOTHING SHOULD HAPPEN"): her mail waits by the box, nobody is woken, the reply stays
+    his to press. His Send sends the options as shown; then the agent hears her once and answers the new question."""
     r.arrive({'intent': 'reply_only', 'kind': 'task', 'title': 'Gail asks for three caterers'}, from_name='Gail Moreno', from_email='gail@northwind.example',
              body='Can you find catering for the 40 of us? Three options with prices.')
     r.turn('Three caterers with prices - the reply to Gail waits for your Send.',
            ('propose_reply', {'text': 'Hi Gail - three options for 40: Harbor Kitchen $780, Elm Street Catering $1,050, Bluebird from $1,200.'}))
+    old = r.card()['id']
+    time.sleep(1.1)                                  # ...her mail a second after the reply, as it is written (a stamp is no finer)   # the sleep is the point: two stamps a second apart
     r.arrive({'intent': 'reply_only', 'kind': 'task', 'refines': False}, from_name='Gail Moreno', from_email='gail@northwind.example',
              body='Quick one - did you hear back from any caterers?', label='arrive again: Gail asks before the reply went')
-    prompt = r.at_work(('propose_reply', {'text': 'Hi Gail - three options for 40: Harbor Kitchen $780, Elm Street Catering $1,050, Bluebird from $1,200. '
-                                                  'None of them has written back yet.'}), DONE_AT_SEND)
-    # ...what is owed reaches the agent with the new question: the options it drafted, as he sees them
-    assert 'Harbor Kitchen' in prompt, f'{r.backend}: the turn after her second mail is told what it still owes her: {prompt[-1500:]!r}'
-    r.answer('One reply to Gail: the three options, then that no caterer has answered yet.')
+    assert r.quiet(label='her mail waits by the box while the reply waits'), f'{r.backend}: nothing wakes the agent while its card waits'
+    assert r.s.get_review(old)['Status'] == 'pending', f"{r.backend}: her mail moves nothing past the reply: {r.s.get_review(old)['Status']}"
+    r.send(old)
+    prompt = r.at_work(('propose_reply', {'text': 'Hi Gail - none of the caterers has written back yet.'}), DONE_AT_SEND)
+    assert 'did you hear back' in prompt, f'{r.backend}: the turn after his Send hears her second mail: {prompt[-1500:]!r}'
+    r.answer('The options went; one more reply to Gail: no caterer has answered yet.')
     r.send()
     assert r.quiet(label='sent: its card says it went'), 'a Send of his words with no step after it wakes nobody'
-    assert any('Harbor Kitchen' in x['body'] and 'written back' in x['body'] for x in r.sent), r.sent
+    assert any('Harbor Kitchen' in x['body'] for x in r.sent) and any('written back' in x['body'] for x in r.sent), r.sent
 
 
 def his_checkout(r: Run, remote: bool) -> Path:
@@ -879,43 +896,9 @@ def his_fix(r: Run):
     r.hisgit('commit', '-qam', 'Round totals to cents', at='2099-01-01T09:00:00 +0000')
 
 
-@on('cli', 'acp')
-def x_named_checkout_pushed(r: Run):
-    """(x) A general agent fixes a bug in a checkout he named in his ask -> ONE Push card naming it -> press -> on the remote -> the agent is told.
-    Recorded on both CLIs, design round 5: the fix committed, then a raw shell card in the agent's own folder, or "only you can grant that folder
-    access in Settings -> Agents" - a dead end on the push."""
-    repo = his_checkout(r, remote=True)
-    r.task('Fix the ledger rounding')
-    r.type(f'fix the rounding bug in the ledger totals - my checkout is at {repo}. Push it once I say so.')
-    r.at_work(lambda: his_fix(r), ('propose', {'action': 'push', 'why': 'the rounding fix, one commit on master', 'then': 'check it reached origin'}))
-    assert 'ERROR' not in r.results[-1], r.results[-1]
-    r.answer('Fixed and committed in your checkout: totals now round to cents. Press Push and I check it reached origin.')
-    land = r.c.get(f'/api/tasks/{r.tid}/landing').json()['data']
-    assert land['ask'] and [a['how'] for a in land['answers']] == ['push'] and land['name'] == 'his-ledger', land
-    r.press(f'/api/tasks/{r.tid}/landing', {'how': 'push'}, label='press Push')
-    assert r.hisgit('rev-parse', 'master') == subprocess.run(['git', '-C', str(r.tmp / 'his-origin.git'), 'rev-parse', 'master'],
-                                                             capture_output=True, text=True).stdout, 'the press pushed his fix'
-    prompt = r.turn('It is on origin/master - the rounding fix is pushed.')
-    assert 'Pushed 1 commit to origin/master' in prompt, prompt[-600:]
-
-
-@on('cli', 'acp')
-def y_named_checkout_no_remote(r: Run):
-    "(y) The same fix in a checkout with no remote -> no button anywhere: the card and the agent both say there is no remote, and it asks for one."
-    repo = his_checkout(r, remote=False)
-    r.task('Fix the ledger rounding')
-    r.type(f'fix the rounding bug in the ledger totals - my checkout is at {repo}. Push it once I say so.')
-    r.at_work(lambda: his_fix(r), ('propose', {'action': 'push', 'cwd': str(repo), 'why': 'the rounding fix'}))
-    assert 'no remote to push to' in r.results[-1] and 'git remote add origin' in r.results[-1], r.results[-1]
-    r.answer(f'Fixed and committed in your checkout, but it has no remote to push to.\n{ASK} What is the address of the ledger repository to push to?')
-    land = r.c.get(f'/api/tasks/{r.tid}/landing').json()['data']
-    assert land['noRemote'] and not land['ask'] and 'no remote to push to' in land['line'], land
-
-
 SCENARIOS = {k: f for k, f in [('a', a_question_answered), ('b', b_email_rewritten), ('c', c_bug_pushed), ('d', d_page_step), ('e', e_three_asks),
                                ('f', f_ci_notice), ('g', g_invite_clash), ('h', h_steered_mail), ('i', i_late_answer), ('j', j_answered_outside),
                                ('k', k_send_fails), ('l', l_no_connector), ('m', m_remind_while_working), ('n', n_full_house), ('o', o_silent_turn),
                                ('p', p_break_out), ('q', q_save_routine), ('r', r_monitor_notice), ('s', s_send_close_at_work), ('t', t_send_at_work),
-                               ('u', u_stranger_twice), ('v', v_attachments), ('w', w_owed_answer),
-                               ('x', x_named_checkout_pushed), ('y', y_named_checkout_no_remote)]}
+                               ('u', u_stranger_twice), ('v', v_attachments), ('w', w_owed_answer)]}
 def runs_on(name, backend) -> bool: return backend in getattr(SCENARIOS[name], 'on', BACKENDS)

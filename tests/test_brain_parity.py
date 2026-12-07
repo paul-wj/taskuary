@@ -249,9 +249,13 @@ def test_a_query_for_review_is_written_and_shown_under_the_answer(road):
         assert 'Shown' in got[0], got
         yield 'The query is under this answer for you to review.'
     run(road, s, tid, plan)
-    shown = [a for a in s.list_task_artifacts(tid) if a.get('Kind') == 'shown']
-    assert [a['Name'] for a in shown] == ['overdue.sql'] and Path(shown[0]['Path']).read_text(encoding='utf-8') == sql
-    assert shown[0]['ContentType'] == 'text/plain'
+    # ...the file of the task's folder is its row at the show step, never a copy beside it (the owner, 2026-11-27: the copy flickered)
+    from taskuary import agenttools, chatlog
+    rows = [r for x in chatlog.serve(s, tid)['items'] if x['kind'] == 'turn' for st in x['steps'] if st.get('name') == 'show'
+            for r in json.loads(st['output'].partition(agenttools.FILES_MARK)[2])]
+    assert [(r['name'], r['kind'], r['preview']) for r in rows] == [('overdue.sql', 'output', 'text')], rows      # ...drawn as text
+    assert out(tid, 'overdue.sql').read_text(encoding='utf-8') == sql
+    assert not [a for a in s.list_task_artifacts(tid) if a.get('Kind') == 'shown']
 
 
 # ── 5. a chart drawn in the chat ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -265,7 +269,7 @@ def test_a_chart_is_drawn_in_the_chat(road):
     s, tid, _ = world({}, ask='Chart what we billed each week in October.')
     def plan():
         got = yield [('show', CHART)]
-        assert viewspec.MARK in got[0], got
+        assert viewspec.MARK not in got[0] and got[0].startswith(("Done: Shown", "Shown")), got      # ...what the view holds, never its spec (F8)
         yield 'Billing peaked in week 4.'
     run(road, s, tid, plan)
     views = [a for a in s.list_task_artifacts(tid) if a.get('Kind') == session_artifacts.VIEW]
@@ -281,14 +285,14 @@ def _system(road, body) -> str:
 
 @pytest.mark.parametrize('road', ALL)
 @pytest.mark.parametrize('installed', [True, False])
-def test_the_browser_is_offered_where_there_is_one_and_said_where_there_is_not(road, installed):
+def test_the_browser_is_offered_where_there_is_one_and_not_where_there_is_none(road, installed):
     s, tid, _ = world({}, ask='Look up the claim status on the payer portal.')
     def plan(): yield 'Opening it.'
     model, *_ = run(road, s, tid, plan, installed=installed)
-    names, system = _tools(road, model.bodies[0]), _system(road, model.bodies[0])
-    assert ('browser_open' in names) is installed     # ...and its other hands come with the first page it opens (apiagent.BROWSER_MORE)
-    if installed: assert 'browser_open' in system
-    else: assert 'NO BROWSER FOR AGENTS YET' in system, 'said in one line, with where he sets it up'
+    names = _tools(road, model.bodies[0])
+    # ...one line of find_tools' roster, its manual found or handed with its first answer (the owner, 2026-11-29: progressive disclosure)
+    roster = json.dumps(model.bodies[0].get('tools'), ensure_ascii=False)
+    assert ('- browser: ' in roster) is installed and not {n for n in names if n.startswith('browser')}, 'one browser tool, in the roster'
 
 
 # ── 7. a long job: each request stays bounded, the prefix stays the same bytes, and the cache is marked where the model needs it ───
@@ -354,18 +358,17 @@ class TestTheCliRoadsReachTheSameTools:
         with mock.patch.object(server, 'store', s):
             names = {t['function']['name'] for t in apiagent.taskuary_tools(tid, 'sid-p', post=post)}
         assert posted == [agenttools.url(tid)], 'the AI card asks the same server, for the same task'
-        assert {'propose', 'show', 'read_attachment', 'search_messages'} <= names
+        assert set(agenttools.CORE) <= names
 
     def test_every_hand_a_cli_has_the_ai_card_has_by_its_own_name(self):
         """Claude Code's Read/Write/Edit/Bash/WebSearch/WebFetch and agent-browser - each one the API road offers, listed or found with find_tools
         (the owner, 2026-11-15: "All methods can be searched later"), as Claude Code's own deferred tools are found with its ToolSearch."""
         s, tid, _ = world({})
-        with mock.patch.object(apiagent, 'taskuary_tools', return_value=[]):
+        with mock.patch.object(apiagent, 'taskuary_tools', return_value=[apiagent._fn('browser', 'b', apiagent._S({}))]):
             apiagent.tools_for(tid, 'sid-h', browser=True)
         names = set(apiagent.OFFERED[(tid, 'sid-h')]); apiagent.forget(tid, 'sid-h')
         for cli, ours in {'Read': 'file_read', 'Write': 'file_write', 'Edit': 'file_edit', 'Glob': 'files_list', 'Bash': 'run_command',
-                          'WebSearch': 'web_search', 'WebFetch': 'web_fetch', 'agent-browser open': 'browser_open', 'agent-browser snapshot': 'browser_look',
-                          'agent-browser click': 'browser_click', 'agent-browser fill': 'browser_fill', 'agent-browser screenshot': 'browser_screenshot'}.items():
+                          'WebSearch': 'web_search', 'WebFetch': 'web_fetch', 'agent-browser': 'browser'}.items():
             assert ours in names, f"a CLI's {cli} has no counterpart on an AI card"
 
     def test_a_cli_session_attaching_its_file_and_showing_a_chart_gets_the_card_and_the_view_an_ai_card_does(self):
@@ -380,7 +383,8 @@ class TestTheCliRoadsReachTheSameTools:
             r = CLIENT.post(f'/api/mcp?task={tid}', headers=h, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': a}})
             return r.json()['result']['content'][0]['text']
         with mock.patch.object(server, 'store', s):
+            # ...the view first: a card holds its agent, and nothing of its turn is drawn after it while it waits (locked rule 3)
+            assert viewspec.MARK not in (got := call('show', CHART)) and 'Shown' in got      # ...what the view holds, never its spec (F8)
             call('propose_email', {'to': 'erin@northwind.example', 'subject': 'Re: October invoice', 'text': 'Attached.', 'attach': ['Invoice INV-2026-10.docx']})
-            assert viewspec.MARK in call('show', CHART)
         assert [carries(c, 'Invoice INV-2026-10.docx') for c in emails(s, tid)] == [True]
         assert [a['Kind'] for a in s.list_task_artifacts(tid)] == [session_artifacts.VIEW]

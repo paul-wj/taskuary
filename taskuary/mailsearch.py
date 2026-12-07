@@ -68,14 +68,24 @@ def wall(store, tid, m: dict, act: str):
 def search(store, sender: str = '', subject: str = '', words: str = '', since: str = '', until: str = '', limit: int = 20, tid: int = None) -> list:
     """Messages matching every filter given, best match first when there are words, else newest first. `since`/`until` are dates
     (YYYY-MM-DD) on when it was SENT, `until` inclusive. The Assistant's own chat is not mail and is never a hit - nor, for the agent
-    on task `tid`, is mail in an account of another profile (workstreams.may_use)."""
-    ok = reader(store, tid)
+    on task `tid`, is mail in an account of another profile (workstreams.may_use) - nor that task's own lines, which its agent has already: the
+    walks, 2026-12-07, every search's first hit was the task's own opening line, and "nothing known" never read as nothing."""
+    may, own = reader(store, tid), str(tid or '')
+    ok = lambda r: may(r) and not (own and str(r.get('TaskId') or '') == own)
     who, subj = str(sender or '').strip().lower(), str(subject or '').strip().lower()
     want = tokens(f'{subject or ""} {words or ""}')
     lo, hi = _day(since, 'since'), _day(until, 'until')
     try: limit = max(1, min(int(limit or 20), 100))
     except (TypeError, ValueError): raise ValueError(f'limit {_echo(limit, 20)!r} is not a number - give how many messages, like 20') from None
-    ids = store.message_search(want, who, 3650) if (want or who) else None
+    # ...AND WHEN NOTHING HAS EVERY WORD, THE MESSAGES WITH THE MOST OF THEM (walk 34, 2026-11-30): mail about a bakery's sourdough never
+    # named the bakery, the search for both answered "No message matches", and the agent wrote a post from nothing it had read. A partial
+    # hit carries the words it has and the ones it lacks, and says() calls it partial
+    return _found(store, want, who, subj, lo, hi, limit, ok) or (_found(store, want, who, subj, lo, hi, limit, ok, part=True) if len(want) > 1 else [])
+
+
+def _found(store, want, who, subj, lo, hi, limit, ok, part=False) -> list:
+    """Hits with every word of `want` in the index's order - or, `part`, with any of them: most words first, then a word in the sender, then newest."""
+    ids = store.message_search(want, who, 3650, loose=part) if (want or who) else None
     if ids is None:                                  # no index (or nothing to match on): the newest, scanned
         from .concierge import newest_rows
         rows = newest_rows(store, 3650)
@@ -87,12 +97,15 @@ def search(store, sender: str = '', subject: str = '', words: str = '', since: s
         if r.get('Channel') == 'assistant' or not ok(r): continue
         if who and who not in f"{r.get('FromName') or ''} {r.get('FromEmail') or ''}".lower(): continue
         if subj and subj not in str(r.get('Subject') or '').lower(): continue
-        if ids is None and want and not set(want) <= set(tokens(f"{r.get('Subject') or ''} {r.get('Preview') or ''} {_who(r)}")): continue
+        has = set(tokens(f"{r.get('Subject') or ''} {r.get('Preview') or ''} {r.get('BodyText') or ''} {_who(r)}"))
+        got = [w for w in want if w in has or (part and any(t.startswith(w) for t in has))]
+        if part and not got or not part and ids is None and want and len(got) < len(want): continue
         sent = str(r.get('SentAt') or '')[:10]
         if (lo and sent < lo) or (hi and sent > hi): continue
-        out.append(_hit(r))
-        if len(out) >= limit: break
-    return out
+        out.append({**_hit(r), 'matched': got, 'missing': [w for w in want if w not in got]} if part else _hit(r))
+        if not part and len(out) >= limit: break
+    if not part: return out
+    return sorted(out, key=lambda h: (len(h['matched']), any(w in h['from'].lower() for w in h['matched']), h['when']), reverse=True)[:limit]
 
 
 def message_id(x) -> int:
@@ -118,32 +131,58 @@ def message(store, mid, tid=None) -> dict | None:
     thread = list(filter(reader(store, tid), store.thread_messages(m.get('ConversationId'), m.get('Subject'), 40) or [m]))
     # ...with the addresses its words carry (channels.kept_links): "pay at the link below" was read whole and still had no link in it
     from .channels import kept_links
+    from . import linkdocs
     return {**_hit(m), 'body': str(m.get('BodyText') or ''), 'to': str(m.get('RecipientsJson') or ''), 'links': kept_links(m),
             'messages': [_hit(x) for x in thread if x.get('Channel') != 'assistant'],
             'attachments': [{'id': x['AttachmentId'], 'name': x.get('Name'), 'bytes': x.get('Size')}
-                            for x in store.list_attachments(m['MessageId']) or [] if not x.get('Inline')]}
+                            for x in store.list_attachments(m['MessageId']) or [] if not x.get('Inline')],
+            # ...and the documents its words link to (linkdocs), read by read_attachment `document` - a shared sheet is the mail's file too
+            'documents': [{'document': f"m{m['MessageId']}/{d['id']}", 'name': linkdocs.name_of(d, linkdocs.peek(d)), 'url': d['url']}
+                          for d in linkdocs.of_msg(m)]}
 
 
-def says(hits: list, store=None) -> str:
-    """The hits as an agent reads them at its prompt: one block each, the id first - what `taskuary --message ID` opens. With none,
-    and the `store` to ask, how far the saved mail reaches: an empty mailbox read "try fewer words" to an agent searching mail that was
-    never there, and it searched on and told the owner nothing was found."""
+def says(hits: list, store=None, tid=None) -> str:
+    """The hits as an agent reads them at its prompt: one block each, the id first - what `taskuary --message ID` opens - and, with the
+    `store` to ask, how far the saved mail reaches in each folder (reach): an empty mailbox read "try fewer words" to an agent searching
+    mail that was never there, and it searched on and told the owner nothing was found."""
+    far = reach(store, tid) if store is not None else ''
     if not hits:
-        far = reach(store) if store is not None else ''
         return 'No message in Taskuary matches that. ' + (far if far.startswith('Taskuary holds no') else
-                                                          f'{far} Try fewer words, only --from, or a wider date range.'.strip())
-    return '\n\n'.join(f"[{h['id']}] {h['when']} - {h['from']}\n{h['subject']}" + (f"  ({h['task']})" if h['task'] else '')
-                       + (f"\nthread {h['thread']}" if h['thread'] else '') + (f"\n{h['snippet']}" if h['snippet'] else '') for h in hits)
+                                                          f'{far} Try fewer words, only the sender, or a wider date range.'.strip())
+    # ...partial hits said as partial, each with the words it has and lacks: near the ask, not the thing asked for
+    part = 'No message has every one of those words. These are PARTIAL matches, the most words first:\n\n' if hits[0].get('missing') else ''
+    return part + '\n\n'.join(f"[{h['id']}] {h['when']} - {h['from']}\n{h['subject']}" + (f"  ({h['task']})" if h['task'] else '')
+                       + (f"\nhas {', '.join(h['matched'])} - not {', '.join(h['missing'])}" if h.get('missing') else '')
+                       + (f"\nthread {h['thread']}" if h['thread'] else '') + (f"\n{h['snippet']}" if h['snippet'] else '') for h in hits) + (f'\n\n{far}' if far else '')
 
 
-def reach(store) -> str:
-    """How far the owner's saved mail and messages reach, in one line - or that there are none, and where a mailbox is connected."""
+_FOLDER = "CASE WHEN COALESCE(Direction, 'in') = 'out' THEN 'sent' ELSE 'inbox' END"
+_SAVED = "COALESCE(Channel, '') != 'assistant' AND COALESCE(SentAt, '') != ''"
+def reach(store, tid=None) -> str:
+    """HOW FAR THE SAVED MAIL REACHES, FOLDER BY FOLDER, FROM WHAT IS STORED (his live task, 2026-12-02: "runs from 2024" sent an agent
+    after six months of mail the store held little of before August - its first day was one old thread's): each account's Inbox and Sent
+    (a chat by its channel) with how many are saved, the first and last day, and the day the newest nine in ten begin - or that there are
+    none. Where a mailbox the agent on task `tid` may use is connected, that it is read itself with mailboxread.TOOL."""
     from . import words
-    r = store._one("SELECT COUNT(*) AS n, MIN(SentAt) AS lo, MAX(SentAt) AS hi FROM message WHERE COALESCE(Channel, '') != 'assistant'") or {}
-    if not r.get('n'):
-        return (f"Taskuary holds no saved mail or messages at all yet - no mailbox has been read, so searching again finds nothing. Tell "
+    from .mailboxread import TOOL, boxes
+    try: box = bool(boxes(store, tid))
+    except Exception: box = False
+    own = f' The connected mailbox itself, past what is saved: {TOOL}.' if box else ''
+    rows = store._rows(f"SELECT COALESCE(SourceName, '') AS src, COALESCE(Channel, '') AS ch, {_FOLDER} AS f, COUNT(*) AS n, MIN(SentAt) AS lo, "
+                       f"MAX(SentAt) AS hi FROM message WHERE {_SAVED} GROUP BY src, ch, f ORDER BY n DESC") or []
+    if not rows:
+        return ("Taskuary holds no saved mail or messages at all yet - no mailbox has been read, so searching again finds nothing." + own if box else
+                f"Taskuary holds no saved mail or messages at all yet - no mailbox has been read, so searching again finds nothing. Tell "
                 f"the owner, with the place a mailbox is connected: {words.link('mail')}.")
-    return f"Its saved mail runs from {str(r['lo'])[:10]} to {str(r['hi'])[:10]}."
+    def most(r) -> str:
+        if r['n'] < 10: return ''
+        x = store._one(f"SELECT SentAt FROM message WHERE {_SAVED} AND COALESCE(SourceName, '') = ? AND COALESCE(Channel, '') = ? AND {_FOLDER} = ? "
+                       "ORDER BY SentAt LIMIT 1 OFFSET ?", (r['src'], r['ch'], r['f'], r['n'] // 10)) or {}
+        d = str(x.get('SentAt') or '')[:10]
+        return f', nine in ten since {d}' if d > str(r['lo'])[:10] else ''
+    name = lambda r: f"{r['src']} {r['f']}" if r['ch'] == 'email' else ' '.join(x for x in (r['ch'], r['src'] and f"({r['src']})") if x)
+    return ('Its saved mail, by folder: ' + '; '.join(f"{name(r)} {r['n']:,} saved, {str(r['lo'])[:10]} to {str(r['hi'])[:10]}{most(r)}" for r in rows[:8])
+            + (f'; and {len(rows) - 8} more' if len(rows) > 8 else '') + '.' + own)
 
 
 def meeting_reads(store, who: list, subject: str, per: int = 3, cap: int = 12, tid=None) -> list:

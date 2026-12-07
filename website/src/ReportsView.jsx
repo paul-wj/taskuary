@@ -352,7 +352,7 @@ const aiLines = (c, lines) => lines.filter((l) => lineOf(c, l).how === "ai" && (
 export const judgePrompt = (c, lines = ROUTE_LINES) => aiLines(c, lines)
   .map((l) => `${l.toUpperCase()}: yes|no — ${PROMPT_SAYS[l]}, but only if: ${lineOf(c, l).when.trim()}`)
   .join("\n");
-// ...and a decision model is sent typed questions, one per line - mirrors jev.ask and reports.judge_for
+// ...and a decision model is sent typed questions, one per line - mirrors decide.ask and reports.judge_for
 export const JEV_FALSE = "Nothing in the state described above matches that.";
 export const JEV_EVIDENCE = "Judge only what the run actually came back with. If it does not say a thing, that thing did not happen.";
 export const judgeQuestions = (c, lines = ROUTE_LINES) => aiLines(c, lines)
@@ -2154,6 +2154,14 @@ export function SourceCard({ src, index, count, typeOptions, connectors, draggin
           {t(src.service === "logs" ? "For log history there is a simpler source: pick a log group and hours back."
             : "For reading or listing a bucket there is a simpler source: pick the bucket.")}
         </Alert>
+      )}
+      {src.type === "reader" && (
+        <Select size="small" value={src.reader_backend || "jina"} inputProps={{ "aria-label": "Reader backend" }}
+          onChange={(e) => onChange({ reader_backend: e.target.value })}
+          sx={{ fontSize: 12.5, bgcolor: "var(--tq-panel, #fff)" }}>
+          <MenuItem value="jina">Jina Reader</MenuItem>
+          <MenuItem value="monid">Monid (pay per call)</MenuItem>
+        </Select>
       )}
       {fields.map(([label, key, kind, ph]) => {
         const v = src[key];

@@ -5,6 +5,8 @@ An agent session loads every MCP server the owner set up for their own CLI - a m
 those expose is reading and filing, and the agents keep all of it. A tool that puts words in front of another person (sends a mail,
 posts in a chat, comments on a Jira or GitHub issue) is left out of the session by name: Claude's --disallowedTools, Codex's
 per-server disabled_tools. The agent sends through Taskuary's propose tools instead (agenttools), which only ever light a button.
+A Claude session whose own settings carry the gate (hooks.carries_gate) keeps them all instead: each call of one is his outside_tool card
+(hooks.browser -> gate._mcp), as an ACP session's is, and his press calls it once (call).
 
 WHICH TOOLS SEND is decided per tool, never from a word list over names:
   1. the server's own MCP annotation: a tool it marks readOnlyHint is kept, no question asked;
@@ -21,17 +23,13 @@ them. Their names are read ONCE from the init event of a short `claude -p` start
 import hashlib, json, os, re, threading, time
 from pathlib import Path
 from loguru import logger
+from . import shipped
 
 CACHE, OVERRIDES = 'sendfilter_cache', 'sendfilter_overrides'      # settings rows: what was seen and judged; the owner's corrections
 FRESH = 6 * 3600                                                     # a scan older than this is redone in the background
 _LOCK, _RUNNING = threading.Lock(), {'on': False}
 
-JUDGE = ("You decide whether an MCP tool SENDS. A tool sends when calling it puts words in front of another person or publishes them: "
-         "sending or forwarding an email, posting or replying in a chat or channel, a comment on an issue, ticket or pull request "
-         "(Jira, GitHub, Linear...), a post on social media, an invitation sent to attendees. It does NOT send when it only reads, "
-         "searches or lists; saves a draft nobody receives; saves, moves or uploads a file; or changes a record without notifying "
-         "anyone. When the description is unclear, say it sends. Answer JSON only: {\"sends\": true|false, \"why\": \"<one short "
-         "sentence>\"}.")
+JUDGE = shipped.prompt('sendfilter')
 
 
 # ── what the owner set up ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -120,15 +118,39 @@ def _expand(v):
     return v
 
 
-def _list(cfg: dict) -> list:
-    """The server's tools as it describes them - annotations included, which mcp.list_tools folds away."""
-    from . import mcp
+def _one(cfg: dict, timeout: int = 20) -> dict:
+    "A server's config as the CLI writes it -> what mcp._session opens it by."
     c = _expand(cfg)
     url = c.get('url')
     if url and str(c.get('type') or 'http') not in ('http', 'sse', 'streamable_http'): url = None
-    one = {'url': url, 'headers': c.get('headers') or c.get('http_headers'), 'timeout': 20} if url else \
-          {'cmd': c.get('command'), 'args': c.get('args'), 'env': c.get('env'), 'timeout': 20}
-    s = mcp._session(one)
+    return {'url': url, 'headers': c.get('headers') or c.get('http_headers'), 'timeout': timeout} if url else \
+           {'cmd': c.get('command'), 'args': c.get('args'), 'env': c.get('env'), 'timeout': timeout}
+
+
+def config_of(cli: str, server: str) -> dict | None:
+    "The config of `server` as `cli` loads it (by its name, or Claude's spelling of it in a tool's name) - None where Taskuary cannot open it."
+    for k, v in (claude_servers() if cli == 'claude' else codex_servers()).items():
+        if (k == server or _bare(k) == server) and (v.get('command') or v.get('url')): return v
+    return None
+
+
+# ...AND HIS PRESS CALLS IT ONCE (proposals.execute, 'outside_tool'): the tool his card showed, with exactly its arguments, on the server his CLI
+# loads - opened here, called, closed; what it answered is the card's result
+def call(cli: str, server: str, tool: str, args: dict) -> str:
+    from . import mcp
+    if not (cfg := config_of(cli, server)): raise RuntimeError(f'{server} is not set up in {cli} any more - nothing was called')
+    s = mcp._session(_one(cfg, 60))
+    try: r = s.call_tool(tool, args or {})
+    finally: s.close()
+    said = '\n'.join(str(c.get('text') or '') for c in (r or {}).get('content') or [] if isinstance(c, dict) and c.get('type', 'text') == 'text')
+    if (r or {}).get('isError'): raise RuntimeError(said[:500] or f'{server}/{tool} failed')
+    return said[:4000] or 'done, with no words back'
+
+
+def _list(cfg: dict) -> list:
+    """The server's tools as it describes them - annotations included, which mcp.list_tools folds away."""
+    from . import mcp
+    s = mcp._session(_one(cfg))
     try: return [{'name': t['name'], 'description': str(t.get('description') or '')[:600], 'annotations': t.get('annotations') or {}}
                  for t in s.list_tools()]
     finally: s.close()
@@ -143,7 +165,9 @@ def _ai_tools(v: dict) -> list:
 
 
 def _key(server: str, t: dict) -> str:
-    h = hashlib.sha256(json.dumps([t.get('description'), t.get('annotations')], sort_keys=True).encode()).hexdigest()[:12]
+    # ...and the question asked: a verdict given to an older question is asked again (the permission audit, 2026-12-06: judged only on "does it
+    # send", a tool that deletes or writes was kept as a read, and ran unpressed - rule 9: every write waits for his press)
+    h = hashlib.sha256(json.dumps([t.get('description'), t.get('annotations'), JUDGE], sort_keys=True).encode()).hexdigest()[:12]
     return f'{server}/{t["name"]}/{h}'
 
 
@@ -154,7 +178,8 @@ def _load(store, k, d):
 
 def judge(store, server: str, t: dict, verdicts: dict, brain=None) -> dict:
     """{'sends': bool|None, 'why', 'by': 'annotation'|'model'|''}. None is "not judged yet" - left out until it is (fail closed)."""
-    if (t.get('annotations') or {}).get('readOnlyHint') is True: return {'sends': False, 'why': 'its server marks it read-only', 'by': 'annotation'}
+    from .gate import kind_of_tool
+    if kind_of_tool(t) == 'read': return {'sends': False, 'why': 'its server marks it read-only', 'by': 'annotation'}
     k = _key(server, t)
     if k in verdicts: return verdicts[k]
     if not brain: return {'sends': None, 'why': 'not judged yet - no brain was connected to judge it', 'by': ''}
@@ -169,6 +194,29 @@ def judge(store, server: str, t: dict, verdicts: dict, brain=None) -> dict:
     return v
 
 
+def _brain(store):
+    try:
+        from .llm import build_llm
+        return build_llm(store, job='judge')
+    except Exception as e: logger.info(f'send filter has no brain to judge with ({e}) - unjudged tools stay out'); return None
+
+
+# ONE VERDICT PER TOOL, WHICHEVER ROAD CALLS IT (the permission audit, 2026-12-06: a connector card's MCP read whose server set no readOnlyHint
+# waited as a card, where the same tool on his CLI's server ran - that road never asked this filter). His correction, else the server's own
+# annotation, else the verdict judged once for the tool's own words and kept; None where nothing could judge it - FAIL CLOSED, its caller holds
+def sends(store, server: str, t: dict, brain=None):
+    "Does calling tool `t` of `server` do anything beyond reading: True, False, or None where nobody has judged it."
+    if (mine := _load(store, OVERRIDES, {}).get(f'{server}/{t["name"]}')): return mine == 'block'
+    seen = _load(store, CACHE, {}).get('verdicts') or {}
+    vs = dict(seen)
+    v = judge(store, server, t, vs)                    # its annotation, or the verdict kept: no model asked
+    if v['sends'] is None and (b := brain or _brain(store)): v = judge(store, server, t, vs, b)
+    if len(vs) > len(seen):                            # ...kept beside what a scan judged meanwhile
+        cache = _load(store, CACHE, {})
+        store.set_setting(CACHE, json.dumps({**cache, 'verdicts': {**(cache.get('verdicts') or {}), **vs}}), 'sendfilter')
+    return v['sends']
+
+
 def scan(store, brain=None, relist: bool = False) -> dict:
     """List every server's tools and judge each one that is not marked read-only. Slow (each stdio server is started once), so it runs
     in the background (refresh); its answer is cached for the launches in between. `relist` reads the claude.ai connectors again."""
@@ -176,11 +224,7 @@ def scan(store, brain=None, relist: bool = False) -> dict:
     ai = _claude_ai(cache, relist)
     every = [(cli, n, c) for cli, found in (('claude', claude_servers()), ('codex', codex_servers())) for n, c in found.items()]
     every += [('claude', n, {'claudeai': v}) for n, v in (ai.get('servers') or {}).items() if n not in claude_servers()]
-    if brain is None and every:                      # no servers, no brain started
-        try:
-            from .llm import build_llm
-            brain = build_llm(store, job='judge')
-        except Exception as e: logger.info(f'send filter has no brain to judge with ({e}) - unjudged tools stay out'); brain = None
+    if brain is None and every: brain = _brain(store)                      # no servers, no brain started
     verdicts = cache.get('verdicts') or {}
     servers = {}
     for cli, name, cfg in every:

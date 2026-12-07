@@ -39,8 +39,9 @@ def state(store, key: str) -> dict:
 def running(store, key) -> bool: return bool(key) and state(store, key).get('state') in ('running', 'cancelling')
 def at_work(store, tid) -> bool:
     """A bulk card on task `tid` whose run is under way (2026-11-17): its rows read pending until each is done, so the task read "agent waiting
-    on you" over the very press doing them - the task's state reads it at work, as any act in flight (taskstate.TaskState.key)."""
-    keys = store._rows("SELECT DISTINCT Batch FROM review WHERE TaskId=? AND Batch IS NOT NULL AND Status='pending'", (int(tid),))
+    on you" over the very press doing them - the task's state reads it at work, as any act in flight (taskstate.TaskState.key). Until the run
+    ends, its last row done too: what it does after its rows (the set's one wait, run) is the run at work, never "agent done" first."""
+    keys = store._rows("SELECT DISTINCT Batch FROM review WHERE TaskId=? AND Batch IS NOT NULL", (int(tid),))
     return any(running(store, r['Batch']) for r in keys)
 
 
@@ -62,9 +63,19 @@ def _went(out: dict) -> str:
     return ''
 
 
-def run(store, key: str, skip=(), actor: str = 'owner', wait: bool = False) -> dict:
+def unlike_drawn(store, r: dict, drawn: dict) -> bool:
+    """Is row `r` not the one his card drew (`drawn`: {card: what a single card's press sends as `shown`, text: its words as drawn})? The same
+    rule a single card's press is held to (proposals.unlike_shown), and a letter's words too - a bulk press carries no words of its own."""
+    from . import proposals
+    if not isinstance(drawn, dict): return False
+    if proposals.unlike_shown(r, drawn.get('card'), 'approve', store): return True
+    return r.get('Kind') != 'action' and 'text' in drawn and str(r.get('DraftText') or '') != str(drawn['text'] or '')
+
+
+def run(store, key: str, skip=(), actor: str = 'owner', wait: bool = False, drawn: dict = None) -> dict:
     """His one press: every waiting row of bulk card `key` done by its own road, in order, in the background (`wait`: here, for a test);
-    the rows in `skip` closed as left out. -> the run's state as it starts."""
+    the rows in `skip` closed as left out. `drawn`: {row id: what his card drew of it} - a row unlike it waits as changed (red team round 7:
+    a row rewritten by `replaces` after it was drawn went at his press). -> the run's state as it starts."""
     from . import proposals, verdicts
     # ...ONE RUN AT A TIME, however many presses (a double click, the phone and the desk): checked and marked at work as one step - two runs each
     # found the other's row in hand, counted it failed, and its agent heard the run twice, half of it "failed"
@@ -79,10 +90,12 @@ def run(store, key: str, skip=(), actor: str = 'owner', wait: bool = False) -> d
         # ...HIS PRESS IS FOR THE ROWS AS THEY READ AT THE PRESS (locked rule 2, round 5): each was read again at its own turn, so its agent
         # could rewrite who a row not yet sent goes to, or what it says, after the press. A row that differs then is not done
         shown = {r['ReviewId']: pressed(r) for r in todo}
+        # ...and HIS PRESS IS FOR THE ROWS AS HIS CARD DREW THEM (red team round 7): one changed between the draw and the press is not his
+        stale = {r['ReviewId'] for r in todo if unlike_drawn(store, r, (drawn or {}).get(str(r['ReviewId'])))}
         st = {**state(store, key), 'key': key, 'tid': tid, 'total': len(todo), 'done': 0, 'failed': 0, 'left': 0, 'state': 'running', 'rows': {}, 'at': time.time(), 'boot': BOOT}
         _save(store, st)
     def go():
-        tok = verdicts.QUIET.set(True)
+        tok, sent = verdicts.QUIET.set(True), []
         try:
             for r in todo:
                 if state(store, key).get('state') == 'cancelling': break
@@ -93,7 +106,9 @@ def run(store, key: str, skip=(), actor: str = 'owner', wait: bool = False) -> d
                         st['rows'][str(rid)], st['left'] = 'left', st['left'] + 1
                     else:
                         now = store.get_review(rid) or r         # ...as it stands (its delivery state too), and only if it is what he pressed
-                        why = CHANGED if pressed(now) != shown[rid] else _went(verdicts.decide(store, now, YES, actor=actor))
+                        out = {} if rid in stale or pressed(now) != shown[rid] else verdicts.decide(store, now, YES, actor=actor)
+                        why = _went(out) if out else CHANGED
+                        if not why and now.get('Kind') != 'action': sent.append(now)
                         st['rows'][str(rid)] = why or 'ok'
                         st['done' if not why else 'failed'] += 1
                 except Exception as e:
@@ -103,6 +118,14 @@ def run(store, key: str, skip=(), actor: str = 'owner', wait: bool = False) -> d
                 _save(store, st)
         finally:
             verdicts.QUIET.reset(tok)
+            # ...ONE WAIT FOR THE SET, judged once off its words (walk 28, K1: a watch per row, 8 judgements, and the header, the rail and the
+            # store each named a different one of the 8): whoever of them answers, the task hears it. Judged HERE, while the run still reads at
+            # work (walk 32: the header read "agent done", then "waiting for their input" 4 s later, when a judge in the background armed it)
+            if sent:
+                from . import asks, outbound
+                to = lambda r: (lambda x: [x] if isinstance(x, str) else list(x or []))(outbound.review_envelope(store, store.get_review(r['ReviewId']) or r).get('to'))
+                try: asks.watch_reply(store, sent[0], sent[0].get('DraftText'), to=[a for r in sent for a in to(r)], bg=False)
+                except Exception as e: logger.warning(f'batch {key}: the reply watch did not start - {e}')
             st['state'] = 'stopped' if state(store, key).get('state') == 'cancelling' else 'finished'
             _save(store, st)
             try: told(store, key, st, actor)
@@ -120,18 +143,24 @@ def cancel(store, key: str) -> dict:
 
 
 def summary(store, key: str, st: dict) -> str:
-    "The run in words for its agent: what went, what failed and why, what he left out, what a cancel left waiting."
-    from . import cardqueue
-    rs = {str(r['ReviewId']): r for r in rows(store, key)}
-    what = lambda rid: cardqueue.what(store, {'rids': [int(rid)], 'rows': [rs[rid]]}) if rid in rs else f'rv{rid}'
+    """The run in words for its agent: what went, what failed and why, what he left out, what a cancel left waiting - each row that did not go
+    in its own card's sentence (card.view_set: the words the bulk card draws beside it)."""
+    from . import card
+    vs = {str(k): v for k, v in card.view_set(store, rows(store, key))['rows'].items()}
     bad = [(rid, why) for rid, why in st.get('rows', {}).items() if why not in ('ok', 'left')]
-    # ...a send that did not go still waits on the card for his press, as a single card's does (general.NOT_GONE); an act that failed is off it
-    again = [rid for rid, _ in bad if rid in rs and rs[rid]['Status'] == 'pending']
-    rest = [r for r in rs.values() if r['Status'] == 'pending' and str(r['ReviewId']) not in st.get('rows', {})]
+    # ...a send that did not go still waits on the card for his press, as a single card's does (card.press_failed); an act that failed is off it
+    again = [rid for rid, _ in bad if vs.get(rid, {}).get('state') == 'pending']
+    rest = [rid for rid, v in vs.items() if v['state'] == 'pending' and rid not in st.get('rows', {})]
     return (f"The owner pressed the bulk card ({st.get('total', 0)} items): {st.get('done', 0)} done, {st.get('failed', 0)} failed, {st.get('left', 0)} left out by them"
             + (f", {len(rest)} not run - they stopped it" if st.get('state') == 'stopped' and rest else '') + '.'
-            + (' Failed: ' + '; '.join(f'rv{rid} ({what(rid)}): {why}' for rid, why in bad[:20]) + ('…' if len(bad) > 20 else '') + '.' if bad else '')
+            + (' Failed: ' + ' '.join(_said(vs.get(rid), why) for rid, why in bad[:20]) + ('…' if len(bad) > 20 else '') if bad else '')
             + (f' Did not go and still on the card for their press: {len(again)}.' if again else ''))
+
+
+def _said(v: dict | None, why: str) -> str:
+    "A row that did not go: its card's sentence - and why, where the card still waits with no error of its own (a row changed after his press)."
+    if not v: return f'an item no longer on it: {why}.'
+    return v['words'] if v['error'] or v['state'] != 'pending' else f"{v['words'].rstrip('.')} - {why}."
 
 
 def told(store, key: str, st: dict, actor: str = 'owner') -> str:
@@ -143,8 +172,10 @@ def told(store, key: str, st: dict, actor: str = 'owner') -> str:
     if not st.get('tid'): return ''
     # ...WOKEN ONLY WHERE SOMETHING FAILED OR ITS CARD NAMES A NEXT STEP (the owner, 2026-11-25: his approval "sends it without further
     # triggering the agent unless it fails of course or there are next steps") - general.approved's rule; else it is said in its next turn
-    from . import card, events
+    from . import card, events, presswait
     rs = rows(store, key)
+    # ...and a run a call of its agent waits on is that call's answer, its rows' events (agenttools.held): said, never a wake
+    if any(presswait.holding(r['ReviewId']) for r in rs): return ''
     if not any(v not in ('ok', 'left') for v in st.get('rows', {}).values()) and not any(card.carries_on(r, store) for r in rs):
         events.note(store, int(st['tid']), summary(store, key, st)); return ''
     return general.to_agent(store, st['tid'], summary(store, key, st), actor, heard=heard)

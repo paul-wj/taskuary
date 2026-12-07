@@ -8,9 +8,10 @@ import json, time, unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from taskuary import agenttools, events, general, proposals, shellgate as sg, terminal as term, verdicts
+from taskuary import agenttools, card, events, general, proposals, shellgate as sg, terminal as term, turnend, verdicts
 from taskuary.store import MemoryStore, task_ref
-from taskuary.testing import Factory
+from taskuary.testing import Factory, ran_by
+from tests.waiting import until, stays
 
 
 def next_turn(s, tid) -> str: return events.take(s, tid)[0]      # what the agent's next turn is told
@@ -40,17 +41,6 @@ class WhatAnAgentMayAsk(unittest.TestCase):
         want = {'action': 'comment_issue', 'body': 'Fixed in the next release.'}
         self.assertEqual(agenttools.proposal_of({**ask, 'task_id': 4}), want)
         self.assertEqual(proposals.parse(f'{proposals.MARK} {json.dumps(ask)}'), [want])
-
-    def test_a_skill_that_could_never_be_saved_is_refused_to_the_agent_at_once(self):
-        # the recorded walk, 2026-11-10: queued with nothing but one line, it failed only at the owner's Approve - the agent,
-        # long gone, never heard; refused at the door, the agent writes it again itself
-        with self.assertRaisesRegex(ValueError, 'how the job is done'):
-            agenttools.proposal_of({'action': 'save_skill', 'slug': 'vendor-review', 'text': 'Read the export first.', 'why': 'w'})
-        with self.assertRaisesRegex(ValueError, 'needs a `description:` line'):
-            agenttools.proposal_of({'action': 'save_skill', 'slug': 'vendor-review', 'text': '', 'why': 'w'})
-        ok = agenttools.proposal_of({'action': 'save_skill', 'slug': 'vendor-review', 'why': 'w',
-                                     'text': '---\nname: vendor-review\ndescription: Review a vendor tool. Use when one is up for renewal.\n---\nRead the export first.'})
-        self.assertEqual(ok['action'], 'save_skill')
 
 
 class Acts(unittest.TestCase):
@@ -85,14 +75,14 @@ class EveryPressOfTheOwnersIsSaidInWords(Acts):
 
     def test_the_x_on_a_turn_is_one_press_whatever_agent_works_it(self):
         # ...a general chat's turn stopped read "cancelled" as a failure, a coding one's nothing at all (the side-by-side walk, 2026-11-11)
-        chat = SimpleNamespace(stop=lambda: True); general.STOPPED_AT.clear()      # ...each test's task numbers start again at 1
-        with mock.patch.object(general, 'session_for', return_value=chat): self.assertTrue(general.stop_turn(self.s, self.tid))
-        general.STOPPED_AT.clear()                     # ...another turn, on another agent: its own stop (a stop is heard once a turn)
-        with mock.patch.object(general, 'session_for', return_value=None), mock.patch.object(term, 'cancel_turn', return_value=True):
-            self.assertTrue(general.stop_turn(self.s, self.tid))
-        general.STOPPED_AT.clear()
-        with mock.patch.object(general, 'session_for', return_value=None), mock.patch.object(term, 'cancel_turn', return_value=False):
-            self.assertFalse(general.stop_turn(self.s, self.tid), 'nothing at work: nothing stopped, nothing said')
+        chat = SimpleNamespace(stop=lambda: True); turnend.STOPPED_AT.clear()      # ...each test's task numbers start again at 1
+        with mock.patch.object(general, 'session_for', return_value=chat): self.assertTrue(turnend.stop(self.s, self.tid))
+        turnend.STOPPED_AT.clear()                     # ...another turn, on another agent: its own stop (a stop is heard once a turn)
+        with mock.patch.object(general, 'session_for', return_value=None), mock.patch.object(turnend, '_cancel', return_value=True):
+            self.assertTrue(turnend.stop(self.s, self.tid))
+        turnend.STOPPED_AT.clear()
+        with mock.patch.object(general, 'session_for', return_value=None), mock.patch.object(turnend, '_cancel', return_value=False):
+            self.assertFalse(turnend.stop(self.s, self.tid), 'nothing at work: nothing stopped, nothing said')
         self.assertEqual(self.lines(), ['You stopped the agent.', 'You stopped the agent.'])
 
     def test_a_stopped_turn_is_a_turn_in_the_chat(self):
@@ -100,7 +90,7 @@ class EveryPressOfTheOwnersIsSaidInWords(Acts):
         # head, where a coding chat keeps "AGENT · ran 1s" - the turn stands, ended at the stop, between his line and the press
         self.s.add_comment(self.tid, 'owner', general.USER_TYPE, 'Start the draft for Paula Vance')
         self.s._exec("UPDATE comment SET CreatedAt='2000-01-01 00:00:00' WHERE TaskId=?", (self.tid,))
-        with mock.patch.object(general, 'session_for', return_value=SimpleNamespace(stop=lambda: True)): general.stop_turn(self.s, self.tid)
+        with mock.patch.object(general, 'session_for', return_value=SimpleNamespace(stop=lambda: True)): turnend.stop(self.s, self.tid)
         shown = [(m['role'], bool(m.get('press'))) for m in general.shown_history(self.s, self.tid)]
         self.assertEqual(shown[-3:], [('user', False), ('assistant', False), ('user', True)])
 
@@ -116,7 +106,7 @@ class EveryPressOfTheOwnersIsSaidInWords(Acts):
         self.assertEqual(self.lines(), [], 'the pressed card says it - no line of its own beside it')
         self.answered()
         self.assertEqual(next_turn(self.s, self.tid).count(f"Card rv{q['reviewId']} "), 2, 'raised, then done - each once, by its card')
-        self.assertIn('he approved it - it was done', next_turn(self.s, self.tid))
+        self.assertIn(card.view(self.s, self.s.get_review(q['reviewId']))['words'], next_turn(self.s, self.tid))
 
     def test_a_pull_request_opened_or_a_push_made_by_their_own_press_says_what_it_was(self):
         "The task's own Publish (server /land) writes ci's rows in the owner's name: with no phrase they read \"You pr opened.\"."
@@ -124,35 +114,38 @@ class EveryPressOfTheOwnersIsSaidInWords(Acts):
         self.s.audit('task', self.tid, 'pushed_direct', 'owner', detail={'repo': 'northwind/ledger', 'base': 'main', 'sha': 'abc1234def', 'commits': 2})
         self.assertEqual(self.lines(), ['You opened draft pull request northwind/ledger#12.', 'You pushed 2 commits straight onto main (abc1234).'])
 
+    def test_a_pull_request_his_card_opened_is_said_by_that_card_never_again_as_a_line(self):
+        """Walk 28 (G1): "✓ Opened the pull request" on the card, then "You opened draft pull request northwind/ledger#7." under it. The PR his
+        card's press opened is that card's act: no line besides, and its agent hears it as the card's event, as any card's press."""
+        from taskuary import ci, github, landing
+        plan = {'repo': 'northwind/ledger', 'branch': 'fix-rounding', 'base': 'main', 'title': 'Fix rounding', 'cwd': '.'}
+        with mock.patch.object(landing, '_push_as_agent', return_value=(0, '', '')), mock.patch.object(ci, '_conn', return_value={'Secret': 'x'}), \
+             mock.patch.object(github, 'open_pr', return_value={'number': 7, 'url': 'https://github.example/northwind/ledger/pull/7'}), \
+             mock.patch.object(ci, '_save_pr'):
+            ci.push_and_open(self.s, self.tid, plan, 'body', 'owner', review=41)
+            self.assertEqual(self.lines(), [], 'said by its card only')
+            ci.push_and_open(self.s, self.tid, plan, 'body', 'owner')          # ...the task's own Publish, no card: its line, as before
+        self.assertEqual(self.lines(), ['You opened draft pull request northwind/ledger#7.'])
+
     def test_their_own_typed_line_and_a_close_out_that_went_are_no_line_of_their_own(self):
         from taskuary import waitroom
         with mock.patch.object(waitroom, 'deliver', return_value={'delivered': 0, 'state': 'held'}): waitroom.add(self.s, self.tid, 'also check the Spendly export', 'owner')
         proposals.closed_out(self.s, self.tid, 'owner', 'Closed out.')
         self.assertEqual(self.lines(), [], 'the note is their bubble, and the close-out card says it went')
 
-    def test_no_press_the_app_itself_writes_is_left_to_its_bare_name(self):
-        "Every task audit row written in the owner's name, read off the source: a phrase (PRESSES) or said elsewhere (QUIET) - never neither."
-        import re
-        from pathlib import Path
-        rows = re.compile(r"audit\('task',[^,]+,\s*'([a-z_\-]+)',\s*(?:ACTOR|'owner'|'you')\b")
-        bare = sorted({a for fn in Path(general.__file__).parent.glob('*.py') if fn.name not in ('remote_assistant.py', 'devphone.py')
-                       for a in rows.findall(fn.read_text(encoding='utf-8')) if a not in general.PRESSES and a not in general.QUIET})
-        self.assertEqual(bare, [])
-
 
 
 class AMarkThatWasRefusedIsHeard(Acts):
     """A mark in an answer is read once its turn is over, so nothing answers the agent that wrote it. A refused one was a line on the task
     it never saw - under an answer reading "Proposed - it waits on the task for your yes" (the stress round, 2026-11-10)."""
-    MARK = proposals.MARK + ' ' + json.dumps({'action': 'save_skill', 'slug': 'refunds', 'text': '# Refunds\nwhen: a customer asks for a refund\nsteps: check the order, then refund it'})
-    WHY = 'save_skill is not permitted - ' + proposals.switch_off('playbooks_enabled')
-    def answered(self): super().answered(); self.s.set_setting('playbooks_enabled', '0', 'owner')
+    MARK = proposals.MARK + ' ' + json.dumps({'action': 'run_tool', 'type': 'jira_comment', 'item': 'NW-12'})
+    WHY = proposals.validate(None, {'action': 'run_tool', 'type': 'jira_comment', 'item': 'NW-12'})[1]
 
     def test_its_reason_goes_back_to_the_caller_and_into_the_agents_next_turn(self):
         self.answered(); miss = []
         self.assertEqual(proposals.collect(self.s, self.tid, f'The fix is in. {self.MARK}', 'assistant', miss), [])
         self.assertEqual(miss, [self.WHY])
-        self.assertEqual(proposals.unheard(self.s, self.tid), [('save_skill', self.WHY)])
+        self.assertEqual(proposals.unheard(self.s, self.tid), [('run_tool', self.WHY)])
         self.assertIn(proposals.refusal_line(self.WHY), next_turn(self.s, self.tid))
 
     def test_one_the_tool_already_answered_is_not_said_again(self):
@@ -218,22 +211,21 @@ class APressThatFailed(Acts):
         ses = SimpleNamespace(send_prompt=lambda text, **kw: told.append(text))
         with mock.patch.object(general, 'start_session', return_value=ses), mock.patch.object(general, 'handles', return_value=True):
             self.fail(rv)
-            end = time.time() + 5
-            while not told and time.time() < end: time.sleep(.01)
+            until(lambda: told, 5)
         self.assertEqual(told, [''], 'woken with no words of its own: its turn is told the events')
         said = next_turn(self.s, self.tid)
-        self.assertIn(f"Card rv{rv['ReviewId']}", said); self.assertIn('it failed (', said); self.assertIn('the token may not comment', said)
+        self.assertIn(f"Card rv{rv['ReviewId']}", said); self.assertIn(card.view(self.s, self.s.get_review(rv['ReviewId']))['words'], said); self.assertIn('the token may not comment', said)
 
     def test_where_no_agent_could_be_told_it_is_said_with_the_owners_next_line(self):
         self.answered(); rv = self.action({'action': 'comment_issue', 'body': 'Fixed.'})
         with mock.patch.object(general, 'to_agent', return_value=''): self.fail(rv)
         did = next_turn(self.s, self.tid)
-        self.assertIn(f"rv{rv['ReviewId']}", did); self.assertIn('nothing of it was done', did); self.assertIn('the token may not comment', did)
+        self.assertIn(f"rv{rv['ReviewId']}", did); self.assertIn(card.view(self.s, self.s.get_review(rv['ReviewId']))['words'], did); self.assertIn('the token may not comment', did)
 
     def test_a_held_step_that_failed_says_so_on_its_row(self):
         sg.check(self.s, self.tid, 'run1', 'git push origin fix-export', 'Bash', HELD)
         [rv] = self.s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (self.tid,))
-        run = mock.patch.object(sg.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=1, stdout='', stderr='remote: Permission to northwind/ledger denied'))
+        run = ran_by(lambda *a, **k: SimpleNamespace(returncode=1, stdout='', stderr='remote: Permission to northwind/ledger denied'))
         with mock.patch.object(sg.os.path, 'isdir', lambda p: p == HELD), run:
             self.assertFalse(verdicts.decide(self.s, rv, 'approve')['ok'])
         self.assertIn('Permission to northwind/ledger denied', self.s.get_review(rv['ReviewId'])['ActError'])
@@ -270,8 +262,8 @@ class APressARestartCut(Acts):
         self.answered(); rv = self.action({'action': 'comment_issue', 'body': 'Fixed.'})
         self.cut(rv)
         did = next_turn(self.s, self.tid)
-        self.assertIn(f"rv{rv['ReviewId']}", did); self.assertIn('it may have been done', did)
-        self.assertNotIn('nothing of it was done', did)
+        self.assertIn(f"rv{rv['ReviewId']}", did); self.assertIn(card.view(self.s, self.s.get_review(rv['ReviewId']))['words'], did)
+        self.assertNotIn('Nothing of', did)
 
     def test_a_press_that_finished_before_the_restart_is_not_cut(self):
         rv = self.action({'action': 'comment_issue', 'body': 'Fixed.'})
@@ -289,12 +281,13 @@ class AnApprovedHeldStepWakesItsAgent(Acts):
 
     def press(self, verb, told):
         ses = SimpleNamespace(send_prompt=lambda text, **kw: told.append((text, kw)))
-        run = mock.patch.object(sg.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=0, stdout=SAID, stderr=''))
+        run = ran_by(lambda *a, **k: SimpleNamespace(returncode=0, stdout=SAID, stderr=''))
         with mock.patch('taskuary.workerstate._live', return_value=None), mock.patch.object(sg.os.path, 'isdir', lambda p: p == HELD), run, \
              mock.patch.object(general, 'start_session', return_value=ses), mock.patch.object(general, 'handles', return_value=True):
             self.assertTrue(verdicts.decide(self.s, self.rv, verb)['ok'])
-            end = time.time() + (5 if verb == 'approve' else .3)
-            while not told and time.time() < end: time.sleep(.01)
+            # ...a yes ends with its agent told, or the task saying nobody was; a no wakes nobody (a bounded look)
+            if verb == 'approve': until(lambda: told or any('No agent is running' in n for n in self.notes()), 5)
+            else: stays(lambda: not told, .3)
 
     def notes(self): return [c['Body'] for c in self.s.list_comments(self.tid, internal=True) if c.get('Actor') == 'taskuary']
 
@@ -357,7 +350,7 @@ class APartThatIsAnotherJob(Acts):
         self.assertEqual(([i['id'] for i in self.s.task_checklist(new)], [i['id'] for i in self.s.task_checklist(self.tid)]), (['b2'], ['a1']))
         self.assertEqual(self.s.get_task(new)['Title'], 'Renew the parking permits')
         self.answered()
-        self.assertEqual(next_turn(self.s, self.tid).count('he approved it - it was done'), 1, 'its agent hears the press - once, by its card')
+        self.assertEqual(next_turn(self.s, self.tid).count(card.view(self.s, self.s.get_review(rv['ReviewId']))['words']), 1, 'its agent hears the press - once, by its card')
 
     def test_a_part_an_open_task_already_is_goes_there_and_its_agent_is_told(self):
         """The owner's live app, 2026-11-18: a chat had made a coding task for adding a daily rate to the bed boards; the next day an agent
@@ -456,12 +449,12 @@ def test_a_yes_its_agent_was_handed_is_said_once_not_again_under_what_the_owner_
     s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'Set up the post - press Approve, then I share its link with Erin.')
     told, kept = [], s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'DraftText': '{}', 'Reason': 'post it',
                                    'NextStep': 'share its link with Erin'})
-    time.sleep(1.1)
+    time.sleep(1.1)                                         # the sleep is the point: the press is stamped a whole second after its card
     s.decide_review(kept, 'approved', '{}', 'owner')
     with mock.patch.object(general, 'to_agent', side_effect=lambda st, t, said, actor='owner', heard=None, **kw: told.append(said) or (heard and heard('told')) or 'told'):
         assert general.approved(s, tid, 'Approve', 'post - {"url": "https://social.example/p/1"}', review=kept) == 'told'
     assert told == [''], 'the wake carries no words of its own'
-    assert events.take(s, tid)[0].count('he approved it - it was done') == 1, 'said once, by its card'
+    assert events.take(s, tid)[0].count(card.view(s, s.get_review(kept))['words']) == 1, 'said once, by its card'
 
 
 # HIS FILE ON A CARD IS HIS PRESS (a walk, 2026-11-18): the bar's Attach put the owner's sheet on the agent's reply draft, he typed a line, the
@@ -495,11 +488,11 @@ def test_a_press_with_nothing_after_it_never_wakes_its_agent_and_is_said_once_in
     s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'Drafted the reply to Gail.')
     s.add_comment(tid, 'assistant', general.SUMMARY_TYPE, json.dumps({'did': 'Drafted the reply to Gail.'}))
     kept = s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'DraftText': '{}', 'Reason': 'reply'})
-    time.sleep(1.1); s.decide_review(kept, 'approved', '{}', 'owner')
+    time.sleep(1.1); s.decide_review(kept, 'approved', '{}', 'owner')   # the sleep is the point: the press is stamped a whole second after its card
     with mock.patch.object(general, 'to_agent') as to:
         assert general.approved(s, tid, 'Send', 'reply to gail@northwind.example', review=kept) == ''
     to.assert_not_called()
-    assert events.take(s, tid)[0].count('he approved it') == 1, 'said once, in what its next turn is told'
+    assert events.take(s, tid)[0].count(card.view(s, s.get_review(kept))['words']) == 1, 'said once, in what its next turn is told'
 
 
 def test_try_again_is_a_press_its_agent_hears_never_his_own_line():

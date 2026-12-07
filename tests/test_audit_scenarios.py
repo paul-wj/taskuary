@@ -9,7 +9,7 @@ import pytest
 
 import audit_scenarios as A
 
-pytestmark = pytest.mark.acp            # the stand-in adapter is this suite's own (conftest.no_real_acp_adapters)
+pytestmark = [pytest.mark.acp, pytest.mark.timeout(300)]   # each scenario drives every backend (~30s); the stand-in adapter is this suite's own (conftest.no_real_acp_adapters)
 
 
 def test_the_director_stays_in_its_own_test_home(tmp_path, monkeypatch):
@@ -29,7 +29,7 @@ OPEN = {}
 # j (answered outside) is left out: it raced on CI only (2026-11-20) and the corpus still holds it for tools/eval
 @pytest.mark.parametrize('backend', A.BACKENDS)
 @pytest.mark.parametrize('name', sorted(set(A.SCENARIOS) - {'j'}))
-def test_scenario(name, backend, tmp_path, monkeypatch):
+def test_scenario(name, backend, tmp_path, monkeypatch, request):
     if not A.runs_on(name, backend): pytest.skip(f'{name} is not a {backend} shape')
     try:
         with A.world(backend, tmp_path, monkeypatch) as r: A.SCENARIOS[name](r)

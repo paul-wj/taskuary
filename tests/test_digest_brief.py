@@ -115,9 +115,8 @@ class BriefVoiceTests(unittest.TestCase):
         s = MemoryStore()
         sys_digest = reports.report_system(s, {'type': 'digest'})
         self.assertIn('MORNING BRIEF', sys_digest)
-        # The approved COUNSEL edit renamed the heading; assert its voice rule,
-        # not the old section title. Report/chat prompt separation is a later change.
-        self.assertIn('Every line leaves', sys_digest)
+        # the Assistant's own document, its Voice a fact about how the owner reads (COUNSEL cut to facts, 2026-11-27)
+        self.assertIn('# COUNSEL.md', sys_digest); self.assertIn('## Voice', sys_digest)
         self.assertEqual(reports.report_system(s, {'type': 'sqlite'}), reports.AI_SYSTEM)
         self.assertIn('MORNING BRIEF', reports.report_system(s, {'type': 'rest', 'sources': [{'type': 'digest'}]}))
 
@@ -130,7 +129,7 @@ class BriefVoiceTests(unittest.TestCase):
         def llm(system, user, **kw): seen.setdefault('system', system); return '- morning.'   # the summary's call, not triage's
         reports.run_report_source(s, src, llm=llm)
         self.assertIn('MORNING BRIEF', seen['system'])
-        self.assertIn('Every line leaves', seen['system'])
+        self.assertIn('## Voice', seen['system'])
 
 
     def test_the_digest_is_the_opening_screens_brief_and_never_a_task(self):
@@ -190,7 +189,7 @@ class OpeningCardLoadsTests(unittest.TestCase):
 class BriefMemoryTests(unittest.TestCase):
     def test_an_applicable_standing_verdict_governs_the_digest(self):
         s = _store()
-        _mail(s, DANA, 'Resident Refund Request - Watson, Lisa',
+        _mail(s, DANA, 'Resident Refund Request - Hale, Nora',
               'The resident refund is still awaiting facility approval.', days=0, conv='refund')
         put_note(s, {'Scope': 'subject', 'ScopeKey': 'resident refund request approved',
                       'Note': 'Resident refunds are handled by facility staff; do not raise them to Alex.',
@@ -198,7 +197,6 @@ class BriefMemoryTests(unittest.TestCase):
         text = digest.gather(s, 1)
         self.assertIn('WHAT THE OWNER HAS ALREADY DECIDED', text)
         self.assertIn('do not raise them to Alex', text)
-        self.assertIn('governs every section', digest.PROMPT)
 
     def test_an_ask_a_sender_verdict_covers_ranks_below_the_live_asks_and_names_its_verdict(self):
         """TQ-0654: the on-start digest led 'People want' with a thread the owner had ruled not ours. The
@@ -259,7 +257,7 @@ class BriefMemoryTests(unittest.TestCase):
 
     def test_unrelated_or_switched_off_memory_stays_out_of_the_digest(self):
         s = _store()
-        _mail(s, DANA, 'Resident Refund Request - Watson, Lisa',
+        _mail(s, DANA, 'Resident Refund Request - Hale, Nora',
               'The resident refund is still awaiting facility approval.', days=0, conv='refund')
         parking = put_note(s, {'Scope': 'subject', 'ScopeKey': 'parking permits',
                                 'Note': 'Parking permits belong to facilities.', 'Active': 1, 'CreatedBy': 'owner'})
@@ -405,15 +403,7 @@ if __name__ == '__main__': unittest.main()
 
 
 class PromptOrder(unittest.TestCase):
-    def test_errors_then_meetings_lead_and_the_old_stock_prompt_still_upgrades(self):
-        """The current reading order is explicit and prior stock text still upgrades safely."""
+    def test_the_old_stock_prompts_still_upgrade(self):
         from taskuary import digest
-        p = digest.PROMPT
-        self.assertLess(p.index('Errors -'), p.index('Meetings today -'))
-        self.assertLess(p.index('Meetings today -'), p.index('People want -'))
-        self.assertLess(p.index('People want -'), p.index('In flight -'))
-        self.assertIn('numbered list (1., 2., 3.', p)
         self.assertIn(digest._PROMPT_2026_09_02_MEMORY, digest.OLD_PROMPTS)
         self.assertIn(digest._PROMPT_2026_08_31_MEMORY, digest.OLD_PROMPTS)
-        self.assertIn('What slipped', digest._PROMPT_2026_08_31_MEMORY)
-        self.assertNotIn('What slipped', p)

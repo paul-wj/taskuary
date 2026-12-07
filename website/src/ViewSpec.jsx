@@ -4,8 +4,8 @@
 // Its buttons are never the page's own (data-tq-view-skip): the reader that lights one never finds this copy instead.
 // A VIEW IS DRAWN, NEVER ITS JSON (the owner, 2026-11-15): a spec the page cannot read is no view (viewSpec.viewOf - it stays a step), and one
 // that throws while drawing says so in a line - a view never takes the chat down with it.
-import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useTableFit } from "./tableFit.js";
+import React, { Suspense, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { markNums, useTableFit } from "./tableFit.js";
 import { Button, MenuItem, Slider, Switch, TextField } from "@mui/material";
 import PickedIcon from "@mui/icons-material/CheckRounded";
 import PlanDone from "@mui/icons-material/CheckBoxRounded";
@@ -24,12 +24,12 @@ import "./diffView.css";
 import "./viewSpec.css";
 import { Bars, Line, PieBody, Stacked } from "./dashboard/charts.jsx";
 import { Md } from "./md.jsx";
-import { fmtNum, numOf, places, reportShape } from "./reportRows.js";
+import { fmtNum, isCode, numOf, places, reportShape } from "./reportRows.js";
 import { run as pageRun } from "./pageView.js";
 import { openAppLink } from "./appLinks.js";
 import api from "./api.js";
 import Artifact from "./Artifact.jsx";
-import { asks, buttonOf, colName, columnsOf, evalExpr, fillIn, fmtAs, labels, placesOf } from "./viewSpec.js";
+import { asks, buttonOf, colName, columnsOf, evalExpr, fillIn, flowBox, fmtAs, labels, placesOf, plotBox } from "./viewSpec.js";
 import { overlap, rangeLabel, ticksOf, timeLabel } from "./availability.js";
 
 // ── A VIEW HE CAN WORK WITH (after json-render's state and actions): its values (the spec's `state`), moved by its controls on his screen
@@ -61,19 +61,30 @@ const withSym = (raw, n) => { const m = typeof raw === "string" && raw.trim().ma
 function Table({ columns, rows }) {
   const names = useMemo(() => labels(columns), [columns]), fmts = useMemo(() => columns.map((c) => c.format || null), [columns]);
   const objs = useMemo(() => rows.map((r) => Object.fromEntries(names.map((c, i) => [c, r[i]]))), [names, rows]);
-  const nums = useMemo(() => new Set([...reportShape(objs).nums, ...names.filter((c, i) => fmts[i] && objs.every((r) => r[c] == null || numOf(r[c]) !== null))]), [objs, names, fmts]);
+  // ...a column of codes (reportRows.isCode) is no measure: written as it is, never grouped, unless the agent named its format
+  const nums = useMemo(() => new Set([...reportShape(objs).nums.filter((c) => !isCode(objs, c)), ...names.filter((c, i) => fmts[i] && objs.every((r) => r[c] == null || numOf(r[c]) !== null))]), [objs, names, fmts]);
   const p = useMemo(() => Object.fromEntries(names.map((c, i) => [c, fmts[i] ? placesOf(objs.map((r) => numOf(r[c])), fmts[i]) : places(objs, c)])), [names, objs, fmts]);
   // ...and a cell written with its money's symbol keeps it (round 4, 2026-11-22: "$1,234" read as a number drew as "1,234" - the price lost its "$")
   const show = (r, c, i) => (r[c] == null ? "" : !nums.has(c) ? String(r[c]) : fmts[i] ? fmtAs(numOf(r[c]), fmts[i], p[c]) : withSym(r[c], fmtNum(numOf(r[c]), p[c])));
-  // ...A TABLE WIDER THAN THE TURN'S COLUMN TAKES THE ROOM ITS COLUMNS NEED (the owner, 2026-11-23: "if it requires full page it can"), by the
-  // one rule every table fits by (tableFit.js)
-  const ref = useRef(null);
-  useTableFit(ref, [names, objs]);
-  return <div className="tq-view-table" ref={ref}><table>
+  return <TableBox deps={[names, objs]}>
     <thead><tr>{names.map((c) => <th key={c} scope="col" className={nums.has(c) ? "n" : ""}>{c}</th>)}</tr></thead>
     <tbody>{objs.map((r, j) => <tr key={j}>{names.map((c, i) => <td key={c} className={nums.has(c) ? "n" : ""} title={show(r, c, i)}>{show(r, c, i)}</td>)}</tr>)}</tbody>
-  </table></div>;
+  </TableBox>;
 }
+// ...A TABLE WIDER THAN ITS CARD KEEPS ITS COLUMNS AND SCROLLS INSIDE IT (the owner, 2026-12-05: "this should never go off the screen"), by the
+// one rule every table fits by (tableFit.js); `mark` sets what its drawn cells say of themselves
+function TableBox({ deps, mark = null, children }) {
+  const ref = useRef(null);
+  useTableFit(ref, deps);
+  useLayoutEffect(() => { const t = ref.current?.querySelector("table"); if (mark && t) mark(t); }, deps);    // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className="tq-view-table" ref={ref}><table>{children}</table></div>;
+}
+// ...AND A TABLE IN AN AGENT'S WORDS (md.jsx, the walk 2026-12-05: written as markdown it drew as a grid unlike its `show` table): the same frame,
+// card and box, its numbers right-aligned as here, its cells the words' own - a link in one stays a link
+export const WordsTable = ({ children }) => (
+  <Artifact as="section" className="tq-dash tq-view" data-tq-view="" aria-label="A table from the agent">
+    <div className="tq-view-el" data-tq-view-el="table"><section className="tq-view-card flush"><TableBox deps={[children]} mark={markNums}>{children}</TableBox></section></div>
+  </Artifact>);
 
 // ...its cells worked out against the view's values and their own row's columns (lower case, _ for a space: viewSpec.colName)
 function TableNow({ columns, rows }) {
@@ -157,7 +168,7 @@ function Availability({ p: now, id }) {
   const [p, setP] = useState(from || now), kept = useRef(null);
   useEffect(() => { if (p === now) return undefined; let b = 0; const a = requestAnimationFrame(() => { b = requestAnimationFrame(() => setP(now)); });
     return () => { cancelAnimationFrame(a); cancelAnimationFrame(b); }; }, [now]);
-  const o = useMemo(() => overlap(p.people, p.minutes), [p.people, p.minutes]), b = o.best;
+  const bk = useView().booked, o = useMemo(() => overlap(p.people, p.minutes, bk), [p.people, p.minutes, bk]), b = o.best;
   if (from && !kept.current) kept.current = new Set(o.rows.flatMap((r) => Object.entries(r.days).flatMap(([d, rs]) => rs.map((_, j) => `${r.name}:${d}:${j}`))));
   const stays = (k) => (kept.current?.has(k) ? " kept" : "");
   const nd = o.days.length || 1, span = o.hi - o.lo, di = Object.fromEntries(o.days.map((d, i) => [d.day, i]));
@@ -168,7 +179,7 @@ function Availability({ p: now, id }) {
   const band = b || was.current, said = (r) => Object.entries(r.days).map(([d, rs]) => `${o.days[di[d]].label} ${rs.map(([a, z]) => rangeLabel(a, z)).join(", ")}`).join("; ");
   return <div className="tq-avl" data-tq-availability="" data-best={b ? `${b.day} ${b.from}-${b.to} ${b.n}/${o.total}` : ""}>
     <div className="tq-avl-best" role="status">
-      <div><span className="lbl">{b ? "Best time" : "No shared time yet"}</span>
+      <div><span className="lbl">{b?.booked ? "The invite's time" : b ? "Best time" : "No shared time yet"}</span>
         <span className="when">{b ? `${b.label} · ${rangeLabel(b.from, b.to)}` : `${replied} of ${o.total} replied`}</span></div>
       {b && <div className="fit" aria-label={`${b.n} of ${o.total} can make it`}><b key={b.n} data-tq-avl-count="">{n}</b><span>of {o.total}<br />can make it</span></div>}
     </div>
@@ -195,10 +206,18 @@ function Availability({ p: now, id }) {
         {band && <i className="tq-avl-band" data-on={b ? "" : undefined} style={at(di[band.day] ?? 0, band.from, band.to)} />}
       </div>
     </div>
-    {!!(b?.out.length || o.waiting.length) && <p className="tq-avl-who">
-      {!!b?.out.length && <span>Can't make it: {b.out.join(", ")}</span>}{!!o.waiting.length && <span>No reply yet: {o.waiting.join(", ")}</span>}</p>}
+    {/* ...who cannot make it and who has not replied: its line held as replies come and go (nothing drawn changes size) */}
+    <p className="tq-avl-who" data-tq-avl-who="" style={b?.out.length || o.waiting.length ? undefined : { visibility: "hidden" }}>
+      {!!b?.out.length && <span>Can't make it: {b.out.join(", ")}</span>}{!!o.waiting.length && <span>No reply yet: {o.waiting.join(", ")}</span>}
+      {!(b?.out.length || o.waiting.length) && <span>Everyone replied</span>}</p>
   </div>;
 }
+
+// ANY PICTURE OF NUMBERS (viewspec `plot`, a Vega-Lite spec) and WHERE IT WENT (`flow`, a Sankey): each drawn by a module of its own, fetched
+// only when a view holds one - Vega and d3-sankey never ride the page's own bundle, and a task open never waits on them. Its room is held
+// while it comes, so nothing below it jumps
+const PlotView = React.lazy(() => import("./PlotView.jsx")), FlowView = React.lazy(() => import("./FlowView.jsx"));
+const Held = ({ h, children }) => <Suspense fallback={<div className="tq-view-plot-wait" style={{ height: h }} aria-busy="true" />}>{children}</Suspense>;
 
 const NOTE = { info: InfoIcon, success: OkIcon, warning: WarnIcon };
 const Note = ({ p }) => { const tone = p.tone || "info", Icon = NOTE[tone];
@@ -229,12 +248,18 @@ function Answer({ id, asked, options, pickOf = (o) => ({ value: o }), one }) {
   };
   const mine = (o) => picked != null && (one || picked === o);
   return <div className="tq-view-answer" data-tq-view-answer={id}>
-    <div className="tq-view-buttons">{options.map((o) => <Button key={o} size="small" variant={mine(o) ? "contained" : "outlined"} disableElevation
+    {/* ...a choice's options one a row, numbered, as every card's choices are (Artifact Picks; the owner, 2026-11-30: "layout options 1. 2. 3 in
+        row after row") - a view's own buttons stay a row of buttons */}
+    <div className="tq-view-buttons" {...(one ? {} : { "data-tq-picks-rows": "", style: { display: "flex", flexDirection: "column", alignItems: "stretch", gap: 4 } })}>
+      {options.map((o, i) => <Button key={o} size="small" variant={mine(o) ? "contained" : "outlined"} disableElevation fullWidth={!one}
       className="tq-view-button" data-tq-view-pick={o} disabled={!answer || picked != null || !!going} aria-pressed={mine(o)}
       title={!answer ? "Answer in the chat - this view is not on a task" : undefined} startIcon={mine(o) ? <PickedIcon /> : undefined}
-      onClick={() => press(o)}>{o}</Button>)}</div>
-    {picked != null && <div className="tq-view-said" role="status">{one ? "You answered" : "You picked"}: {picked}</div>}
-    {err && <div className="tq-view-err" role="alert">{err}</div>}
+      sx={one ? undefined : { justifyContent: "flex-start", textAlign: "left", textTransform: "none" }}
+      onClick={() => press(o)}>{one ? o : <><span aria-hidden="true" style={{ minWidth: "1.6em", opacity: 0.75 }}>{i + 1}.</span>{o}</>}</Button>)}</div>
+    {/* ...ITS LINE IS THERE FROM THE FIRST FRAME (the owner, 2026-12-03: nothing drawn changes size): his pick, or why it did not go, said in it
+        - drawn again, his pick read back a beat later fills the line it held, never one that grows under the buttons */}
+    <div className={err ? "tq-view-err" : "tq-view-said"} role={err ? "alert" : "status"} data-tq-view-said="" style={picked == null && !err ? { visibility: "hidden" } : undefined}>
+      {err || (picked != null ? `${one ? "You answered" : "You picked"}: ${picked}` : "You picked")}</div>
   </div>;
 }
 
@@ -258,6 +283,8 @@ const DRAW = {
   table: (p) => <Block p={p} flush><TableNow columns={p.columns} rows={p.rows} /></Block>,
   stats: (p) => <><Head p={p} /><Stats items={p.items} /></>,
   chart: (p) => <Block p={p}><ChartNow {...p} /></Block>,
+  plot: (p) => <Block p={p}><Held h={plotBox(p.spec)}><PlotView spec={p.spec} /></Held></Block>,
+  flow: (p) => <Block p={p}><Held h={flowBox(p.rows)}><FlowView links={p.rows} format={p.format} /></Held></Block>,
   list: (p) => <Block p={p}><ul className="tq-view-list">{p.items.map((x, i) => <li key={i}>{x}</li>)}</ul></Block>,
   steps: (p) => <Block p={p}><ol className="tq-view-list steps">{p.items.map((x, i) => <li key={i}><b>{i + 1}</b><span>{x}</span></li>)}</ol></Block>,
   checklist: (p) => <Checklist p={p} />,
@@ -289,19 +316,20 @@ class Guard extends React.Component {
 }
 
 // `taskId`: the task whose agent showed it - where his answers go. A view off a task draws its answer buttons greyed
-export default function ViewSpec({ spec, taskId, was = null }) {
+// `booked`: the slot an invite beside the view holds (availability.bookedOf) - its grid bands and names that time, not a longer stretch
+export default function ViewSpec({ spec, taskId, was = null, booked = null }) {
   const [state, setState] = useState(() => ({ ...(spec?.state || {}) })), [picks, setPicks] = useState({});
   const answering = !!(spec && taskId && spec.id && asks(spec.elements));
   // ...what he answered already, so the view drawn again (a reload, the phone) shows his pick, never the buttons lit again
   useEffect(() => { if (!answering) return undefined;
     let on = true; api.get(`/api/tasks/${taskId}/view-answers`).then(({ data }) => on && setPicks((p) => ({ ...(data?.[spec.id] || {}), ...p }))).catch(() => {});
     return () => { on = false; }; }, [answering, taskId, spec?.id]);
-  const ctx = useMemo(() => ({ state, picks, was, set: (k, v) => setState((s) => ({ ...s, [k]: v })),
+  const ctx = useMemo(() => ({ state, picks, was, booked, set: (k, v) => setState((s) => ({ ...s, [k]: v })),
     answer: answering ? async (el, pick, asked) => {
       try { await api.post(`/api/tasks/${taskId}/view-answer`, { view: spec.id, el, pick, asked }); setPicks((p) => ({ ...p, [el]: pick })); }
       catch (e) { const d = String(e?.response?.data?.detail || "");      // ...answered already (a second tab): the first pick is what stands
         if (e?.response?.status === 409) setPicks((p) => ({ ...p, [el]: d.replace(/^answered already:\s*/, "") })); else throw e; }
-    } : null }), [state, picks, was, answering, taskId, spec?.id]);
+    } : null }), [state, picks, was, booked, answering, taskId, spec?.id]);
   if (!spec) return null;
   return <Guard><ViewCtx.Provider value={ctx}><Artifact as="section" className="tq-dash tq-view" data-tq-view="" data-tq-view-skip="" aria-label={spec.title || "A view from the agent"}>
     {spec.title && <h3 className="tq-view-title">{spec.title}</h3>}

@@ -387,7 +387,7 @@ export default function TasksView({ selected, onSelect, onChanged, autostart, on
                     {task.Title}
                   </Typography>
                   <Typography data-tq-task-age="" sx={{ color: FAINT, fontSize: 10.5, whiteSpace: "nowrap", flexShrink: 0 }}>
-                    {remindWaiting(task) ? t("back {day}", { day: remindDay(task.RemindAt) }) : timeAgo(task.CreatedAt)}
+                    {remindWaiting(task) ? `back ${remindDay(task.RemindAt)}` : timeAgo(task.ArrivedAt || task.CreatedAt)}
                   </Typography>
                 </Box>
                 {/* the identity line. WHO works it stays on every row - the split that decides whether
@@ -417,7 +417,7 @@ export default function TasksView({ selected, onSelect, onChanged, autostart, on
                 {/* the third line, and ONLY when it has something to say - a queued task with no list
                     stays two lines, so the rail does not pay for this everywhere */}
                 {/* A START THAT FAILED says so on the row, with the error (T10) - it said "starts by itself when it can" */}
-                {task.State === "queued" && task.Queued?.state === "failed" && (
+                {task.State?.key === "start_failed" && task.Queued && (
                   <Typography noWrap title={task.Queued.lastError || ""} sx={{ fontSize: 10.5, mt: 0.45, color: "var(--tq-danger, #8a3646)", fontWeight: 600 }}>
                     {t("couldn't start")}{task.Queued.lastError ? `: ${task.Queued.lastError}` : ""}{task.Queued.permanent ? t(" - a setup problem, Start won't fix it") : ""}
                   </Typography>

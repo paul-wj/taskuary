@@ -51,9 +51,8 @@ test("settings controls save their individual values and keep bookkeeping out of
   await page.waitForSelector('[data-tq-browse-card="Coding agent"]');
   await page.$eval('[data-tq-browse-card="Coding agent"]', (button) => button.click());
   const trust = '[data-tq-knob="trust_own_domain"]';
-  await page.waitForSelector(`${trust} button[aria-pressed]`);
-  await page.focus(`${trust} button[aria-pressed="false"]`);
-  await page.keyboard.press("Enter");
+  const sentHistory = await page.waitForSelector(`${trust} button[aria-pressed="false"]`, { visible: true });
+  await sentHistory.click();
   await page.waitForFunction((selector) => [...document.querySelectorAll(`${selector} button[aria-pressed]`)]
     .every((button) => button.getAttribute("aria-pressed") === "true"), {}, trust);
   assert.deepEqual(writes.at(-1), { name: "trust_sent_history", value: "1" });
@@ -67,18 +66,18 @@ test("settings controls save their individual values and keep bookkeeping out of
   const channels = await page.$$eval(email, (buttons) => buttons.map((button) =>
     button.getAttribute("aria-pressed")));
   assert.deepEqual(channels.slice(0, 3), ["true", "true", "false"]);
-  await page.focus(email);
-  await page.keyboard.press("Space");
+  await page.click(email);
   await page.waitForFunction((selector) => document.querySelector(selector)?.getAttribute("aria-pressed") === "false", {}, email);
   assert.deepEqual(writes.at(-1), { name: "reply_channels", value: "teams" });
 
   await page.click("[data-tq-walk-back]");
-  await page.waitForSelector('[data-tq-browse-card="How mail is sorted"]');
-  await page.$eval('[data-tq-browse-card="How mail is sorted"]', (button) => button.click());
-  await page.waitForSelector('[data-tq-knob="triage_ai"]');
+  const aiDefaults = '[data-tq-browse-card="Which AI does what"]';
+  await page.waitForSelector(aiDefaults);
+  await page.click(aiDefaults);
+  await page.waitForSelector('[data-tq-knob="panel:aidefaults"]');
   await page.waitForFunction(() => document.body.innerText.includes("Synthetic panel failure"));
-  assert.equal(await page.$$eval('[data-tq-knob="triage_ai"]', (nodes) => nodes.length), 1,
-    "the ordinary control remains available when the defaults panel fails");
+  assert.equal(await page.$('[data-tq-knob="triage_ai"]'), null,
+    "a failed defaults panel does not expose a second editing surface");
   const visible = await page.evaluate(() => document.body.innerText);
   for (const secret of ["private-cursor", "private-bookkeeping", "private-migration"]) {
     assert.ok(!visible.includes(secret));

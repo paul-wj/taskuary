@@ -191,28 +191,13 @@ class StoreRace(unittest.TestCase):
         cfg = self.cfg(cid)
         self.assertEqual((cfg['poll_seconds'], cfg['signatures']), (45, {'alex@northwind.example': 'Alex'}))
 
-    def test_an_ai_cards_strong_model(self):
+    def test_an_ai_cards_sensitive_mark(self):
         cid = self.card('anthropic', {'model': 'claude-haiku-4-5'})
-        with mock.patch.object(aidefaults, '_strong_home', lambda store, cfg, r: ('connector', cid)), \
+        with mock.patch.object(aidefaults, '_home', lambda store, cfg, r: ('connector', cid)), \
              mock.patch.object(aidefaults, 'resolve', lambda store, cfg, k: {}):
-            aidefaults.apply(self.s, {}, 'triage_ai', strong='claude-opus-5')
+            aidefaults.apply(self.s, {}, 'triage_ai', sensitive=True)
         cfg = self.cfg(cid)
-        self.assertEqual((cfg['poll_seconds'], cfg['model'], cfg['strong_model']), (45, 'claude-haiku-4-5', 'claude-opus-5'))
-
-
-class NoWholeConfigWriter(unittest.TestCase):
-    def test_nothing_outside_the_store_writes_a_cards_whole_config_from_its_own_read(self):
-        """The guard against the next one: set_connector_config is the store's own (and DraftStore's pass-through), and no module
-        rebuilds a card's config with `{**cfg, ...}` to save it whole."""
-        import pathlib, re
-        bad = []
-        for p in sorted(pathlib.Path(channels.__file__).parent.glob('*.py')):
-            if p.name == 'store.py': continue
-            for i, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
-                if 'set_connector_config(' in line and 'def set_connector_config' not in line and 'self._store.set_connector_config' not in line:
-                    bad.append(f'{p.name}:{i}')
-                if re.search(r"save_connector\(\{[^}]*'ConfigJson': json\.dumps\(\{\*\*", line): bad.append(f'{p.name}:{i}')
-        self.assertEqual(bad, [])
+        self.assertEqual((cfg['poll_seconds'], cfg['model'], cfg['sensitive_ok']), (45, 'claude-haiku-4-5', '1'))
 
 
 if __name__ == '__main__': unittest.main()

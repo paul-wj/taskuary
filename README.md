@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/ldbumble/taskuary/actions/workflows/ci.yml/badge.svg)](https://github.com/ldbumble/taskuary/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ldbumble/taskuary/badge)](https://scorecard.dev/viewer/?uri=github.com/ldbumble/taskuary)
-[![PyPI](https://img.shields.io/pypi/v/taskuary.svg?cacheSeconds=300&release=0.4.6.8&asof=0.4.6.8-live)](https://pypi.org/project/taskuary/)
+[![PyPI](https://img.shields.io/pypi/v/taskuary.svg?cacheSeconds=300&release=0.4.8.0&asof=0.4.8.0-live)](https://pypi.org/project/taskuary/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://github.com/ldbumble/taskuary)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -15,7 +15,7 @@ reply, builds the spreadsheet, fills the form - and hands you one button: **Send
 out until you press it.
 
 Runs on your computer. Free, open source, bring your own AI (Claude Code, Codex, Gemini, an API key, or a local
-model). Early: **v0.4.6.8**, breaking changes possible before 1.0.
+model). Early: **v0.4.8.0**, breaking changes possible before 1.0.
 
 This branch also includes English/Chinese interface switching, native Oh My Pi support, read-only Jira Data Center feeds, and [reviewed Skills extracted from completed work](docs/site/skills.md). Windows source users can use the launcher with LAN controls.
 
@@ -33,9 +33,9 @@ This branch also includes English/Chinese interface switching, native Oh My Pi s
 
 ## Install
 
-**Windows:** [download the installer](https://github.com/ldbumble/taskuary/releases/latest/download/TaskuarySetup.exe). No admin rights, no Python.
+**Windows:** [download the installer](https://github.com/ldbumble/taskuary/releases/latest/download/TaskuarySetup.exe). No admin rights, no Python; one admin yes at the end sets up the wall every agent runs in.
 
-**Python 3.10+** (Windows, macOS, Linux):
+**Python 3.10+** (Windows, macOS, Linux - agents run on Windows and macOS only for now):
 
 ```bash
 pip install taskuary
@@ -45,6 +45,14 @@ taskuary            # opens http://127.0.0.1:7787
 **Docker:** `docker compose up`. **Demo, no AI or accounts:** `taskuary --demo`.
 
 The first run asks for an AI and at least one inbox, and tests each connection before it goes live.
+
+### Using Monid (optional)
+
+To fetch public pages as Markdown through Monid, set `MONID_API_KEY` in Taskuary's
+server environment and choose **Monid (pay per call)** on each Reader report source
+that should use it. In report JSON, use `"reader_backend": "monid"` on the `reader`
+source. Existing Reader reports and Jina Reader tool calls use Jina by default.
+See the [Monid docs](https://docs.monid.ai).
 
 ## What it does
 

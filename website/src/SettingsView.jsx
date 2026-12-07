@@ -347,7 +347,7 @@ const HIDDEN = new Set(["ingest_status", "agent_issues_enabled", "agent_push_ena
                         //   send_enabled, outlook_drafts_enabled - no reader anywhere, ever
                         //   attach_threshold        - routing.route() takes it as a default ARGUMENT
                         //                             and nobody passes the setting (docstring fixed)
-                        //   backup_agents           - superseded by backup_brains in the 2026-09-16
+                        //   backup_agents           - superseded in the 2026-09-16
                         //                             brain split; store.py says so in as many words
                         // The rows stay in the table (deleting a stored value is a migration, and
                         // `backup_agents` is still the pre-split value an old install may want to
@@ -433,6 +433,9 @@ const defaultNote = (s, m) => {
 const hidden = (name) => !KNOB_META[name] || HIDDEN.has(name) || isState(name)
   || name.startsWith("owner_") || name.endsWith("_seeded");   // owner_* = About you
 const meta = (name) => KNOB_META[name] || { group: "Other", label: name, type: "auto" };
+// ...a select as wide as its longest choice: picking a shorter one never narrows it, so the row's words do not rewrap under the pointer
+const optionWord = (m, o) => (m.optionLabels && m.optionLabels[o]) || String(o).replaceAll("_", " ");
+const selectWidth = (m) => `min(320px, max(140px, calc(${Math.max(0, ...(m.options || []).map((o) => optionWord(m, o).length))} * 0.6em + 44px)))`;
 
 const SECTION_HELP = {
   policies: { title: "Mail rules — what always wins over the AI",
@@ -539,7 +542,7 @@ function SettingsPages({ q, setQ, onNavigate, onJump, onSections, docSel, setDoc
 
   const selectedBrains = useMemo(() => {
     const value = (name) => settings.find((s) => s.Name === name)?.Value || "";
-    return [value("triage_ai"), ...String(value("triage_backup_ai")).split(",").map((v) => v.trim())];
+    return [value("triage_ai")];
   }, [settings]);
   const brainOptions = useMemo(
     () => normalizeBrainOptions(brains, agentModels, selectedBrains),
@@ -664,7 +667,7 @@ function SettingsPages({ q, setQ, onNavigate, onJump, onSections, docSel, setDoc
                 cursor: "pointer", fontFamily: "inherit", fontSize: 11.5, fontWeight: on.has(ch) ? 700 : 500, userSelect: "none",
                 bgcolor: on.has(ch) ? "var(--tq-inset, #eae4d8)" : "var(--tq-inset, #e9e3d8)", color: on.has(ch) ? "var(--tq-link, #55697a)" : DIM,
                 border: `1px solid ${on.has(ch) ? "var(--tq-border, #d8cfbe)" : BORDER}`, "&:hover": { borderColor: "var(--tq-border, #d8cfbe)" } }}>
-              <ChannelIcon channel={ch} sx={{ fontSize: 12 }} />{ch}
+              <ChannelIcon channel={ch} sx={{ fontSize: 12 }} />{m.optionLabels?.[ch] || ch}
             </Box>
           ))}
         </Box>
@@ -689,13 +692,14 @@ function SettingsPages({ q, setQ, onNavigate, onJump, onSections, docSel, setDoc
         </Box>
       );
     }
-    if (m.type === "select") return (
-      <Select size="small" value={s.Value} onChange={(e) => saveSetting(s.Name, e.target.value)} sx={{ minWidth: 140, fontSize: 12.5, bgcolor: "var(--tq-panel, #fff)" }}>
-        {m.options.map((o) => <MenuItem key={o} value={o} sx={{ fontSize: 12.5 }}>
-          {m.optionLabels?.[o] ? t(m.optionLabels[o]) : t(o.replaceAll("_", " "))}
+    // A knob may expose its available choices dynamically from the installed backend.
+    if (m.type === "select") { const mm = s.Options ? { ...m, options: s.Options, optionLabels: { ...m.optionLabels, ...s.OptionLabels } } : m; return (
+      <Select size="small" value={s.Value} onChange={(e) => saveSetting(s.Name, e.target.value)} sx={{ width: selectWidth(mm), fontSize: 12.5, bgcolor: "var(--tq-panel, #fff)" }}>
+        {mm.options.map((o) => <MenuItem key={o} value={o} sx={{ fontSize: 12.5 }}>
+          {optionWord(mm, o)}
         </MenuItem>)}
       </Select>
-    );
+    ); }
     // the browser knows every IANA zone - a dropdown, not a spelling test
     if (m.type === "timezone") {
       const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
@@ -775,18 +779,16 @@ function SettingsPages({ q, setQ, onNavigate, onJump, onSections, docSel, setDoc
         gap: { xs: 1, sm: 3 }, py: 2.5, borderBottom: `1px solid ${BORDER}`, ...(asked ? { outline: "2px solid var(--tq-success, #6f8a6e)", outlineOffset: 4, borderRadius: 1 } : {}) }}>
         <Box sx={{ flex: 1, minWidth: 0, cursor: m.help ? "pointer" : "default" }}
           onClick={() => m.help && setHelp({ title: t(m.label), body: t(m.help) })}>
-          <Typography sx={{ color: INK, fontWeight: 600, fontSize: 13.5, display: "flex", alignItems: "center", gap: 0.75 }}>
-            {t(m.label)}
-            {m.help && <HelpOutlineIcon sx={{ fontSize: 15, color: "var(--tq-muted, #cfc9bf)" }} />}
+          <Typography sx={{ color: INK, fontWeight: 600, fontSize: 13.5, display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
+            <Box component="span" sx={{ flexShrink: 0 }}>{t(m.label)}</Box>
+            {m.help && <HelpOutlineIcon sx={{ fontSize: 15, color: "var(--tq-muted, #cfc9bf)", flexShrink: 0 }} />}
+            {defaultNote(s, m) && <Typography component="span" variant="caption" data-tq-knob-changed="" title={defaultNote(s, m)}
+              sx={{ color: FAINT, fontWeight: 400, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{defaultNote(s, m)}</Typography>}
           </Typography>
           <Typography variant="body2" sx={{ color: DIM, mt: 0.25 }}>{m.desc ? t(m.desc) : s.Description}</Typography>
-          {/* the line every description was missing: what shipped, and whether this is
-              still it. Quiet on purpose - it is a fact you check, not a thing to read. */}
-          {defaultNote(s, m) && (
-            <Typography variant="caption" sx={{ color: FAINT, display: "block", mt: 0.3 }}>
-              {defaultNote(s, m)}
-            </Typography>
-          )}
+          {s.Note && <Typography variant="body2" data-tq-knob-note="" sx={{ color: "var(--tq-link, #41525f)", mt: 0.5 }}>{t(s.Note)}
+            {s.Link && <> <Box component="button" type="button" data-tq-knob-link={s.Link} onClick={() => goFromPanel(s.Link)}
+              sx={{ border: 0, background: "none", p: 0, font: "inherit", color: "inherit", textDecoration: "underline", cursor: "pointer" }}>{t("Open Connections")}</Box></>}</Typography>}
         </Box>
         <Box sx={{ flexShrink: 0 }}>{control(s)}</Box>
       </Box>

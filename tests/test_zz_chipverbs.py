@@ -127,13 +127,14 @@ class SenderRoadsTests(unittest.TestCase):
         return s, T.pile(s)[0]
 
     def test_not_ours_asks_how_far_and_both_sender_roads_are_its_answers(self):
-        """One button since 2026-09-25: Not ours, and its card asks just this once / from now on / a rule. An FYI's row draws one move since
-        2026-11-25, Send to agent - Not ours is what his words over it reach (concierge.WORDS_DO), and its card still asks how far."""
+        """One button since 2026-09-25: Not ours, and its card asks just this once / from now on / a rule. An FYI's row draws Send to agent since
+        2026-11-25 (and his own Reply where a person wrote it, 2026-11-27) - Not ours is what his words over it reach (concierge.WORDS_DO), and
+        its card still asks how far."""
         s, item = self._fyi()
         with mock.patch.object(terminal, 'live_sessions', return_value=[]):
             chips = concierge.surface(s, item['key'], llm=None)['chips']
         verbs = [c['verb'] for c in chips]
-        self.assertEqual(verbs, ['regular_agent', 'next'])
+        self.assertEqual(verbs, ['reply', 'regular_agent', 'next'])          # ...triage named no machine behind it here
         p = concierge.propose_direct(s, 'not_ours', item['key'], table=True)
         self.assertEqual([a['verb'] for a in p['alts']], ['not_ours', 'not_ours_sender', 'block_sender'])
         self.assertIn('never comes in', p['alts'][2]['label'])
@@ -173,17 +174,14 @@ class ChipsTeachTests(unittest.TestCase):
             out = T.arrive(s, subject='Can you fix the export?', body='rows drop',
                            llm=T.brain('task', 'coding'))          # triage said: a CODING task
         item = T.pile(s)[0]
-        self.assertEqual(s.list_corrections() if hasattr(s, 'list_corrections') else [], [])
+        self.assertEqual(s.corrections(), [])
         # the owner disagrees by clicking: it is not code, it is mine
         p = concierge.propose_direct(s, 'mine', item['key'], table=True)
-        self.assertTrue(p.get('verdict') or True)
         r = T.run(s, p)
         self.assertEqual(r.status_code, 200, r.text[:200])
         op = s.get_operation(p['id'])
         self.assertEqual(op['Status'], 'done')
         self.assertIn(op.get('Evidence'), ('recorded', 'none'))
-        made = s.corrections() if hasattr(s, 'corrections') else None
-        print(f"\n  chip 'mine' on a coding verdict -> op evidence: {op.get('Evidence')} | verdict on the op: {op.get('Verdict')!r}")
         self.assertTrue(op.get('Verdict'), 'the proposal must carry what triage said, or nothing can be learned')
 
     def test_the_verdict_rides_on_a_chip_proposal_exactly_as_on_a_card_one(self):

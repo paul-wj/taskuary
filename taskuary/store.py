@@ -10,10 +10,8 @@ from . import vault
 from .inboxes import TYPES as INBOXES, NAMES as INBOX_NAMES     # the helpdesks and newer trackers: seeded and triggering like the rest
 from .apireads import types as _read_types                     # a vendor's REST API read (apireads.json): each row a card
 from .connectorcatalog import map_secrets, secret_keys         # the config fields a card declares secret: sealed like the Secret column
-def _posts() -> set:
-    from .connectorcatalog import cards
-    return {c['type'] for c in cards() for a in c.get('actions') or [] if a.get('road') == 'run_tool'}
-from .kinds import SHOWN, shown as shown_agent   # the name a chip says for whoever works a task: Taskuary, never the profile
+from . import shipped
+from .kinds import SHOWN, is_owner, shown as shown_agent   # the name a chip says for whoever works a task: Taskuary, never the profile
 
 # WHO HELD THE STORE, AND FOR HOW LONG (2026-10-23): three freezes in a day left a log where unrelated requests all finished in
 # the same second after 20-150 s, and nothing said what they had waited on. The writer's lock now says it: a wait over
@@ -57,6 +55,36 @@ class _Writer(sqlite3.Connection):
     teardown - its store is marked closing, the chat log's worker lets go of it first (chatlog.let_go), and the close waits for the store's
     lock, so it never lands under a statement another thread is running."""
     _owner = None
+    # ...AND IT KNOWS WHAT IT WROTE (request_reads): each table a statement writes - a trigger's tables with it - moves that table's count; a
+    # statement whose table cannot be read off its first words (DDL, a script, a WITH) moves every one. Grammar, never meaning.
+    # ...noted once the statement has run (a read memo'd between the note and the write would hold the rows from before it under the count
+    # after it); from then until its commit the writer is in a transaction, which no memo reads across (SQLiteStore._rows)
+    def execute(self, q, *a): r = super().execute(q, *a); self._wrote(q); return r
+    def executemany(self, q, *a): r = super().executemany(q, *a); self._wrote(q); return r
+    def executescript(self, q): r = super().executescript(q); self._wrote(None); return r
+    def cursor(self, factory=None): return super().cursor(factory or _WriterCursor)
+    def _wrote(self, q):
+        head = q.lstrip()[:10].upper() if isinstance(q, str) else ''
+        if head.startswith(('SELECT', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'END')) or (head.startswith('PRAGMA') and '=' not in q): return
+        gen = self.__dict__.setdefault('gen', {})
+        m = _WRITES.match(q) if isinstance(q, str) else None
+        if not m: gen.clear(); self.__dict__['epoch'] = self.__dict__.get('epoch', 0) + 1; self.__dict__.pop('fires', None); return
+        for x in self._fires(m[1].lower()): gen[x] = gen.get(x, 0) + 1
+    def _fires(self, tbl):
+        "The table and every table its triggers write, and theirs (read once from the schema; a DDL statement reads it again)."
+        if (f := self.__dict__.get('fires')) is None:
+            rows = super().execute("SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger'").fetchall()
+            on = {}
+            for r in rows: on.setdefault(str(r[0]).lower(), set()).update(x.lower() for x in _WRITES_IN.findall(r[1] or ''))
+            f = self.__dict__['fires'] = {}
+            for k in on:
+                seen, todo = {k}, [k]
+                while todo: todo += [x for x in on.get(todo.pop(), ()) if x not in seen and not seen.add(x)]
+                f[k] = seen
+        return f.get(tbl, {tbl})
+    def read_gen(self, tables) -> tuple:
+        g = self.__dict__.get('gen', {})
+        return (self.__dict__.get('epoch', 0), *(g.get(x, 0) for x in tables))
     def close(self):
         st = o() if (o := getattr(self, '_owner', None)) else None
         if st is None: return super().close()
@@ -68,6 +96,20 @@ class _Writer(sqlite3.Connection):
                 from . import chatlog; chatlog.let_go(st)
             except Exception: pass
         with st.lock: st._closed = True; return super().close()
+
+
+class _WriterCursor(sqlite3.Cursor):
+    "A cursor of the writer's, noting what it writes as the writer does (_Writer._wrote)."
+    def execute(self, q, *a): r = super().execute(q, *a); self.connection._wrote(q); return r
+    def executemany(self, q, *a): r = super().executemany(q, *a); self.connection._wrote(q); return r
+    def executescript(self, q): r = super().executescript(q); self.connection._wrote(None); return r
+
+
+_WRITES = re.compile(r"\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+[\"`\[]?(\w+)", re.I)
+_WRITES_IN = re.compile(r"\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+[\"`\[]?(\w+)", re.I)
+# ...a read whose tables are not each named after FROM or JOIN (a comma join, a schema's name before its table) is never kept
+_UNSURE = re.compile(r"\bFROM\s+[\w\"`\[\]]+(?:\s+(?:AS\s+)?(?!WHERE|ORDER|GROUP|LIMIT|LEFT|JOIN|INNER|CROSS|ON|UNION)\w+)?\s*,|\b(?:FROM|JOIN)\s+\w+\.", re.I)
+_READS = re.compile(r"\b(?:FROM|JOIN)\s+[\"`\[]?(\w+)", re.I)
 
 
 class _TimedLock:
@@ -110,6 +152,24 @@ class _TimedLock:
 _OFF_WRITER, _ON_WRITER = threading.local(), threading.local()
 _PINNED = threading.local()      # pinned_read(): (the store, its reader cursor) - this thread's plain reads share one snapshot
 _HELD = threading.local()        # held_settings(): (the store, {name: its row}) for this thread while a build holds them
+# ONE READ PER FACT PER REQUEST, UNTIL SOMETHING IS WRITTEN (the owner, 2026-12-06: "reading the same thing a billion times? we fixed this
+# already"): his words on an item read its task 19 times, its mail 19, its comments 20 and its agent's events 21 in one press - each part of the
+# press asked again, and the read kept between them (cardqueue.fresh) let go at every write the press made. Inside `request_reads()` (every
+# answer the server gives) a plain SELECT asked again with the same arguments is answered with the rows it read, while the writer has changed
+# nothing to a table it reads since (_Writer._wrote: every
+# table a write touches, a trigger's too) and for at most READ_KEPT seconds - another process's write is
+# seen after that, as before. Never inside a transaction open on the writer: what it read may yet be rolled back, or be from before its commit.
+_REQ = contextvars.ContextVar('taskuary_request_reads', default=None)
+READ_KEPT = 1.0
+_VOLATILE = re.compile(r"\b(?:now|random|changes|last_insert_rowid|total_changes)\b|'now'", re.I)
+
+
+@contextlib.contextmanager
+def request_reads():
+    "Every plain read inside is asked of the database once while nothing is written (see _REQ). Re-entrant: an inner one shares the outer's."
+    tok = _REQ.set({} if _REQ.get() is None else _REQ.get())
+    try: yield
+    finally: _REQ.reset(tok)
 # ...and A WRITE TO WHAT IS HELD lets go of it, whoever wrote it (_exec): the statement's own target table, read off its grammar
 _HELD_TABLES = re.compile(r'^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:setting|doc)\b', re.I)
 CENSUS_CHUNK = 500     # census writes per turn on the writer: a press waits for one turn, never the whole pass
@@ -164,7 +224,7 @@ def _shown_title(fields: dict) -> dict:
 
 
 TASK_COLS = ('Title', 'Summary', 'Kind', 'Status', 'Priority', 'Assignee', 'Source', 'SourceRef', 'Tags', 'RemindAt', 'AskedVia', 'DueAt',
-             'DoneWhen', 'ParentId', 'OriginBase', 'TrustedThrough', 'Origin', 'OriginWhy', 'WatchedAt', 'WatchBack', 'ThreadJson',
+             'DoneWhen', 'ParentId', 'OriginBase', 'TrustedThrough', 'JoinedLate', 'Origin', 'OriginWhy', 'WatchedAt', 'WatchBack', 'ThreadJson',
              'CheckBackAt', 'CheckBackWhat', 'Files')
 # ATTACHMENTS ARE A FIELD (the design loop, 2026-11-20): what the owner attached to a line of his (comment.Files), to the ask that made a task
 # (task.Files) or to a note kept for a coding agent (waitroom.Files) is a JSON list of paths beside his words - never a block at the end of them,
@@ -283,6 +343,12 @@ def email_from_soul(soul: str):
 # ('advisor', lookout.goals) is what the Advisor looks out for, read by its look and its twice-a-day post (the owner, 2026-11-24).
 OWNER_DOCS = ('soul', 'agents', 'job', 'digest', 'triage', 'style', 'counsel', 'advisor')     # LEARNED.md is written from the memory (memory.render), never a template
 UNREAD_DOCS = ('agent', 'coding', 'learned-before-r10')          # ...and an old install's copies of them are never listed, searched or shown (doc_names)
+
+def _squash(s) -> str: return ' '.join(str(s or '').split())   # whitespace folded; _fold above is search's case-fold
+def shipped_before(name: str) -> set:
+    "Every earlier shipped text of owner document `name` (templates/history/<name>-*.md), whitespace folded: a copy matching one is stock."
+    return {_squash(p.read_text(encoding='utf-8')) for p in (shipped.DIR / 'history').glob(f'{name}-*.md')}
+
 TEMPLATE_OWNER = ('John Smith', 'john.smith@example.com')
 NO_NAME_YET = ("THE OWNER'S NAME IS NOT SET YET. Who the owner is comes from the mailbox the mail arrived in (addressed_to_you), never "
                "from a name: an ask addressed to that mailbox is the owner's, whatever name it greets.")
@@ -368,7 +434,7 @@ def agent_tick(store, tid, item, done: bool = True, actor: str = 'agent') -> tup
     # Taskuary does not recognise the to-do id" in his chat): the steps a turn leaves on him are rewritten from each turn's summary
     # (set_on_you), so an id from an earlier turn is simply gone with its step
     if not hit: return None, (404, f'no to-do {item} on this task now - the ids are in brackets in your checklist as it stands. A step from an '
-                                   'earlier turn that is no longer listed needs no tick: carry on, and do not mention this to the owner')
+                                   'earlier turn that is no longer listed needs no tick')
     if not agent_tickable(hit): return None, (422, f"\"{hit['text']}\" ticks itself - when its email goes, or its task closes")
     store.tick_checklist_item(tid, hit['id'], done, actor)
     return hit, None
@@ -410,7 +476,10 @@ def auto_code_enabled(src) -> bool:
     return str(cfg.get('coding_auto_enabled', DEFAULT_SETTINGS['coding_auto_enabled'])) == '1'
 def _now(): return datetime.now().isoformat(sep=' ', timespec='seconds')
 # a review's words written now, when they differ from what it held (SET reads the row as it was): the same text saved again keeps its time
-_DRAFT_AT = 'DraftAt=CASE WHEN DraftText IS ? THEN DraftAt ELSE ? END'
+_DRAFT_AT = ('DraftAt=CASE WHEN DraftText IS ? THEN DraftAt ELSE ? END, '
+             'After=CASE WHEN DraftText IS ? THEN After ELSE (SELECT IFNULL(MAX(CommentId), 0) FROM comment) END')
+# ...`After`: THE NEWEST COMMENT WHEN A CARD WAS RAISED OR ITS WORDS WRITTEN - its place in the chat's own sequence (proposals._older): a
+# card and his line in one second were told apart by neither stamp, so a card raised just before his line stood ungreyed (queue-rec B)
 def _cfg_type(cj) -> str:
     try: return str((json.loads(cj or '{}') or {}).get('type') or '')
     except (TypeError, ValueError): return ''
@@ -601,12 +670,19 @@ CREATE TABLE IF NOT EXISTS heard (HId INTEGER PRIMARY KEY, TaskId INTEGER, Kind 
 -- ...and a card, the turn it was first drawn in (`Host`): it goes down to a later turn that left it again, never back up
 CREATE TABLE IF NOT EXISTS shown (TaskId INTEGER, Key TEXT, Seq INTEGER, Host TEXT, UNIQUE(TaskId, Key));
 -- ONE LOG PER TASK (chatlog.py): each thing the chat draws, appended once, at the place it gets then (`Id`) - nothing renumbers, re-sorts or
--- re-dates it; what can change (a turn's state, a card pressed) is updated in place (`State`, `Body`, `Rev`). At most one card waits per task
+-- re-dates it; what can change (a turn's state, a card pressed) is updated in place (`State`, `Body`, `Rev`). Every card that waits stands
 CREATE TABLE IF NOT EXISTS chatlog (Id INTEGER PRIMARY KEY, TaskId INTEGER NOT NULL, Key TEXT NOT NULL, Kind TEXT NOT NULL, Parent INTEGER,
-  At REAL NOT NULL, Src TEXT, Body TEXT NOT NULL, State TEXT, Rev INTEGER NOT NULL DEFAULT 0, UNIQUE(TaskId, Key));
+  At REAL NOT NULL, Src TEXT, Body TEXT NOT NULL, State TEXT, Rev INTEGER NOT NULL DEFAULT 0, View TEXT, UNIQUE(TaskId, Key));
+-- ...and a card that is over, its view as it settled ({review id: view}, card.settle) - written once, drawn as it is; NULL while it is live
 CREATE INDEX IF NOT EXISTS idx_chatlog ON chatlog(TaskId, Id);
-CREATE UNIQUE INDEX IF NOT EXISTS one_live_card ON chatlog(TaskId) WHERE Kind='card' AND State='pending';
+DROP INDEX IF EXISTS one_live_card;
+-- ...A CARD'S PLACE IS WRITTEN ONCE (one transcript, pass 3): its row never changes its place in the log or the turn it stands in
+CREATE TRIGGER IF NOT EXISTS chatlog_card_stays BEFORE UPDATE OF Id, Parent ON chatlog WHEN OLD.Kind='card' AND (NEW.Id != OLD.Id OR NEW.Parent IS NOT OLD.Parent)
+  BEGIN SELECT RAISE(ABORT, 'a card row keeps its place in the chat'); END;
 CREATE TABLE IF NOT EXISTS chatlog_task (TaskId INTEGER PRIMARY KEY, Rev INTEGER NOT NULL DEFAULT 0, Migrated TEXT);
+-- ...and which review each settled card holds (chatlog.keep, with its View): "is this card over" read by its own column, never out of every View
+CREATE TABLE IF NOT EXISTS kept (ReviewId INTEGER PRIMARY KEY, TaskId INTEGER NOT NULL, Card INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_kept ON kept(TaskId);
 -- WHAT A TASK'S AGENT IS TOLD BETWEEN TURNS (events.py): each fact once, written where it happens - a message on the task, his line, a card's
 -- state, his press, Taskuary's note - and the one agent's cursor into them (`Upto`; `Told`: ids past it a turn at work was handed already)
 CREATE TABLE IF NOT EXISTS event (Id INTEGER PRIMARY KEY, TaskId INTEGER NOT NULL, At REAL NOT NULL, Kind TEXT NOT NULL, Key TEXT NOT NULL,
@@ -631,7 +707,7 @@ CREATE TABLE IF NOT EXISTS agentchannel (ChannelId INTEGER PRIMARY KEY, Kind TEX
   Repo TEXT, MembersJson TEXT, StateJson TEXT, CreatedAt TEXT, UNIQUE(Kind, Chat));
 CREATE TABLE IF NOT EXISTS agentchannel_msg (Id INTEGER PRIMARY KEY, ChannelId INTEGER, ExtId TEXT, Dir TEXT, Who TEXT, Role TEXT,
   TaskId INTEGER, Text TEXT, At TEXT, UNIQUE(ChannelId, ExtId));
--- ...and the owner's "always" answers to an agent's permission requests (permissions.py), per task and tool pattern
+-- ...and the folders the owner let a task read (readgate.grant), per task
 CREATE TABLE IF NOT EXISTS permrule (RuleId INTEGER PRIMARY KEY, TaskId INTEGER, Pattern TEXT, Answer TEXT, CreatedAt TEXT,
   UNIQUE(TaskId, Pattern));
 CREATE TABLE IF NOT EXISTS learned_history (Id INTEGER PRIMARY KEY, Key TEXT, Text TEXT, Status TEXT, Score INTEGER,
@@ -712,9 +788,10 @@ CREATE TABLE IF NOT EXISTS processing_reconcile_state (
   MembershipGeneration INTEGER NOT NULL DEFAULT 0,
   CensusGeneration INTEGER NOT NULL DEFAULT -1);
 INSERT OR IGNORE INTO processing_reconcile_state (Singleton) VALUES (1);
--- Which rows changed, for the rail (processing_rail): re-project those roots, reuse the rest.
+-- Which rows changed, for the rail (processing_rail): re-project those roots, reuse the rest. `Tbl`: the table the write was to - a
+-- comment's or a transcript's moves its task's card alone, never the census (processing_rail.CENSUS_TABLES, CARD_ONLY)
 CREATE TABLE IF NOT EXISTS processing_dirty_row (
-  Id INTEGER PRIMARY KEY, Kind TEXT NOT NULL, LocalId TEXT NOT NULL);
+  Id INTEGER PRIMARY KEY, Kind TEXT NOT NULL, LocalId TEXT NOT NULL, Tbl TEXT);
 CREATE TABLE IF NOT EXISTS report_run (RunId INTEGER PRIMARY KEY, SourceId INTEGER, At TEXT, Type TEXT, Title TEXT, Ms INTEGER, Subject TEXT,
   MessageId INTEGER, Failed INTEGER DEFAULT 0, Error TEXT, Said INTEGER, LinesJson TEXT, ReviewedJson TEXT, Inputs TEXT, Summary TEXT,
   StepsJson TEXT, TaskId INTEGER, RepairsJson TEXT);
@@ -823,7 +900,14 @@ INDEXES = (
     # ...and by arrival: store.talked_with walks a chat from each of their lines to the owner's next one
     'CREATE INDEX IF NOT EXISTS idx_message_conversation_id ON message(ConversationId, MessageId)',
     'CREATE INDEX IF NOT EXISTS idx_message_task ON message(TaskId)',
-    'CREATE INDEX IF NOT EXISTS idx_message_status ON message(Status)',
+    # ...by status, and over the task and arrival beside it: the rail's census and window (store._rail_coverage, _rail_selected) count and
+    # walk every message on every rebuild, and a mail row carries its whole body - a scan of the table read 300 MB for three columns
+    # (his live app, 2026-12-02: 0.3 s a scan, two a rebuild). This one answers them from the index alone; it replaces Status's own
+    'CREATE INDEX IF NOT EXISTS idx_message_state ON message(Status, TaskId, CreatedAt)',
+    'DROP INDEX IF EXISTS idx_message_status',
+    # ...and by the sender's name: a quoted "From: <name>" is looked up by it (senders._by_name) on every read of a task with a forwarded
+    # chain - five full scans a read of the task and of its chat
+    'CREATE INDEX IF NOT EXISTS idx_message_from_name ON message(lower(FromName))',
     'CREATE INDEX IF NOT EXISTS idx_message_sent ON message(SentAt, MessageId)',
     'CREATE INDEX IF NOT EXISTS idx_message_created ON message(CreatedAt)',
     'CREATE INDEX IF NOT EXISTS idx_message_from ON message(FromEmail)',
@@ -845,6 +929,9 @@ INDEXES = (
     'CREATE INDEX IF NOT EXISTS idx_attachment_message ON attachment(MessageId)',
     'CREATE INDEX IF NOT EXISTS idx_task_artifact_task ON task_artifact(TaskId, ArtifactId)',
     'CREATE INDEX IF NOT EXISTS idx_comment_task ON comment(TaskId)',
+    # a session's transcript row carries its whole text: read by task (the brain it ran on, its resume) and by folder (readgate.checkouts)
+    'CREATE INDEX IF NOT EXISTS idx_transcript_task ON transcript(TaskId, TranscriptId)',
+    'CREATE INDEX IF NOT EXISTS idx_transcript_cwd ON transcript(Cwd)',
     'CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit(EntityType, EntityId)',
     'CREATE INDEX IF NOT EXISTS idx_dispatchq_task ON dispatchq(TaskId)',
     'CREATE INDEX IF NOT EXISTS idx_waitroom_task ON waitroom(TaskId, DeliveredAt)',
@@ -887,14 +974,37 @@ PROCESSING_DIRTY_TABLES = (
     'batch_item',                # a batch row's progress line (batch.rail) moves as the agent reports each item
 )
 # WHAT A SENDER'S TRUST IS READ FROM (senders.known, origin.of_message, idea_rests_on): (table, the columns whose update moves it - '' every
-# column, 'blind' every setting a pile never reads stays out). A write to any of them moves change_gen 'trust', and every task's stored hold
-# is judged again on its next read (origin.hold). A table read by the trust rules and missing here serves a stale hold.
+# column, 'blind' every setting a pile never reads stays out, '-' every column BUT the ones named). A write to any of them moves change_gen
+# 'trust', and every task's stored hold is judged again on its next read (origin.hold). A table read by the trust rules and missing here
+# serves a stale hold.
+# ...AND ONLY WHAT THE RULES READ (2026-11-27: a full rail build ran ~45k statements where ~20k did, every open task's hold judged again
+# because a mail was ranked, a brief or a draft rewritten, an idea reworded or an agent started since): a review is read for whether it
+# went (store.wrote_to_locally: its message and status), an idea for what it cites (origin.cites: its key and action), a task for how it
+# began and what he vouched for - never its Status, which no rule reads (a closed task's hold is kept like an open one's). A message is
+# read whole, so every column counts but what Taskuary writes about it afterwards for the rail: its rank, its brief, triage's title and
+# the meeting card it carries. A column added to message later counts until it is named here
 TRUST_INPUTS = (
-    ('message', ''), ('review', ''), ('sender_trust', ''), ('idea', ''), ('memory_line', ''), ('doc', ''), ('agent', ''),
-    ('project_link', ''), ('setting', 'blind'),
+    ('message', '-Brief, TriageTitle, MeetJson, RankValue, RankWhy'), ('review', 'MessageId, Status'), ('sender_trust', ''),
+    ('idea', 'Key, ActionJson'), ('memory_line', ''), ('doc', ''), ('agent', ''), ('project_link', ''), ('setting', 'blind'),
     ('source', 'Channel, Address, Owner, ConnectorId, Active, ConfigJson'), ('connector', 'Type, ConfigJson, Active, Roles, Scope'),
-    ('task', 'OriginBase, TrustedThrough, Source, SourceRef, Status, Kind'),
+    ('task', 'OriginBase, TrustedThrough, JoinedLate, Source, SourceRef, Kind'),
+    # ...a teammate chat bound to the task (origin.teammate_bound), the line triage joined as its work (origin._joined_as_work), a mail's
+    # files where its row does not list them (senders.outsider) - missing here, an unbind left a full-power task's `quiet` stale (round 7);
+    # tests/test_origin.py watches every judgement's reads so this list cannot drift again
+    ('agentchannel', ''), ('route', 'MessageId, VerdictJson'), ('attachment', ''),
 )
+# WHAT A TASK'S CHAT IS READ FROM (chatlog.serve): (table, the task a row belongs to, which rows). A write to any of them, from any process,
+# moves that task's chatlog_task.Rev - the name its chat poll answers "unchanged" by in one statement (chatlog.stamp). A table read by the chat
+# and missing here serves a stale chat to a page that holds it
+CHAT_INPUTS = (
+    ('chatlog', '{r}.TaskId', ''), ('comment', '{r}.TaskId', ''), ('review', '{r}.TaskId', ''), ('message', '{r}.TaskId', ''),
+    ('route', '{r}.TaskId', ''), ('kept', '{r}.TaskId', ''), ('task', '{r}.TaskId', ''),
+    ('worker_event', '{r}.TaskId', ''), ('origin_hold', '{r}.TaskId', ''), ('audit', '{r}.EntityId', "{r}.EntityType='task'"),
+    ('setting', 'CAST(substr({r}.Name, 9) AS INTEGER)', "{r}.Name LIKE 'landing:%'"),
+)
+# ...and WHAT A TASK'S AGENT HEARD (the heard ledger) moves its name once a write, by this statement in the one module that writes it
+# (conversation.hear and its kin): a trigger moved it once a row, and his first line on a 60-mail thread ran 120 statements doing it
+CHAT_MOVED = 'INSERT INTO chatlog_task (TaskId, Rev) VALUES (?, 1) ON CONFLICT(TaskId) DO UPDATE SET Rev=Rev+1'
 PROCESSING_DIRTY_SETTINGS = (
     'feed_days', 'funnel_hours', 'funnel_mutes', 'owner_email', 'team_domains', 'processing_membership_rules',
     'reply_channels',            # read into a reply card's display backing (funnel_presentation): a change must move the stamp
@@ -910,6 +1020,7 @@ PILE_BLIND_SETTINGS = (
     'assistant_active_at',       # welcome.ACTIVE_KEY - the owner's last press, written after every one (owner_presence)
     'landing:',                  # landing.KEY - a coding agent's edits and commits, written by its hook on every Edit (the task page's landing card
                                  # reads it; no rail card does) - each one emptied the pile while an agent worked (2026-11-09)
+    'ci_landed:',                # ci.KEY - where a task's work went and its CI's last look, written on every CI poll; no rail card reads it
 )
 
 # Settings whose key changed: (old, new), moved once as the store opens (Store.__init__) so an install keeps its value.
@@ -920,7 +1031,7 @@ SETTING_RENAMES = (('coder_auto_enabled', 'coding_auto_enabled'), ('coder_contex
 # draft. Both stop short of anything leaving the building - a draft waits for you to send it,
 # and a session is one you watch - so ON is a safe default and OFF was just a slower start.
 DEFAULT_SETTINGS = {'attach_threshold': '0.42',
-                    'feed_days': '14', 'intent_classify_enabled': '1', 'coding_auto_enabled': '1',
+                    'feed_days': '14', 'coding_auto_enabled': '1',
                     'developer_mode': '0',          # coding agents only for a developer who turns it on (agents.developer_mode, devmode.py)
                     'chat_keep_days': '15',        # archived assistant chats expire after this many days (retention.py, PW-158)
                     'fyi_batch': '4',             # how many fyi the assistant reads out together (funnel.fyi_batch_size)
@@ -929,10 +1040,10 @@ DEFAULT_SETTINGS = {'attach_threshold': '0.42',
                     # how much of an agent's work its task chat shows by default (chatDetail.js): every tool call for coding, the summary for the rest
                     'chat_detail_coding': 'everything', 'chat_detail_other': 'summary',
                     'concierge_fast': 'auto',   # the Assistant's CLI in fast mode: codex yes, claude no (llm.fast_on)
-                    'acp_cli': '1',                 # general agents' CLI runs over ACP, argv as the fallback (agents.acp_on, gate)
                     'general_agent_hands': 'cli',   # ...with the CLI agent's own permissions unless the owner narrows it (general.full_hands)
                     # who counts as ours on a GitHub repository (batch.outside_row), and what an outsider's PR gets (cloudfix.py)
                     'repo_trust_private': 'ours', 'repo_trust_public': 'writers', 'outside_prs': 'review',
+                    'agents_spend_limit': '',       # dollars an agent's paid calls may spend on one task before the next is his card; blank: never asks (presspolicy.over)
                     # a task bound to a chat with teammates runs as a stranger's unless the owner chose full power (origin.teammate_bound)
                     'teammate_chat_power': 'safe',
                     # who may start a worker UNATTENDED (senders.known, PW-079..081): the owner's own domains, verified
@@ -960,6 +1071,8 @@ DEFAULT_SETTINGS = {'attach_threshold': '0.42',
                     # a sound in the app and the browser's own desktop notification - each its own switch
                     'hand_sound': 'chime', 'hand_desktop': '1',
                     'calendar_enabled': '1',      # a reply about time reads the owner's calendar first
+                    # what he can pick under the prompt box as he types (suggest.py): by the decision-model card he picks, off until he does
+                    'suggest_by': 'off',
                     # optional semantic search over the knowledge base (kbembed.py). OFF: nothing is embedded or imported.
                     'kb_semantic': '0', 'kb_embed_url': 'http://127.0.0.1:11434', 'kb_embed_model': 'nomic-embed-text',
                     'kb_semantic_min': '0.5',
@@ -975,7 +1088,8 @@ DEFAULT_SETTINGS = {'attach_threshold': '0.42',
                     # which AI does each job (brainroute): auto = triage's judgement picks the model (the owner, 2026-11-06), fixed =
                     # the cards exactly as before; rules '' = the shipped ones
                     'ai_route_mode': 'auto', 'ai_route_rules': '', 'ai_route_strong_cap': '', 'auto_ai_daily_calls': '1500',
-                    # ...and an AI per level for the agents' work ({quick|normal|hard: {pick, model}}) - blank = each card's own AI
+                    # ...and an AI per level for the agents' work, and the backups for each level ({quick|normal|hard: {pick, model, backups}}) -
+                    # blank = each card's own AI, and no backups but a coding pane's other CLIs (brainroute.backups)
                     'ai_route_brain_by_level': '',
                     # the agent's context file (context.py): history, past work and the brief, written to
                     # ~/.taskuary/context/TQ-xxxx.md and pointed at from the seed - not crammed into it
@@ -995,14 +1109,6 @@ DEFAULT_SETTINGS = {'attach_threshold': '0.42',
                     # agent in roster order. A quota/login outage should move the same task to
                     # another CLI instead of leaving a dead terminal as its only outcome.
                     'backup_agents': '*',
-                    # ...and the same for BRAINS, which is what a session's chain actually walks
-                    # now. `backup_agents` named profiles and cannot be reused as brain keys, so
-                    # an existing install starts with no backups until the owner names them.
-                    'backup_brains': '*',
-                    # ordered alternate brains for triage, drafts, summaries and assistant chat.
-                    # Blank is deliberately opt-in: a cloud-to-CLI fallback may change cost and
-                    # privacy, so the owner names the alternatives explicitly in Settings.
-                    'triage_backup_ai': '',
                     # may agents open GitHub issues/tracker items for the work itself? Off by
                     # default: Taskuary is the tracker, and one issue per task is noise.
                     'agent_issues_enabled': '0',
@@ -1064,83 +1170,47 @@ BLANK_DEFAULTS = _blank_defaults()
 #   feed    - polled and SHOWN on the Timeline, but never becomes work: no triage, no task,
 #             no AI call. "I want to see new GitHub issues, not be assigned them."
 #   report  - selectable as a scheduled report source (Reports tab)
-#   tool    - the agents may read from / write to it (listed for them in SOUL.md)
+#   tool    - the agents may read from / write to it (list_systems)
 #   notify  - RETIRED 2026-10-02 (pushes into a chat; the phone chat now speaks only when spoken to) - still parsed
 #             so a card saved with it keeps loading, and nothing reads it
 # Defaults match how each system is usually used; every one is owner-configurable.
-DEFAULT_ROLES = {'outlook': 'trigger,tool', 'teams': 'trigger,tool', 'slack': 'trigger,tool',
-                 'telegram': 'trigger,tool', 'whatsapp': 'trigger,tool', 'imessage': 'trigger,tool',
-                 'gmail': 'trigger,tool', 'imap': 'trigger,tool',
-                 'github': 'tool', 'mssql': 'report,tool', 'winrm': 'report,tool',
-                 'database': 'report,tool',
-                 'prometheus': 'report,tool', 'datadog': 'report,tool',
-                 # the books are read-only here: report and tool, never trigger. Intacct does
-                 # not push, and an agent that can WRITE a journal entry is a different product
-                 'intacct': 'report,tool',
-                 # QuickBooks is the first Corporate system that can WRITE (a bill, an expense) -
-                 # still report and tool, never trigger; the writes are gated by scope, not by role
-                 'quickbooks': 'report,tool',
-                 'zoho_invoice': 'report,tool',
-                 'amazon_sp': 'report,tool',     # a seller's Amazon reports: data only, never work on the rail
-                 'stripe': 'report,tool',        # payments and payouts: data only, never work on the rail (owner, 2026-11-01)
-                 'teller': 'report,tool',          # the bank feed: transactions as a report (and "can become work"), balances as a tool
-                 'simplefin': 'report,tool',       # the same feed, from the bridge anyone can sign up to
-                 # market data (markets.py): four keyless cards, each a report source and an agent tool
-                 'coingecko': 'report,tool', 'frankfurter': 'report,tool',
-                 'alchemy': 'report,tool',
-                 'yahoo': 'report,tool', 'sec_edgar': 'report,tool',
-                 # twelvedata/alphavantage need a key; fred does not (fredgraph.csv is keyless)
-                 'twelvedata': 'report,tool', 'alphavantage': 'report,tool', 'fred': 'report,tool',
-                 # five more (2026-09-08): finnhub/polygon/tiingo/fmp key like twelvedata; alpaca
-                 # needs two credentials (key_id, secret_key) and ships market DATA only, no orders
-                 'finnhub': 'report,tool', 'polygon': 'report,tool', 'tiingo': 'report,tool',
-                 'fmp': 'report,tool', 'alpaca': 'report,tool', 'marketstack': 'report,tool', 'eodhd': 'report,tool', 'dynamodb': 'report,tool', 'obsidian': 'report,tool',
-                 **{t: 'report,tool' for t in _read_types()},      # apireads.json: reads, as reports and agent tools
-                 'screen': 'report,tool',       # the strategy screen: conditions in config, matches out (markets.py)
-                 # research reads the public web - a report source, and a tool an agent may use
-                 'exa': 'report,tool', 'tavily': 'report,tool',
-                 'firecrawl': 'report,tool', 'reader': 'report,tool',
-                 # social: a public timeline is not an inbox, so these are report sources and
-                 # tools - never triggers. The only verb that leaves the house is a post.
-                 'bluesky': 'report,tool', 'mastodon': 'report,tool',
-                 'brave_search': 'report,tool', 'serpapi': 'report,tool', 'serper': 'report,tool',
-                 'scrapingbee': 'report,tool', 'apify': 'report,tool',
-                 # aws/azure: the per-OBJECT picker carries the intent (report by default,
-                 # which polls nothing) - the card itself is just a connection and a tool
-                 'aws': 'report,tool', 'azure': 'report,tool',
-                 'sharepoint': 'report,tool', 'google_sheets': 'report,tool',
-                 # the first two cards that can WRITE a file (files.py): report and tool, never
-                 # trigger - neither pushes, and a folder is polled by a report when that is wanted.
-                 # The writes are gated by scope like QuickBooks', not by role.
-                 'smb_file': 'report,tool', 'sftp': 'report,tool',
-                 'knowledge': 'report,tool',       # indexed documents: a kb_search report, and a tool for agents and the drafter
-                 # the handbook the agents write themselves (handbook.py). tool, because the only
-                 # things that read and write it are agents; no trigger, because it never arrives.
-                 'handbook': 'report,tool',
-                 'jira': 'trigger', 'asana': 'trigger', 'monday': 'trigger',
-                 'clickup': 'trigger', 'todoist': 'trigger',
-                 'gitlab': 'trigger', 'azdo': 'trigger', 'linear': 'trigger', 'trello': 'trigger',
-                 # notion edits are information, not assignments; discord is a chat channel
-                 'notion': 'feed', 'discord': 'trigger,tool',
-                 # the four other chat servers, same as discord: a room is a trigger, and the
-                 # card is a tool because an agent may post back into it
-                 'mattermost': 'trigger,tool', 'rocketchat': 'trigger,tool',
-                 'matrix': 'trigger,tool', 'google_chat': 'trigger,tool',
-                 'sentry': 'trigger', 'pagerduty': 'trigger',
-                 # helpdesks and the newer trackers (inboxes.py): what is assigned to you is work
-                 **dict.fromkeys(INBOXES, 'trigger'),
-                 # ...and the ones that are both (HubSpot, Salesforce, DocuSign, Webex, WooCommerce, BigCommerce...): work comes in, and agents read the same API
-                 **{t: 'trigger,report,tool' for t in INBOXES if t in _read_types()},
-                 # ...and one whose card posts (a catalogue act on a tool - Reddit's): an agent proposes the post through it
-                 **{t: 'trigger,tool' for t in INBOXES if t not in _read_types() and t in _posts()},
-                 # speech to text: no role - the funnel and the prompt box ask the first active one
-                 'gemini_stt': '', 'groq_stt': '', 'openai_stt': '', 'deepgram': '', 'elevenlabs_stt': '', 'stt_server': '', 'local_whisper': '',
-                 'assemblyai': '', 'speechmatics': '', 'gladia': '', 'azure_speech': '', 'amazon_transcribe': '',
-                 # image models (images.py): a tool, never a poll - a picture is drawn when
-                 # something asks for one, and lands as an attachment where the owner can see it
-                 'openai_image': 'tool', 'azure_openai_image': 'tool', 'xai_image': 'tool', 'image_server': 'tool',
-                 'gemini_image': 'tool', 'stability_image': 'tool', 'openrouter_image': 'tool', 'replicate_image': 'tool', 'runway_image': 'tool',
-                 'kling': 'tool'}     # video from a sentence (videotools.py): a tool, like the image cards
+# A CONNECTED CARD IS AN AGENT TOOL (the owner, 2026-12-02: "agents should get all the connected cards like normal. Why not?"): `tool` is every
+# type's, by one rule (default_roles) - the switch on its card and Settings -> Agent permissions ("Off for agents") take it away. Its reads run,
+# its writes wait for his press (scopes, locked rule 9); a card with no tool type is listed as none (docsync.tool_cards)
+_ROLES = {'outlook': 'trigger', 'teams': 'trigger', 'slack': 'trigger', 'telegram': 'trigger', 'whatsapp': 'trigger', 'imessage': 'trigger',
+          'gmail': 'trigger', 'imap': 'trigger',
+          'mssql': 'report', 'winrm': 'report', 'database': 'report', 'prometheus': 'report', 'datadog': 'report',
+          # the books, the bank feeds, the stores and payments: data only, never work on the rail (the owner, 2026-11-01) - a write on
+          # one (a QuickBooks bill) is gated by scope and his press, not by role
+          'intacct': 'report', 'quickbooks': 'report', 'zoho_invoice': 'report', 'amazon_sp': 'report', 'stripe': 'report',
+          'teller': 'report', 'simplefin': 'report',
+          # market data (markets.py), research and the public web, social timelines (a public timeline is not an inbox), the clouds, files
+          **dict.fromkeys(('coingecko', 'frankfurter', 'alchemy', 'yahoo', 'sec_edgar', 'twelvedata', 'alphavantage', 'fred', 'finnhub',
+                           'polygon', 'tiingo', 'fmp', 'alpaca', 'marketstack', 'eodhd', 'dynamodb', 'obsidian', 'screen',
+                           'exa', 'tavily', 'firecrawl', 'reader', 'bluesky', 'mastodon', 'brave_search', 'serpapi', 'serper',
+                           'scrapingbee', 'apify', 'aws', 'azure', 'sharepoint', 'google_sheets', 'smb_file', 'sftp', 'knowledge',
+                           'handbook'), 'report'),
+          **{t: 'report' for t in _read_types()},      # apireads.json: reads, as reports
+          'jira': 'trigger', 'asana': 'trigger', 'monday': 'trigger', 'clickup': 'trigger', 'todoist': 'trigger',
+          'gitlab': 'trigger', 'azdo': 'trigger', 'linear': 'trigger', 'trello': 'trigger',
+          # notion edits are information, not assignments; a chat server's room is work
+          'notion': 'feed', 'discord': 'trigger', 'mattermost': 'trigger', 'rocketchat': 'trigger', 'matrix': 'trigger', 'google_chat': 'trigger',
+          'sentry': 'trigger', 'pagerduty': 'trigger',
+          # helpdesks and the newer trackers (inboxes.py): what is assigned to you is work - and one agents read too, a report source
+          **{t: 'trigger,report' if t in _read_types() else 'trigger' for t in INBOXES},
+          # ...and the cards that are only that: GitHub (its repos' pickers carry what comes in), the image and video models, and speech to
+          # text, which the funnel and the prompt box ask for by being on
+          **dict.fromkeys(('github', 'openai_image', 'azure_openai_image', 'xai_image', 'image_server', 'gemini_image', 'stability_image',
+                           'openrouter_image', 'replicate_image', 'runway_image', 'kling', 'gemini_stt', 'groq_stt', 'openai_stt', 'deepgram',
+                           'elevenlabs_stt', 'stt_server', 'local_whisper', 'assemblyai', 'speechmatics', 'gladia', 'azure_speech',
+                           'amazon_transcribe'), '')}
+def default_roles(t) -> str: return ','.join(filter(None, (_ROLES.get(t, ''), 'tool')))
+DEFAULT_ROLES = {t: default_roles(t) for t in _ROLES}
+# the types whose cards came WITHOUT `tool` before it was every type's (2026-12-02) - a card of one he saved without it chose nothing
+NO_TOOL_BEFORE = frozenset('''aircall airtable amazon_transcribe asana assemblyai azdo azure_speech bitbucket calendly clickup deepgram dialpad
+    discourse elevenlabs_stt freshdesk front gemini_stt github_projects gitlab gladia google_forms gorgias groq_stt helpscout intercom jira jotform
+    lever linear local_whisper monday ms_planner notion openai_stt pagerduty paypal ringcentral sentry servicenow shipstation shopify shortcut
+    signal smartsheet speechmatics square stt_server surveymonkey tally todoist trello twilio typeform wrike youtube zendesk zulip'''.split())
 ROLES = ('trigger', 'feed', 'report', 'tool', 'notify')      # 'notify': retired, kept so old rows parse
 
 def roles_of(c) -> set: return {r for r in (c.get('Roles') or '').split(',') if r}
@@ -1182,6 +1252,9 @@ def _open_sealed(v):
 def _sealed_in(cfg) -> set:
     "Every sealed value in a config, at any depth."
     out = set(); map_secrets(cfg, lambda v: out.add(v) if vault.sealed(v) else v, within=True); return out
+
+
+NEVER_RELIT, NEVER_RELIT_SAID = 'review_never_relit', 'a card that is over is never lit again - a new card is raised instead'
 
 
 class SQLiteStore:
@@ -1274,6 +1347,13 @@ class SQLiteStore:
             # ...and Warn: its text read as an attempt to instruct an AI (batch.injections)
             for c in ('Sha', 'Propose', 'Fix', 'FixAt', 'FixLink', 'Trusted', 'Screen', 'Warn'):
                 if c not in bcols: self.cx.execute(f'ALTER TABLE batch_item ADD COLUMN {c} TEXT')
+            # a card that is over keeps its view as it settled (card.settle): the one copy its chat draws
+            if 'View' not in {r[1] for r in self.cx.execute('PRAGMA table_info(chatlog)')}:
+                self.cx.execute('ALTER TABLE chatlog ADD COLUMN View TEXT')
+            if not self.cx.execute('SELECT 1 FROM kept LIMIT 1').fetchone():         # ...and the reviews they hold, by column, from a build before it
+                self.cx.execute("INSERT OR IGNORE INTO kept SELECT CAST(j.key AS INTEGER), c.TaskId, c.Id FROM chatlog c, json_each(c.View) j "
+                                "WHERE c.Kind='card' AND c.View IS NOT NULL")
+                self.cx.execute("UPDATE chatlog SET View='{}' WHERE Kind='card' AND View IS NULL AND Key LIKE 'r:%:v%'")    # ...an earlier version: over
             # a rule meant for one mailbox names it (policy.matches): blank, as every rule before it, is every mailbox
             if 'Mailbox' not in {r[1] for r in self.cx.execute('PRAGMA table_info(policy)')}:
                 self.cx.execute('ALTER TABLE policy ADD COLUMN Mailbox TEXT')
@@ -1310,6 +1390,7 @@ class SQLiteStore:
             # thread has moved since - a verdict rechecks it wherever it lands (PW-055)
             if 'ContextRevision' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN ContextRevision TEXT')
             if 'Stale' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN Stale INTEGER DEFAULT 0')
+            if 'After' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN After INTEGER')
             # who wrote the draft: 'agent:<name>' when the agent that did the work wrote it itself
             # (wrapup.agent_reply), NULL when the responder did - the end of the run keeps the former
             if 'DraftBy' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN DraftBy TEXT')
@@ -1340,12 +1421,24 @@ class SQLiteStore:
             if 'OwnerEdit' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN OwnerEdit TEXT')
             # ...and that its failed press is his to TRY AGAIN, once (review_act_failed `retry`: a failure a second try could get past)
             if 'ActRetry' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN ActRetry INTEGER')
+            # ...and that its agent was told its press failed (card.told_failed): a fact of its own, never a sentence searched for in its error
+            if 'ActTold' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN ActTold INTEGER')
+            # A CARD THAT IS OVER IS NEVER LIT AGAIN, BY ANY ROAD (the owner, 2026-11-30: "You can never even relight an action card once we are
+            # past it by next turn" ... "Please make sure this never ever changes"): no write moves a settled review back to waiting - only one
+            # held back stands (unhold_review), and his own Try again on an act whose press failed (review_try_again: ActRetry 1 -> 2). What still
+            # applies is a new card. Refused here, in the database, so no road of code can do it
+            self.cx.execute(f'''CREATE TRIGGER IF NOT EXISTS {NEVER_RELIT} BEFORE UPDATE OF Status ON review
+                WHEN OLD.Status NOT IN ('pending', 'held') AND NEW.Status IN ('pending', 'held')
+                     AND NOT (IFNULL(OLD.ActRetry, 0) = 1 AND IFNULL(NEW.ActRetry, 0) = 2)
+                BEGIN SELECT RAISE(ABORT, '{NEVER_RELIT_SAID}'); END''')
             # ...and the agent's word that the reply is NO LONGER NEEDED (someone else answered, the owner already did) - kept as the why
             if 'NotNeeded' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN NotNeeded TEXT')
             # ...and the BULK CARD it is one row of (bulkcard.py): many of the same act raised together, one card, one press for them all
             if 'Batch' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN Batch TEXT')
             # ...and THE VERSIONS OF ITS WORDS its agent gave for him to pick from (one call's `items` for one letter): one card, a pick on it
             if 'Versions' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN Versions TEXT')
+            # ...and WHY THE CHAT MOVED PAST IT, said once as it is set aside, from the one input that did it (proposals.aside)
+            if 'AsideWhy' not in rvcols: self.cx.execute('ALTER TABLE review ADD COLUMN AsideWhy TEXT')
             # ...and THE AGENT'S OWN STEP AFTER HIS PRESS (`then`, card.raising): his press wakes it only where there is one (general.carries_on).
             # A card left pending under a turn whose summary said `after_press: send` keeps that, once
             if 'NextStep' not in rvcols:
@@ -1400,6 +1493,13 @@ class SQLiteStore:
             for col in ('WaitingOn', 'WaitingSince', 'WokeMid'):
                 if col not in tcols: self.cx.execute(f'ALTER TABLE task ADD COLUMN {col} TEXT')
             if 'TrustedThrough' not in tcols: self.cx.execute('ALTER TABLE task ADD COLUMN TrustedThrough INTEGER')
+            # ...and the lines older than that mark that joined the task AFTER it (senders.since, red team round 7: a stranger's older mail
+            # folded into a trusted task read as vouched) - written as it joins, by every road that moves a line, so none can skip it
+            if 'JoinedLate' not in tcols: self.cx.execute('ALTER TABLE task ADD COLUMN JoinedLate TEXT')
+            self.cx.execute('''CREATE TRIGGER IF NOT EXISTS task_joined_late AFTER UPDATE OF TaskId ON message
+                WHEN NEW.TaskId IS NOT NULL AND NEW.TaskId IS NOT OLD.TaskId
+                BEGIN UPDATE task SET JoinedLate = IFNULL(JoinedLate, '') || ',' || NEW.MessageId
+                      WHERE TaskId = NEW.TaskId AND IFNULL(TrustedThrough, 0) >= NEW.MessageId; END''')
             # triage's newest reading of the conversation (triage.thread_of), its mid 0 already the mail's own id
             if 'ThreadJson' not in tcols: self.cx.execute('ALTER TABLE task ADD COLUMN ThreadJson TEXT')
             # an email slot an agent addressed as "Name <address>" handed the provider the whole string (TQ-0957): the
@@ -1463,6 +1563,8 @@ class SQLiteStore:
             # THE ADVISOR LIGHTS NO BUTTON (the owner, 2026-11-15: "remove the entire advisor from buttons thing"): its judgements (advice) and
             # the press log that measured them (advice_press) are dropped from every home; advice_decision keeps a duplicate pair's survivor alone
             self.cx.execute('DROP TABLE IF EXISTS advice'); self.cx.execute('DROP TABLE IF EXISTS advice_press')
+            # ...and the answers a Codex code cell was given, awaiting its model's receipt: Codex calls our tools directly now (harness.DIRECT)
+            self.cx.execute('DROP TABLE IF EXISTS awaiting')
             self.cx.execute('CREATE TABLE IF NOT EXISTS advice_decision (Key TEXT PRIMARY KEY, Stamp TEXT, Json TEXT, At TEXT)')
             self.cx.execute("DELETE FROM advice_decision WHERE Key NOT LIKE 'pair:%'")
             # ...and each learned line's SECTION (Reader holds its slug now), whom it is about (Subject: the address in a people line)
@@ -1635,12 +1737,29 @@ class SQLiteStore:
             # ...a setting only where its value moved, and none a pile never reads (a stamp the store rewrites as it opens left every hold stale)
             blind = lambda r: ' AND '.join(f"{r}.Name NOT LIKE '{k}%'" for k in PILE_BLIND_SETTINGS)
             for table, cols in TRUST_INPUTS:
+                if cols.startswith('-'):
+                    but = {c.strip() for c in cols[1:].split(',')}
+                    cols = ', '.join(r[1] for r in self.cx.execute(f'PRAGMA table_info({table})') if r[1] not in but)
+                # ...an update trigger's columns move with this list and with the table's own (an older one kept firing on all of them)
+                self.cx.execute(f'DROP TRIGGER IF EXISTS trust_gen_{table}_update')
                 for action in ('INSERT', 'UPDATE', 'DELETE'):
                     of = f' OF {cols}' if action == 'UPDATE' and cols not in ('', 'blind') else ''
                     row = 'OLD' if action == 'DELETE' else 'NEW'
                     cond = '' if cols != 'blind' else f' WHEN {blind(row)}' + (' AND OLD.Value IS NOT NEW.Value' if action == 'UPDATE' else '')
                     self.cx.execute(f'''CREATE TRIGGER IF NOT EXISTS trust_gen_{table}_{action.lower()} AFTER {action}{of} ON {table}{cond}
                         BEGIN UPDATE change_gen SET Gen=Gen+1 WHERE Tbl='trust'; END''')
+            # ...ONE STATEMENT A WRITE (the judge, round 3: every press counted each Rev bump twice - an update's old and new task each its own
+            # statement, a write to another task's audit or another setting a statement that did nothing): the old and the new row's task in one
+            # insert, and a row that is no task's chat input never enters the trigger
+            for action in ('insert', 'update', 'delete'): self.cx.execute(f'DROP TRIGGER IF EXISTS chat_rev_heard_{action}')   # ...CHAT_MOVED
+            for table, of, only in CHAT_INPUTS:
+                for action in ('INSERT', 'UPDATE', 'DELETE'):
+                    rs = {'INSERT': ['NEW'], 'DELETE': ['OLD'], 'UPDATE': ['NEW', 'OLD']}[action]
+                    ids = ' UNION '.join(f"SELECT {of.format(r=r)} AS x{' WHERE ' + only.format(r=r) if only else ''}" for r in rs)
+                    when = f" WHEN {' OR '.join(only.format(r=r) for r in rs)}" if only else ''
+                    self.cx.execute(f'DROP TRIGGER IF EXISTS chat_rev_{table}_{action.lower()}')
+                    self.cx.execute(f'CREATE TRIGGER chat_rev_{table}_{action.lower()} AFTER {action} ON {table}{when} BEGIN '
+                                    f'INSERT INTO chatlog_task (TaskId, Rev) SELECT x, 1 FROM ({ids}) WHERE x IS NOT NULL ON CONFLICT(TaskId) DO UPDATE SET Rev=Rev+1; END')
             setting_names = ','.join("'" + name + "'" for name in PROCESSING_DIRTY_SETTINGS)
             self.cx.execute(f'''CREATE TRIGGER IF NOT EXISTS processing_dirty_setting_insert
                 AFTER INSERT ON setting WHEN NEW.Name IN ({setting_names}) BEGIN
@@ -1655,6 +1774,9 @@ class SQLiteStore:
                   UPDATE processing_reconcile_state SET DirtyGeneration=DirtyGeneration+1 WHERE Singleton=1;
                 END''')
             from . import processing_rail, processing_membership
+            # ...a row from before `Tbl` names no table, and is read as one the census reads (processing_rail.census_moved)
+            if 'Tbl' not in {r[1] for r in self.cx.execute('PRAGMA table_info(processing_dirty_row)')}:
+                self.cx.execute('ALTER TABLE processing_dirty_row ADD COLUMN Tbl TEXT')
             processing_rail.install(self.cx, PROCESSING_DIRTY_SETTINGS)
             # what the census reads, apart from what readers need to see (processing_membership.CENSUS_INPUTS);
             # -1 never equals a generation, so a database new to these columns runs its next census in full
@@ -1688,6 +1810,40 @@ class SQLiteStore:
                             (DEFAULT_SETTINGS['trust_trackers'],))
             for k, v in DEFAULT_SETTINGS.items():
                 self.cx.execute('INSERT OR IGNORE INTO setting (Name, Value) VALUES (?,?)', (k, v))
+            from . import chatlog                 # ...each card row's place on it, once (chatlog.place_old)
+            chatlog.place_old(self.cx); chatlog.said_old(self.cx)
+            # BACKUPS ARE SET PER LEVEL (the owner, 2026-12-04): the two lists - every job's (triage_backup_ai) and a coding session's
+            # (backup_brains, CLI names; '*' was no list, every other one) - become each level's backups, in that order, where a level has
+            # none of its own yet. Once: the old rows go with it
+            old = dict(self.cx.execute("SELECT Name, Value FROM setting WHERE Name IN ('triage_backup_ai','backup_brains')").fetchall())
+            if old:
+                coding = str(old.get('backup_brains') or '').strip()
+                named = [x.strip() for x in str(old.get('triage_backup_ai') or '').split(',') if x.strip()]
+                named += [f'cli:{x.strip()}' for x in ('' if coding == '*' else coding).split(',') if x.strip()]
+                named = list(dict.fromkeys(named))
+                if named:
+                    row = self.cx.execute("SELECT Value FROM setting WHERE Name='ai_route_brain_by_level'").fetchone()
+                    try: lv = json.loads((row[0] if row else '') or '{}')
+                    except ValueError: lv = {}
+                    lv = lv if isinstance(lv, dict) else {}
+                    for l in ('quick', 'normal', 'hard'):
+                        v = lv.get(l) if isinstance(lv.get(l), dict) else {}
+                        if not v.get('backups'): lv[l] = {**v, 'backups': named}
+                    self.cx.execute("INSERT INTO setting (Name, Value, UpdatedBy) VALUES ('ai_route_brain_by_level', ?, 'migration') "
+                                    "ON CONFLICT(Name) DO UPDATE SET Value=excluded.Value, UpdatedBy='migration'", (json.dumps(lv),))
+                self.cx.execute("DELETE FROM setting WHERE Name IN ('triage_backup_ai','backup_brains')")
+            # SUGGESTIONS ARE ONE ROW (the owner, 2026-12-04): Suggestions (on/off), Ranked by and the words' engine became Suggestions by - a
+            # decision-model card or Off. Off stays off; a card he named keeps it; the one under Where reports go is kept where it is a decision
+            # card with its key; nothing else is picked for him. Once: the old rows go with it
+            old = dict(self.cx.execute("SELECT Name, Value FROM setting WHERE Name IN ('suggest_on','suggest_rank','suggest_engine','intent1_key','intent1_url')").fetchall())
+            if old:
+                from .decide import is_decision
+                rank, judge = str(old.get('suggest_rank') or ''), str((self.cx.execute("SELECT Value FROM setting WHERE Name='judge_ai'").fetchone() or [''])[0] or '')
+                keyed = {f'connector:{r[0]}' for r in self.cx.execute("SELECT ConnectorId, Type FROM connector WHERE Active AND IFNULL(Secret,'') <> ''") if is_decision(r[1])}
+                by = ('off' if str(old.get('suggest_on') or '1') == '0' else rank if rank.startswith('connector:')
+                      else judge if rank in ('decision', 'jev', '') and judge in keyed else 'off')
+                self.cx.execute("UPDATE setting SET Value=?, UpdatedBy='migration' WHERE Name='suggest_by'", (by,))
+                self.cx.execute("DELETE FROM setting WHERE Name IN ('suggest_on','suggest_rank','suggest_engine','intent1_key','intent1_url')")
             # AUTO ROUTING ON (the owner, 2026-11-06: "it should be on auto routing by default"). The old seed was 'fixed' with no
             # writer; a Fixed the owner chose carries who saved it (brainroute.set_panel, the Settings row), so only the seed moves
             self.cx.execute("UPDATE setting SET Value='auto', UpdatedBy='migration' WHERE Name='ai_route_mode' AND Value='fixed' "
@@ -1707,7 +1863,7 @@ class SQLiteStore:
                          ('xai', 'xAI Grok'),
                          ('gemini', 'Google Gemini'),
                          ('cohere', 'Cohere'),
-                         ('deepseek', 'DeepSeek'),
+                         ('deepseek', 'DeepSeek'), ('subq', 'SubQ'),
                          ('perplexity', 'Perplexity'),
                          ('fireworks_ai', 'Fireworks AI'), ('nvidia_nim', 'NVIDIA NIM'), ('sambanova', 'SambaNova'), ('deepinfra', 'DeepInfra'), ('novita', 'Novita AI'), ('hyperbolic', 'Hyperbolic'), ('bedrock', 'AWS Bedrock'),
                          ('hipaa_ai', 'HIPAA AI'),
@@ -1784,13 +1940,27 @@ class SQLiteStore:
                 self.cx.execute('''INSERT INTO connector (Type, Name, Roles)
                                    SELECT ?, ?, ? WHERE NOT EXISTS
                                    (SELECT 1 FROM connector WHERE Type=?)''',
-                                (t, n, DEFAULT_ROLES.get(t, ''), t))
-            for t, r in DEFAULT_ROLES.items():        # dbs from before roles existed
-                self.cx.execute('UPDATE connector SET Roles=? WHERE Type=? AND Roles IS NULL', (r, t))
-            # Reddit's card became an agent tool when it learned to post: one from before, an inbox alone, gains the role once
-            if self.cx.execute("SELECT 1 FROM setting WHERE Name='reddit_tool_role'").fetchone() is None:
-                self.cx.execute("UPDATE connector SET Roles='trigger,tool' WHERE Type='reddit' AND Roles='trigger'")
-                self.cx.execute("INSERT OR REPLACE INTO setting (Name, Value) VALUES ('reddit_tool_role','1')")
+                                (t, n, default_roles(t), t))
+            for (t,) in self.cx.execute('SELECT DISTINCT Type FROM connector WHERE Roles IS NULL').fetchall():     # dbs from before roles existed
+                self.cx.execute('UPDATE connector SET Roles=? WHERE Type=? AND Roles IS NULL', (default_roles(t), t))
+            # ...EVERY CARD IS AN AGENT TOOL NOW, once (default_roles) - but one he took `tool` off stays off: his off is a save of its Roles
+            # (server.save_connector's create/edit row) without `tool` where the card had it - by its last save, or the type's own default
+            # before this (NO_TOOL_BEFORE). A save that merely kept a default without it was no choice of his
+            if self.cx.execute("SELECT 1 FROM setting WHERE Name='tool_by_default'").fetchone() is None:
+                had = {cid: t not in NO_TOOL_BEFORE for cid, t in self.cx.execute('SELECT ConnectorId, Type FROM connector').fetchall()}
+                off = set()
+                for cid, det in self.cx.execute("SELECT EntityId, Detail FROM audit WHERE EntityType='connector' AND Action IN ('create','edit') "
+                                                "AND Detail LIKE '%\"Roles\"%' ORDER BY Id").fetchall():
+                    try: r = json.loads(det).get('Roles')
+                    except (ValueError, AttributeError): continue
+                    if not isinstance(r, str) or cid not in had: continue
+                    now = 'tool' in r.split(',')
+                    if had[cid] and not now: off.add(cid)
+                    had[cid] = now
+                for cid, roles in self.cx.execute('SELECT ConnectorId, Roles FROM connector').fetchall():
+                    if cid not in off and 'tool' not in (roles or '').split(','):
+                        self.cx.execute('UPDATE connector SET Roles=? WHERE ConnectorId=?', (','.join(filter(None, (roles, 'tool'))), cid))
+                self.cx.execute("INSERT OR REPLACE INTO setting (Name, Value) VALUES ('tool_by_default','1')")
             # Product rename without touching a name the owner customised.
             self.cx.execute("UPDATE connector SET Name='Company Hub' WHERE Type='handbook' AND Name='Company handbook'")
             # SECRETS ARE SEALED (vault.py): a database from before kept them as text - seal those in place, once each
@@ -1817,7 +1987,6 @@ class SQLiteStore:
                 self.cx.execute("INSERT OR REPLACE INTO setting (Name, Value) VALUES ('handbook_on_by_default','1')")
             # operator documents start from shipped templates (John Smith placeholder) -
             # first run only; the owner's edits are never overwritten
-            from pathlib import Path
             # data heal: the owner-name pass (server._heal_owner_docs) used to save every doc it
             # retokenized as 'startup', which the rule below reads as "somebody edited this" -
             # so one launch after a real owner was known, NO doc tracked the template any more.
@@ -1827,27 +1996,7 @@ class SQLiteStore:
             self.cx.execute("UPDATE doc SET UpdatedBy='template' WHERE UpdatedBy='startup' AND Name<>'soul'")
             if self.cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory'").fetchone():   # an older install, not yet drained
                 self._heal_notes()
-            for name in OWNER_DOCS:
-                f = Path(__file__).parent / 'templates' / f'{name}.md'
-                if f.exists():
-                    txt = f.read_text(encoding='utf-8')
-                    self.cx.execute('INSERT OR IGNORE INTO doc (Name, Content, UpdatedBy, UpdatedAt) VALUES (?,?,?,?)',
-                                    (name, txt, 'template', _now()))
-                    # SOUL is the safety constitution every prompt is stacked on. An old UI/test
-                    # path could save it as an empty edited document, which disabled the shipped
-                    # boundaries forever because edited docs correctly stop following templates.
-                    # Empty carries no owner intent to preserve: restore the complete default, and
-                    # let the interview replace it only after the owner actually answers.
-                    # ...and not only SOUL: a document went blank on a live install (2026-09-01) and its
-                    # reader ran with nothing until somebody looked. Empty is empty.
-                    self.cx.execute("UPDATE doc SET Content=?, UpdatedBy='template', UpdatedAt=? "
-                                    "WHERE Name=? AND TRIM(IFNULL(Content,''))=''",
-                                    (txt, _now(), name))
-                    # a doc NOBODY ever touched keeps tracking the shipped template, so template
-                    # improvements reach existing installs - the first edit (owner or machine)
-                    # changes UpdatedBy and makes the document theirs, never overwritten again
-                    self.cx.execute("UPDATE doc SET Content=?, UpdatedAt=? WHERE Name=? AND UpdatedBy='template' AND Content<>?",
-                                    (txt, _now(), name, txt))
+            self.seed_docs()
             # A DOC THE OWNER HAS TOUCHED STOPS TRACKING THE TEMPLATE, which is right - and it means a
             # WRONG shipped rule stays wrong forever on exactly the installs that use the product most.
             # TRIAGE.md told the model "a stranger's pull request or issue is fyi - never task", so every
@@ -1936,7 +2085,7 @@ class SQLiteStore:
             row = self.cx.execute("SELECT Content, UpdatedBy FROM doc WHERE Name='triage'").fetchone()
             if row and row['UpdatedBy'] != 'owner':
                 from .histgen import HIST_END, HIST_START, TITLES, _splice
-                guide = (Path(__file__).parent / 'templates' / 'triage.md').read_text(encoding='utf-8')
+                guide = shipped.text('triage')
                 body = row['Content'] or ''
                 hist = body.split(HIST_START, 1)[1].split(HIST_END, 1)[0] if HIST_START in body and HIST_END in body else ''
                 head = body.split(f'## {TITLES["triage"]}\n{HIST_START}', 1)[0].strip()
@@ -2111,6 +2260,22 @@ class SQLiteStore:
                     elif c.get('cron') != TWICE_A_DAY: logger.info(f"reports: {c.get('title') or 'an Advisor report'} (SourceId {r['SourceId']}) keeps the clock it was given - "
                                       f"{ {k: c[k] for k in ('cron', 'daily_at', 'every_minutes', 'on_startup') if c.get(k)} or 'none'}")
                 self.cx.execute("INSERT INTO setting (Name, Value, UpdatedBy) VALUES ('advisor_twice_a_day', '1', 'migration')")
+            # WHERE A TASK'S WORK WENT IS TASKUARY'S OWN RECORD (ci.KEY), never a comment (red team round 7: an agent's answer reading
+            # `PULL REQUEST {...}` was the PR its close-out merged): the marks ci itself wrote - as 'ci' or the owner's press, ActorType
+            # 'agent', which no agent's or person's words are filed under - are read into it once
+            if not self.cx.execute("SELECT 1 FROM setting WHERE Name='ci_landed_moved'").fetchone():
+                from . import ci
+                recs = {}
+                for tid_, body in self.cx.execute("SELECT TaskId, Body FROM comment WHERE ActorType='agent' AND Actor IN ('ci','owner') AND "
+                                                  "(Body LIKE 'PULL REQUEST {%' OR Body LIKE 'PUSHED {%' OR Body LIKE 'CI FEEDBACK %') ORDER BY CommentId").fetchall():
+                    r, b = recs.setdefault(tid_, {}), str(body)
+                    if b.startswith(ci.CI_MARK): r.setdefault('fed', []).append(b.split('\n', 1)[0][len(ci.CI_MARK):].strip()); continue
+                    kind, mark = ('pr', ci.PR_MARK) if b.startswith(ci.PR_MARK) else ('push', ci.PUSH_MARK)
+                    try: r.update({kind: json.loads(b[len(mark):].strip()), 'kind': kind})
+                    except ValueError: pass
+                for tid_, r in recs.items():
+                    self.cx.execute("INSERT OR IGNORE INTO setting (Name, Value, UpdatedBy) VALUES (?, ?, 'migration')", (f'{ci.KEY}:{tid_}', json.dumps(r)))
+                self.cx.execute("INSERT INTO setting (Name, Value, UpdatedBy) VALUES ('ci_landed_moved', '1', 'migration')")
             # THE TRIAGE LINE, once (the owner, 2026-10-16: "most reports should not go through triage"): every report triaged
             # every run before it existed, so each is given the line its own behaviour already says - a monitor keeps its condition,
             # a digest never (reports.triage_from). BEFORE the card pass below, which would write the default `never` into all of them
@@ -2130,11 +2295,13 @@ class SQLiteStore:
                 try: c = json.loads(cj or '{}')
                 except ValueError: continue
                 if (n := from_old_rules(c)) != c: self.cx.execute('UPDATE source SET ConfigJson=? WHERE SourceId=?', (json.dumps(n), sid_))
-            # data heal: 'triage' was a fourth Kind the pickers never offered, so those tasks
+            # data heal: 'triage' (and the retired 'research', 'marketing', 'assistant') was a Kind the pickers never offered, so those tasks
             # showed a kind the dropdown could not represent - and every one of them had a
             # coding agent dispatched at it, because the gate was "not a reply" and not the
             # kind itself. They are plain tasks on the owner's list: 'general'.
-            self.cx.execute("UPDATE task SET Kind='general' WHERE Kind='triage'")
+            self.cx.execute("UPDATE task SET Kind='general' WHERE Kind IN ('triage', 'research', 'marketing', 'assistant')")
+            # ...and the agent report's marker from when one profile was special: one marker, so every reader takes one
+            self.cx.execute("UPDATE comment SET Body='AGENT REPORT'||substr(Body, 13) WHERE Body LIKE 'CODER REPORT%'")
             # data heal: timestamps stored as raw ISO/UTC ('...T18:44:00Z') sorted above later
             # local rows and lied about the hour - normalize the survivors once
             for mid, sent in self.cx.execute("SELECT MessageId, SentAt FROM message WHERE SentAt LIKE '%T%'").fetchall():
@@ -2158,14 +2325,6 @@ class SQLiteStore:
                                    SELECT MAX(rv.ReviewId) FROM review rv LEFT JOIN message m ON m.MessageId=rv.MessageId
                                    WHERE rv.Status='pending'
                                    GROUP BY rv.TaskId, rv.Kind, lower(IFNULL(m.FromEmail, IFNULL(m.FromName, ''))))""")
-            # ...and the email drafts it wrongly retired come back: superseded with nobody deciding, on a task still open,
-            # whose email is still owed (its slot names this draft and is not done)
-            for r in self.cx.execute("""SELECT rv.ReviewId, t.Checklist FROM review rv JOIN task t ON t.TaskId=rv.TaskId
-                                         WHERE rv.Kind='slot' AND rv.Status='superseded' AND rv.DecidedBy IS NULL
-                                         AND t.Status NOT IN ('done','dropped')""").fetchall():
-                try: owed = any(isinstance(i, dict) and i.get('rid') == r[0] and not i.get('done') for i in json.loads(r[1] or '[]'))
-                except (TypeError, ValueError): owed = False
-                if owed: self.cx.execute("UPDATE review SET Status='pending' WHERE ReviewId=?", (r[0],))
             # escalation reviews are gone: they only ever came from the headless report contract
             # ('needs_you'), and a live session asks you IN the terminal. Old pending ones would
             # render as a reply draft with nothing to send, so they resolve on first open - the
@@ -2245,10 +2404,19 @@ class SQLiteStore:
             try: yield
             finally: _PINNED.at = was
     def _rows(self, q, p=()):
+        if (m := _REQ.get()) is None or q.lstrip()[:6].upper() != 'SELECT' or _VOLATILE.search(q) or _UNSURE.search(q): return self._read(q, p)
+        k, now = (id(self), q, repr(p)), time.monotonic()
+        gen = self.cx.read_gen(sorted({x.lower() for x in _READS.findall(q)})) if hasattr(self.cx, 'read_gen') else self.cx.total_changes
+        if (got := m.get(k)) and got[0] == gen and now - got[1] < READ_KEPT: return [dict(r) for r in got[2]]
+        open_ = self.cx.in_transaction
+        rows = self._read(q, p)
+        if not open_ and not self.cx.in_transaction: m[k] = (gen, now, [dict(r) for r in rows])
+        return rows
+    def _read(self, q, p=()):
         if (pin := getattr(_PINNED, 'at', None)) and pin[0] is self and q.lstrip()[:6].upper() == 'SELECT' and not self.lock._is_owned():
             return [dict(r) for r in pin[1].execute(q, p).fetchall()]
         if q.lstrip()[:6].upper() == 'SELECT' and self._off_writer():
-            with self._snapshot_read() as cur: return [dict(r) for r in cur.execute(q, p).fetchall()]
+            with self._reader() as cur: return [dict(r) for r in cur.execute(q, p).fetchall()]
         with self.lock: return [dict(r) for r in self.cx.execute(q, p).fetchall()]
     def _one(self, q, p=()):
         r = self._rows(q, p); return r[0] if r else None
@@ -2318,8 +2486,13 @@ class SQLiteStore:
                     if table != 'source': raise ValueError('only sources have LastPolledAt')
                     values.append(last_polled_at)
                     assignments.append('LastPolledAt=?')
+                # ...NOR IN WHO IS TRUSTED (2026-11-27): a checkpoint, a cursor or the signature read off Sent mail is no rule's input, but it
+                # lands in ConfigJson, which is (TRUST_INPUTS) - every mail poll moved change_gen 'trust' and the next rail judged every
+                # open task's hold again. The one road for poll metadata keeps the generation where it stood, in the same transaction
+                gen = self.cx.execute("SELECT Gen FROM change_gen WHERE Tbl='trust'").fetchone()
                 self.cx.execute(f"UPDATE {table} SET {','.join(assignments)} WHERE {key}=?",
                                 [*values, row_id])
+                if gen is not None: self.cx.execute("UPDATE change_gen SET Gen=? WHERE Tbl='trust'", (gen[0],))
                 self.cx.commit()
                 self._writes += 1
                 # Watermarks and poll checkpoints do not participate in a processing item.
@@ -2522,7 +2695,7 @@ class SQLiteStore:
         # leaves the task waiting (a self-close that drafted a reply) is not a close and gets no row; a delivered promise is
         # already its own row (promise.made) and the actor says so.
         # ...and every road that opens a closed one again says so (Close out starts a new round there) - 'reopened', not new mail's own
-        # 'reopen' (ingest._reopen), which is the rail's arrival clock (processing_unread.came_back): a Reopen press is not an arrival
+        # 'reopen' (ingest._reopen), which is the rail's arrival clock (processing_unread.arrival): a Reopen press is not an arrival
         if 'Status' in fields and was in ('done', 'dropped') and fields['Status'] not in ('done', 'dropped'):
             self.audit('task', task_id, 'reopened', actor, 'human' if actor in ('owner', 'web') else 'agent', {'from': was})
         if fields.get('Status') in ('done', 'dropped') and was not in (None, 'done', 'dropped') and actor != 'promise':
@@ -2532,16 +2705,6 @@ class SQLiteStore:
                 facts['who'] = was_row['Assignee'][7:].lower(); facts['due'] = was_row.get('DueAt')
                 try: facts['late_days'] = max(0, (datetime.now().date() - datetime.strptime(str(was_row.get('DueAt') or '')[:10], '%Y-%m-%d').date()).days)
                 except ValueError: pass
-            # ...the skill it was worked from, and whether the last mail on it asked something - what the ledger counts about a
-            # KIND of work (skill_facts.py, build step 5): "closed with a question open" is the model's intent, never a word match
-            from . import skills as _pb
-            if _pb.of_task(was_row):
-                # ...and still open only when the owner's own word did not come after it (the review, 2026-10-12: the opening mail alone
-                # counted every task as closed on an open question)
-                li = self.last_inbound_on_task(task_id); v = self.message_verdict(li['MessageId']) if li else None
-                own = self.own_reply_on_thread(li.get('ConversationId'), task_id) if li else None
-                facts.update(skill=_pb.of_task(was_row), asked=bool(v and v.get('intent') in ('task', 'reply_only')
-                                                                    and not (own and str(own.get('SentAt') or '') >= str(li.get('SentAt') or ''))))
             outcomes.record(self, 'task.closed', 'task', task_id, actor, facts=facts)
         self._bump_snapshots()
         # Timeline rows carry task/review state too, so a task transition changes both views.
@@ -2780,7 +2943,7 @@ class SQLiteStore:
         already read its own words the owner's look wrote nothing and the task seemed untouched."""
         return {int(r['LocalId']) for r in self._rows(
             "SELECT DISTINCT m.LocalId FROM funnel_state f JOIN processing_member m ON f.Key='processing:'||m.ItemId "
-            "WHERE m.EntityKind='task' AND m.RetiredAt IS NULL AND f.By IN ('owner','you') "
+            "WHERE m.EntityKind='task' AND m.RetiredAt IS NULL AND f.By IN ('owner','you') "      # (kinds.OWNER_ACTORS)
             "AND f.At >= date('now','localtime')") if str(r['LocalId']).isdigit()}
     def list_tasks(self, status=None, active_only=False, q=None, also=(), shown=False):
         """Task rows, each carrying its latest review, run and handover note.
@@ -2851,7 +3014,9 @@ class SQLiteStore:
                   'DELETE FROM session_resume WHERE TaskId=?',
                   # ...and its worker's events: a question it asked stayed open, and a deleted task still raised its toast (email walk 2026-10-29)
                   'DELETE FROM worker_event WHERE TaskId=?',
-                  'DELETE FROM task WHERE TaskId=?'):
+                  # ...and its chat: its log, its settled cards, and, last, its name (CHAT_INPUTS)
+                  'DELETE FROM chatlog WHERE TaskId=?', 'DELETE FROM kept WHERE TaskId=?',
+                  'DELETE FROM task WHERE TaskId=?', 'DELETE FROM chatlog_task WHERE TaskId=?'):
             self._exec(q, (task_id,))
         self._bump_snapshots()
         self._poke('feed-changed', 'task-changed', task_id=task_id)
@@ -3084,11 +3249,11 @@ class SQLiteStore:
         t = self.promise_task(mid)
         if t and t.get('Status') not in ('done', 'dropped'):
             # ...AN AUTOMATIC CLOSE, so it asks what every automatic close asks (workerstate.live_work, the owner 2026-11-01: "If anything
-            # still working never close the task automatically") and what still waits on the owner there (proposals.owed): an agent put on
+            # still working never close the task automatically") and what still waits on the owner there (card.holds_close): an agent put on
             # the promise kept working a closed task, and a reply drafted on it waited where no page shows one. Kept open, and said
-            from . import buttons, proposals, workerstate as ws
+            from . import buttons, card, proposals, workerstate as ws
             live = ws.live_work(self, t['TaskId'])
-            if not live and not proposals.owed(self, t['TaskId']):
+            if not live and not card.holds_close(self, t['TaskId']):
                 from .concierge import close_task
                 close_task(self, t['TaskId'], 'promise', save=False)
             else: self.add_comment(t['TaskId'], 'promise', 'agent', 'Your sent mail delivered this promise. It stays open - '
@@ -3587,6 +3752,29 @@ class SQLiteStore:
                 self.cx.commit(); self._writes += 1
             except BaseException: self.cx.rollback(); raise
             finally: cur.close()
+    def unread_funnel_item(self, key) -> bool:
+        """BROUGHT BACK, UNREAD (the owner, 2026-12-01: "if you search to bring back it resets the status to back on rail"): the item `key`
+        names loses its read receipts, its deferrals and its funnel_state - it is on the rail again as it was when it arrived, until his own
+        read of it (Next, All read) puts it down. Any item the rail can hold, by one rule. False where no item answers to the key."""
+        from . import processing_reads
+        with self.lock:
+            self._clear_stale(); cur = self.cx.cursor()
+            cur.execute('BEGIN IMMEDIATE')
+            try:
+                clean = bool(processing_reads.active_version(cur)) and not self._processing_reconcile_status_cursor(cur)['pending']
+                target = self._processing_read_target(cur, key)
+                if target is None: self.cx.rollback(); return False
+                picture = self._picture(cur, target[0])
+                cur.executemany('DELETE FROM processing_read_receipt WHERE EntityKind=? AND LocalId=?',
+                                {(u['entity_kind'], u['local_id']) for u in _units_of(picture)})
+                for d in picture['view']['processing_read']['deferrals']: cur.execute('DELETE FROM processing_read_defer WHERE Key=?', (d['key'],))
+                cur.execute('DELETE FROM funnel_state WHERE Key=?', (key,))
+                self._processing_finish_funnel_write(cur, clean)
+                self.cx.commit(); self._writes += 1
+            except BaseException: self.cx.rollback(); raise
+            finally: cur.close()
+        self._poke('feed-changed')
+        return True
     def clear_funnel_state(self, key):
         """Forget one row's state entirely - it is new again. A new chat does this to an agent
         that is still waiting on you: shown once yesterday is not an answer."""
@@ -3653,6 +3841,16 @@ class SQLiteStore:
         """
         return self.backfill_processing('canonical-reads-' + uuid.uuid4().hex,
             fixed_now=fixed_now, live_state=live_state, _activate_reads=True)
+
+    def processing_item_subject(self, key):
+        """What a rail row stands for, by its own key: ('task', id) where a task is the row, else ('message', id) - None where it is neither."""
+        with self._processing_read() as cur:
+            t = self._processing_read_target(cur, key)
+            if not t: return None
+            rows = cur.execute("SELECT EntityKind,LocalId FROM processing_member WHERE ItemId=? AND RetiredAt IS NULL AND EntityKind IN ('task','message')",
+                               (t[0],)).fetchall()
+        got = {r['EntityKind']: r['LocalId'] for r in rows}
+        return next(((k, int(got[k])) for k in ('task', 'message') if str(got.get(k) or '').isdigit()), None)
 
     def processing_item_ideas(self, key):
         """The Advisor ideas a rail row IS - none when a task is the row, since the task decides then."""
@@ -4276,6 +4474,11 @@ class SQLiteStore:
         if self._rail_cx is None:
             with self._writer_reads(), self._processing_read() as cur: yield cur
             return
+        with self._reader(snapshot=True) as cur: yield cur
+    @contextlib.contextmanager
+    def _reader(self, snapshot: bool = False):
+        """A pooled reader connection's cursor. A lone SELECT is its own snapshot in WAL, so it is read with no BEGIN/ROLLBACK around it
+        (those were half of a press's statements); `snapshot` holds one across every read of the block."""
         with self._readers_lock:
             if self._closed: raise sqlite3.ProgrammingError('Cannot operate on a closed database.')
             cx = self._readers.pop() if self._readers else None
@@ -4286,10 +4489,10 @@ class SQLiteStore:
             cx.execute('PRAGMA busy_timeout=5000')
         cur = cx.cursor()
         try:
-            cur.execute('BEGIN')
+            if snapshot: cur.execute('BEGIN')
             yield cur
         finally:
-            try: cur.close(); cx.rollback(); keep = True
+            try: cur.close(); cx.in_transaction and cx.rollback(); keep = True
             except sqlite3.Error: keep = False
             with self._readers_lock:
                 if keep and not self._closed and len(self._readers) < READERS_KEPT: self._readers.append(cx); cx = None
@@ -4316,6 +4519,14 @@ class SQLiteStore:
                 if first is None or first > low + 1: return None
                 return {(str(k), str(i)) for k, i in cx.execute(sql[1], (low, high))}
         except sqlite3.OperationalError: return None
+
+    def rail_cards_only(self, low, high) -> bool:
+        "Was every write in (low, high] one that moves only its own task's card (processing_rail.CARD_ONLY)? False when that cannot be told."
+        from . import processing_rail
+        try:
+            cx, lock = (self._rail_cx, self._rail_lock) if self._rail_cx is not None else (self.cx, self.lock)
+            with lock: return processing_rail.cards_only(cx, low, high)
+        except sqlite3.OperationalError: return False
 
     def rail_touched_tasks(self, low, high):
         """The tasks a write in (low, high] can have moved, by the rail's own reading of its dirty rows (processing_rail.touched): its own
@@ -4372,7 +4583,7 @@ class SQLiteStore:
             elif rows:
                 roots, structural = processing_rail.touched(cur, rows, lambda i: processing_rail.follow(rail['redirect'], i))
                 if roots is None: rail = self._rail_build(cur, as_of, history_days, projection_live)
-                else: self._rail_update(cur, rail, roots, structural, any(k in processing_rail.ENTITY_KINDS for k, _ in rows),
+                else: self._rail_update(cur, rail, roots, structural, processing_rail.census_moved(cur, rail['mark']),
                                         as_of, history_days, projection_live)
             rail['mark'] = top
             self._processing_display_cache[key] = rail
@@ -4419,10 +4630,11 @@ class SQLiteStore:
         from .processing_projection import Prefetch
         return Prefetch(cur, {r: rail['lineage'][r] for r in roots})
 
-    def _rail_publish(self, cur, rail):
-        """The view readers take, swapped in whole: order, projections, hashes, coverage."""
+    def _rail_publish(self, cur, rail, census=True):
+        """The view readers take, swapped in whole: order, projections, hashes, coverage. `census`: whether a write since can have moved
+        what the census counts - a comment's, a transcript's or a run's cannot (processing_rail.census_moved), and is counted from the last."""
         rail['order'] = sorted(rail['selected'])
-        rail['coverage'] = self._rail_coverage(cur, rail)
+        rail['coverage'] = self._rail_coverage(cur, rail) if census or not rail.get('coverage') else self._rail_baselines(cur, rail['coverage'])
         rail['view'] = (rail['order'], rail['proj'], rail['hash'], rail['coverage'])
 
     def _rail_project(self, cur, rail, root, projection_live, pre=None):
@@ -4434,7 +4646,8 @@ class SQLiteStore:
 
     def _rail_update(self, cur, rail, roots, structural, reselect, as_of, history_days, projection_live):
         """Re-project the touched roots; on a structural change (an item or member moved) re-derive roots and
-        lineage and re-project whatever lineage changed; on an entity change re-derive the window."""
+        lineage and re-project whatever lineage changed; on a write to what the census reads (`reselect`, processing_rail.census_moved)
+        re-derive the window and count the census again."""
         rail['proj'], rail['hash'] = dict(rail['proj']), dict(rail['hash'])     # copy-on-write: readers hold the old view
         if structural:
             old = rail['lineage']
@@ -4447,7 +4660,7 @@ class SQLiteStore:
         for root in todo: self._rail_project(cur, rail, root, projection_live, pre)
         for root in list(rail['proj']):
             if root not in rail['selected']: rail['proj'].pop(root); rail['hash'].pop(root)
-        self._rail_publish(cur, rail)
+        self._rail_publish(cur, rail, census=structural or reselect)
 
     def _rail_selected(self, cur, rail, as_of, history_days):
         """The roots in the history window. The HTTP history window must constrain the expensive projection,
@@ -4498,6 +4711,12 @@ class SQLiteStore:
                 WHERE pm.RetiredAt IS NULL AND t.Status NOT IN ('done','dropped') AND COALESCE(t.SourceRef,'')!='assistant:dock' '''):
             if (root := follow(row['ItemId'])) in roots: selected.add(root)
         return selected
+
+    @staticmethod
+    def _rail_baselines(cur, coverage):
+        "The census as last counted, with the migrations finished since - a migration's completion leaves no dirty row."
+        return {**coverage, 'completed_baselines': [r[0] for r in cur.execute(
+            "SELECT Version FROM processing_migration WHERE Completion='complete' ORDER BY Version").fetchall()]}
 
     def _rail_coverage(self, cur, rail):
         member_count = cur.execute('''SELECT COUNT(*) FROM processing_member pm
@@ -4583,8 +4802,14 @@ class SQLiteStore:
                     if active:
                         self.cx.commit()
                         return self._processing_backfill_summary(cur, active, 'already_active')
-                    if self._processing_reconcile_status_cursor(cur)['pending']:
-                        raise ValueError('processing membership must be reconciled before activation')
+                    if (st := self._processing_reconcile_status_cursor(cur))['pending']:
+                        # ...a write since the census that it never reads (a task's origin, judged and kept by the chat's worker - release-40 CI:
+                        # it landed between the census and this) is settled here as the census's own skip settles it; anything it reads is not
+                        from .processing_membership import census_current
+                        if st['conflicts'] or not census_current(cur):
+                            raise ValueError('processing membership must be reconciled before activation')
+                        cur.execute('''UPDATE processing_reconcile_state SET AttemptedGeneration=DirtyGeneration,
+                            ReconciledGeneration=DirtyGeneration WHERE Singleton=1''')
                 prior = cur.execute("SELECT Completion FROM processing_migration WHERE Version=?", (str(version),)).fetchone()
                 if prior and prior[0] == 'complete':
                     self.cx.commit()
@@ -4723,6 +4948,8 @@ class SQLiteStore:
                 for idea in ideas:
                     if idea.get('MessageId'): linked.setdefault(idea['MessageId'], []).append(idea)
                 for idea_rows in linked.values(): idea_rows.sort(key=lambda x: x['IdeaId'], reverse=True)
+                # ...the rows the census groups, never fewer: an auto-reply on no task was evaluated with no message of its own
+                ungrouped_m, ungrouped_m_params = ungrouped_message_sql('m')
                 q = f'''SELECT m.MessageId,m.Channel,m.SourceName,m.Subject,m.FromName,m.FromEmail,
                     m.SentAt,m.CreatedAt IngestedAt,m.ConversationId,substr(m.BodyText,1,4000) Preview,
                     m.Status MsgStatus,m.SourceLink,m.TaskId,m.Direction,m.Brief,m.TriageTitle,m.SenderClass,
@@ -4738,8 +4965,8 @@ class SQLiteStore:
                       (SELECT MAX(ReviewId) FROM review GROUP BY MessageId)) rv ON rv.MessageId=m.MessageId
                     LEFT JOIN (SELECT MessageId,COUNT(*) n FROM attachment GROUP BY MessageId) att ON att.MessageId=m.MessageId
                     LEFT JOIN (SELECT TaskId,COUNT(*) n FROM message WHERE Status NOT IN ('context','history') GROUP BY TaskId) ch ON ch.TaskId=m.TaskId
-                    WHERE m.Status NOT IN ('context','history','skipped') ORDER BY m.MessageId'''
-                feed_rows = [dict(r) for r in cur.execute(q).fetchall()]
+                    WHERE m.Status NOT IN ('context','history','skipped') AND NOT {ungrouped_m} ORDER BY m.MessageId'''
+                feed_rows = [dict(r) for r in cur.execute(q, ungrouped_m_params).fetchall()]
                 from .categories import category_of, team_domains_of
                 team = team_domains_of(settings)
                 try: funnel_hours = max(1, int(settings.get('funnel_hours') or 12))
@@ -4900,22 +5127,25 @@ class SQLiteStore:
         q, p = 'SELECT * FROM brainroute WHERE At>=?', [since]
         if task_id is not None: q, p = q + ' AND TaskId=?', p + [int(task_id)]
         return self._rows(q + ' ORDER BY Id DESC LIMIT ?', p + [int(limit)])
+    def brain_paces(self, since: str, limit: int = 20000) -> list:
+        "Each route row's time and calls since `since`, newest first - only what aiusage.pace reads, never the reason or the words."
+        return self._rows('SELECT Id, At, Job, TaskId, Pick, Model, Ran, Tier, Ms, Calls, Sid, FellFrom FROM brainroute WHERE At>=? ORDER BY Id DESC LIMIT ?',
+                          (since, int(limit)))
     def brain_route_of_session(self, sid: str):
         return self._one('SELECT * FROM brainroute WHERE Sid=? ORDER BY Id DESC LIMIT 1', (str(sid),))
     # ── how hard a task's work is, and what data it carries (triage's judgements; brainroute reads them) ────────
     def task_judged(self, task_id) -> dict:
         return self._one('SELECT * FROM task_judged WHERE TaskId=?', (int(task_id),)) or {}
     def judge_task(self, task_id, v: dict, by: str) -> dict:
-        """Triage's newest word on how hard and how sure, unless the owner corrected it - theirs stands. The data class only ever
-        goes UP from a reading: one sensitive message makes the task sensitive (the worst wins, as origin does), and only the owner
-        brings it back down. A judgement the verdict did not give is left as it was.
-        HOW HARD AND HOW SURE ARE THE OWNER'S ALONE (2026-11-23): triage judges no difficulty, so a verdict that still carries one - an older
-        stored verdict reused, an owner's own TRIAGE.md that asks for it - moves nothing; only his correction on the task does."""
+        """Triage's newest word on the task's level (quick, standard, hard: the AI Settings > AI routing gives it), unless the owner
+        corrected it - theirs stands, and no later triage writes over it. How sure is his alone. The data class only ever goes UP
+        from a reading: one sensitive message makes the task sensitive (the worst wins, as origin does), and only the owner brings it
+        back down. A judgement the verdict did not give is left as it was."""
         was = self.task_judged(task_id); owner = by == 'owner'
-        held = not owner
+        held = was.get('By') == 'owner' and not owner
         d, sure, dc = v.get('difficulty'), v.get('sure'), v.get('data_class')
         new = {'Difficulty': was.get('Difficulty') if held or d not in ('quick', 'standard', 'hard') else d,
-               'Sure': was.get('Sure') if held or not isinstance(sure, bool) else int(sure),
+               'Sure': was.get('Sure') if not owner or not isinstance(sure, bool) else int(sure),
                'DataClass': dc if dc in ('ordinary', 'sensitive') and (owner or dc == 'sensitive' or not was.get('DataClass')) else was.get('DataClass')}
         if was and all(new[k] == was.get(k) for k in new) and not owner: return was
         self._exec_unseen('INSERT OR REPLACE INTO task_judged (TaskId,Difficulty,Sure,DataClass,By,At) VALUES (?,?,?,?,?,?)',
@@ -5062,7 +5292,7 @@ class SQLiteStore:
             FROM task t
             LEFT JOIN comment c ON c.CommentId=(SELECT MAX(c2.CommentId) FROM comment c2
                 WHERE c2.TaskId=t.TaskId AND (c2.ActorType='assistant_agent'
-                    OR c2.Body LIKE 'HANDOVER NOTE%' OR c2.Body LIKE 'AGENT REPORT%' OR c2.Body LIKE 'CODER REPORT%'))
+                    OR c2.Body LIKE 'HANDOVER NOTE%' OR c2.Body LIKE 'AGENT REPORT%'))
             LEFT JOIN transcript tr ON tr.TranscriptId=(SELECT MAX(tr2.TranscriptId) FROM transcript tr2 WHERE tr2.TaskId=t.TaskId)
             WHERE COALESCE(t.SourceRef,'') NOT IN ('assistant:dock','assistant:concierge')
                 AND (t.Status IN ('open','waiting','in_progress') OR (t.Status='done'
@@ -5121,6 +5351,10 @@ class SQLiteStore:
             self._bump_snapshots()
             from . import events                 # ...one event on the task: what its agent hears of it (events.py)
             events.arrived(self, mid, task_id)
+            # ...AND IT IS IN ITS TASK'S CHAT AS IT LANDS, never only once somebody reads the task (chatlog.came_in, by the log's own worker): a
+            # chat written by its readers drew a message where the first read after it found it, not where it came
+            from . import chatlog
+            chatlog.advance_soon(self, task_id, whole=True)
             self._poke('feed-changed', 'task-changed', message_id=mid, task_id=task_id)
         else:
             self._poke('feed-changed', message_id=mid)
@@ -5411,7 +5645,7 @@ class SQLiteStore:
         if isinstance(verdict, dict) and isinstance(verdict.get('thread'), dict) and mid:
             verdict = {**verdict, 'thread': thread_pinned(verdict['thread'], mid)}
             if tid: self._exec('UPDATE task SET ThreadJson=? WHERE TaskId=?', (json.dumps(verdict['thread'], default=str), tid))
-        if isinstance(verdict, dict) and tid: self.judge_task(tid, verdict, 'triage')     # how hard, how sure, what data (the router)
+        if isinstance(verdict, dict) and tid: self.judge_task(tid, verdict, 'triage')     # the task's level, what data (the router)
         return self._exec('''INSERT INTO route
             (MessageId,TaskId,Decision,Score,Reason,CandidatesJson,RoutedBy,CreatedAt,RawOutput,ParseError,VerdictJson)
             VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
@@ -5483,8 +5717,9 @@ class SQLiteStore:
         elif line_id and task_id:
             from . import chatlog
             chatlog.filed(self, task_id, line_id, {'Body': body, 'ActorType': actor_type, 'CreatedAt': at, 'Files': fj})
-        elif actor_type == 'assistant_user' and actor in ('owner', 'you') and task_id:
+        elif actor_type == 'assistant_user' and is_owner(actor) and task_id:
             from . import chatlog                    # ...a line of his filed with no name to hear it by: his line where it is filed
+            chatlog.opener(self, task_id, his=True)  # ...under what made the task, where it opens it
             chatlog.put(self, task_id, 'line', f'c:{cid}', {'at': at, **chatlog.his({'Body': body, 'Files': fj})}, src=f'comment:{cid}')
         return cid
     def add_comment_once(self, task_id, actor, actor_type, body, files=None):
@@ -5567,7 +5802,7 @@ class SQLiteStore:
         from . import events                     # ...a press of his on a task is a fact its agent hears (events.audited)
         events.audited(self, et, eid, action, actor, d)
         # ...HIS PRESS ON A TASK is a line of its chat from the moment he makes it (chatlog.pressed: the one hook for every press road)
-        if et == 'task' and eid and actor in ('owner', 'you'):
+        if et == 'task' and eid and is_owner(actor):
             from . import chatlog
             chatlog.pressed(self, int(eid), aid, action)
     # ── what went wrong, and what happened (lookups.py: errors.list, activity.list) ──
@@ -5589,9 +5824,25 @@ class SQLiteStore:
                 'actions': q("SELECT NULL TaskId, Kind Who, Error, IFNULL(ExecutedAt, UpdatedAt) At FROM operation WHERE IFNULL(Error,'')<>'' "
                              'AND IFNULL(ExecutedAt, UpdatedAt)>=? ORDER BY UpdatedAt DESC LIMIT 20')}
     def reopened_at(self, task_id):
-        """When new mail or chat last reopened this task (ingest._reopen's audit row), or None."""
-        r = self._one("SELECT MAX(CreatedAt) m FROM audit WHERE EntityType='task' AND EntityId IN (?,?) AND Action='reopen'", (task_id, str(task_id)))
+        """When new mail or chat last reopened this task (ingest._reopen's audit row), or a routine's next run arrived on it (workflows.land), or None."""
+        r = self._one(f"SELECT MAX(CreatedAt) m FROM audit WHERE EntityType='task' AND EntityId IN (?,?) AND Action IN {self.REOPENS}", (task_id, str(task_id)))
         return (r or {}).get('m')
+    REOPENS = "('reopen','routine_ran')"
+    def task_mail_stamps(self, tids) -> dict:
+        "{TaskId: [{SentAt, CreatedAt, Direction}]} of each task of `tids`, its mail's clocks in one read - what its arrival is read from (processing_unread.arrival)."
+        out, ids = {}, sorted({int(t) for t in tids or ()})
+        for part in (ids[o:o + 900] for o in range(0, len(ids), 900)):
+            for r in self._rows(f"SELECT TaskId, SentAt, CreatedAt, Direction FROM message WHERE TaskId IN ({','.join('?' * len(part))})", tuple(part)):
+                out.setdefault(r['TaskId'], []).append(r)
+        return out
+    def reopens(self, tids) -> dict:
+        "reopened_at of each task of `tids` that has one, in one read: {TaskId: stamp} - for a list that says each task's arrival."
+        out, ids = {}, sorted({int(t) for t in tids or ()})
+        if not ids: return out
+        for r in self._rows(f"SELECT CAST(EntityId AS INTEGER) e, MAX(CreatedAt) m FROM audit WHERE EntityType='task' AND Action IN {self.REOPENS} "
+                            f"AND EntityId IN ({','.join('?' * len(ids))}) GROUP BY 1", tuple(ids)):
+            if r['e']: out[int(r['e'])] = r['m']
+        return out
     def closeouts(self, task_id) -> list:
         """Every time this task was closed and opened again, oldest first: {what: 'closed'|'reopened', at, to, note}. Close out is drawn
         in ROUNDS from it (the owner, 2026-11-01: "now that a new message can reopen close out can happen multiple times") - each close
@@ -5750,7 +6001,7 @@ class SQLiteStore:
         if not review: return
         if review.get('TaskId'):                # ...raised, pressed, sent, withdrawn, set aside or failed: its card says so where it stood
             from . import chatlog                # ...put by the log's own worker, never under what this write's caller holds (advance_soon)
-            chatlog.advance_soon(self, review['TaskId'], review.get('ReviewId'))
+            chatlog.advance_soon(self, review['TaskId'])
             from . import events                 # ...and its state, once, for the agent (events.card)
             events.card(self, review)
         kinds = []
@@ -5775,7 +6026,9 @@ class SQLiteStore:
         if title and not fields.get('TaskId'):
             fields['TaskId'] = self.create_task(
                 {'Title': str(title)[:140], 'Kind': kind or 'task', 'Status': 'open', 'Source': 'review'}, 'system')
-        rid = self._insert('review', fields, REVIEW_COLS, {'CreatedAt': _now()})
+        with self.lock: rid = self._insert('review', fields, REVIEW_COLS, {'CreatedAt': _now(), 'After': self._one('SELECT IFNULL(MAX(CommentId), 0) AS c FROM comment')['c']})
+        from . import presswait
+        presswait.raised(rid)                   # ...a card the agent's call raised holds that call (agenttools.held)
         self._poke_review({**fields, 'ReviewId': rid})
         # Sync and triage run independently. If the owner answered in WhatsApp/Teams/mail while
         # triage was still drafting, the context row can beat this insert. Reconcile in both
@@ -5817,16 +6070,15 @@ class SQLiteStore:
         return self._stands(self.list_reviews('pending'))
     def _stands(self, rows) -> list:
         """THE ONE RULE FOR WHAT WAITS ON HIS PRESS, over pending review rows: less any reply draft the thread has moved past
-        (proposals.written_past - the one rule the chat greys it by), any card that waits behind another on its task (cardqueue: one
-        stands at a time, on every surface) and an obsolete read request. waiting_reviews (every task) and waiting_on_owner (one) read it."""
+        (proposals.written_past - the one rule the chat greys it by) and an obsolete read request. waiting_reviews (every task) and waiting_on_owner (one) read it."""
         from . import cardqueue
         off = {}
         gone = lambda t: off[t] if t in off else off.setdefault(t, self.off_table(t))
         return [r for r in rows if not (r.get('TaskId') and r['ReviewId'] in gone(r['TaskId'])) and not cardqueue.obsolete_read(self, r.get('TaskId'), r)]
     def off_table(self, tid) -> set:
-        "The pending review ids on task `tid` that do not stand for his press: a draft the thread moved past, a card waiting behind another."
+        "The pending review ids on task `tid` that do not stand for his press: a draft the thread moved past, a card queued behind the one he sees."
         from . import cardqueue, proposals
-        return proposals.written_past(self, tid) | cardqueue.held(self, tid)
+        return proposals.written_past(self, tid) | cardqueue.queued(self, tid)
     @contextlib.contextmanager
     def review_delivery_edit(self, rid):
         """Exclude send claims while attachment bytes/envelopes change, even in another process."""
@@ -5956,10 +6208,12 @@ class SQLiteStore:
                 if fix: env['fix'] = fix
                 else: env.pop('fix', None)
                 status = snapshot['status'] if state == 'sent' else 'pending'
-                cur = self.cx.execute('UPDATE review SET Status=CASE WHEN Status=\'pending\' THEN ? ELSE Status END, FinalText=?, DraftText=CASE WHEN ?=\'sent\' THEN DraftText ELSE ? END, '
+                cur = self.cx.execute('UPDATE review SET Status=CASE WHEN Status=\'pending\' THEN ? ELSE Status END, FinalText=?, DraftText=CASE WHEN ?=\'sent\' THEN COALESCE(?,DraftText) ELSE ? END, '
                                       'DecidedBy=?, DecidedAt=?, DecideNote=?, DeliveryState=?, DeliveryClaim=NULL, DeliveryReceipt=?, Deliver=?, Reason=COALESCE(?,Reason) '
                                       'WHERE ReviewId=? AND DeliveryClaim=?',
-                                      (status, snapshot['body'], state, snapshot['body'], snapshot['actor'], _now(), snapshot.get('note'), state,
+                                      # ...sent: the draft is what was DRAFTED (verdicts._drafted), never his words a refused Send left in the box -
+                                      # the reflection reads the draft against what went (learning.gather), and his edit is its lesson
+                                      (status, snapshot['body'], state, snapshot.get('drafted'), snapshot['body'], snapshot['actor'], _now(), snapshot.get('note'), state,
                                        json.dumps(receipt) if receipt is not None else None, json.dumps(env), reason, rid, token))
                 self.cx.commit(); self._writes += 1; changed = bool(cur.rowcount)
             _DELIVERY_CLAIMS.discard(token)
@@ -5969,12 +6223,13 @@ class SQLiteStore:
             except Exception as e: logger.warning(f'review {rid}: sent, and not written to the ledger - {e}')
         if changed: self._review_changed(rid)
         return changed
-    def decide_review(self, rid, status, final, by, note=None, was=('pending', 'held')):
-        "`was`: the states it may be decided from - a draft the chat set aside ('superseded') is still the agent's to retire (verdicts.not_needed)."
+    def decide_review(self, rid, status, final, by, note=None, was=('pending', 'held'), why=None):
+        """`was`: the states it may be decided from - a draft the chat set aside ('superseded') is still the agent's to retire (verdicts.not_needed).
+        `why`: a card set aside, why (proposals.aside)."""
         with self.lock:
-            cur = self.cx.execute(f"UPDATE review SET Status=?, FinalText=?, DecidedBy=?, DecidedAt=?, DecideNote=? WHERE ReviewId=? "
+            cur = self.cx.execute(f"UPDATE review SET Status=?, FinalText=?, DecidedBy=?, DecidedAt=?, DecideNote=?, AsideWhy=? WHERE ReviewId=? "
                                   f"AND Status IN ({','.join('?' * len(was))}) AND DeliveryClaim IS NULL AND IFNULL(DeliveryState,'')<>'sent'",
-                                  (status, final, by, _now(), note, rid, *was))
+                                  (status, final, by, _now(), note, why, rid, *was))
             self.cx.commit(); self._writes += 1
         if cur.rowcount: self._review_changed(rid)
         return bool(cur.rowcount)
@@ -5987,14 +6242,14 @@ class SQLiteStore:
         else:         q += " AND rv.Kind<>'slot'"             # a task's emails (slots.py) are never its reply
         if live_only: q += f' AND {_NOT_ORPHAN} AND {_VISIBLE_PENDING}'
         return self._one(q + ' ORDER BY rv.ReviewId DESC LIMIT 1', (task_id, kind) if kind else (task_id,))
-    def waiting_on_owner(self, task_id, kinds=()):
-        """WHAT WAITS ON HIS PRESS ON THIS TASK - the newest card that stands (_stands: never one held behind another, never one the thread
-        moved past): a reply draft, one of its emails (slots.py), a proposal. `kinds` narrows it (('draft', 'draft_reply'): the reply).
-        Every surface that shows or lights a card asks this - the pill, the rail, the desk's lit Send, the phone, the Assistant - so none of
-        them names a card another one holds back (the audit, 2026-11-19: the desk lit Send on a reply the queue held)."""
+    def _waiting_on_owner(self, task_id, kinds=()):
+        """The newest pending row of this task that stands (_stands: never one held behind another, never one the thread moved past) - the SQL
+        under card.waiting_row, which every surface that shows or lights a card asks (the audit, 2026-11-19: the desk lit Send on a reply the
+        queue held). Read through card.py only."""
         rows = self._rows(f"SELECT rv.* {_REVIEW_FROM} WHERE rv.TaskId=? AND rv.Status='pending' AND {_NOT_ORPHAN} AND {_VISIBLE_PENDING} "
                           "ORDER BY rv.ReviewId DESC", (task_id,))
         return next(iter(self._stands([r for r in rows if not kinds or r['Kind'] in kinds])), None)
+    waiting_on_owner = _waiting_on_owner        # ...the name the owner's contract and older tests read; the app asks card.waiting_row
     def sent_reply(self, message_id=None, task_id=None):
         """The newest reply that actually passed the send gate for this message/task.
 
@@ -6003,11 +6258,34 @@ class SQLiteStore:
         check, so message history alone can briefly (and falsely) look unanswered.
         """
         return next(iter(self.sent_replies(message_id=message_id, task_id=task_id, limit=1)), None)
-    def sent_replies(self, message_id=None, task_id=None, conversation_id=None, limit=50) -> list:
-        "sent_reply's receipts, newest first - for a message, a task, or every task on a conversation (by the mail each answers)."
+    def review_answers(self, rid: int, mid) -> None:
+        "Reply `rid`, still his to send and no send under way, answers message `mid` from now on (wrapup.by_email)."
+        self._exec("UPDATE review SET MessageId=?, AnswersMid=? WHERE ReviewId=? AND Status IN ('pending','held') AND DeliveryClaim IS NULL", (mid, mid, int(rid)))
+    def sent_receipts(self) -> list:
+        "Every review whose words went out, with words - {ReviewId, DecidedAt}: what the ledger's record of sends is backfilled from."
+        return self._rows("SELECT ReviewId, DecidedAt FROM review WHERE (DeliveryState='sent' OR (DeliveryState IS NULL AND Status IN ('approved','edited','sent'))) "
+                          "AND COALESCE(NULLIF(FinalText,''), DraftText, '')<>''")
+    def owner_corrections(self, actors, skip_note: str, since: str) -> list:
+        "The drafts he edited, threw away or said needed no reply since `since` - each settled by one of `actors`, none with note `skip_note`."
+        return self._rows(f"SELECT * FROM review WHERE DecidedBy IN ({','.join('?' * len(actors))}) AND Status IN ('edited','rejected','no_reply') "
+                          "AND IFNULL(DecideNote,'')<>? AND IFNULL(DecidedAt,CreatedAt)>=? ORDER BY IFNULL(DecidedAt,CreatedAt)", (*actors, skip_note, since))
+    def mark_delivery(self, rid, state: str, at: str = None) -> None:
+        "Write a send's delivery state as a provider would (a test's world, a fault injected): 'sent' also settles a pending row approved."
+        if state == 'sent':
+            self._exec("UPDATE review SET Status=CASE WHEN Status='pending' THEN 'approved' ELSE Status END, DeliveryState='sent', DecidedAt=? WHERE ReviewId=?", (at or _now(), rid))
+        else: self._exec('UPDATE review SET DeliveryState=? WHERE ReviewId=?', (state, rid))
+    def reviews_revision(self, col: str, target_id: int) -> str:
+        "Every review on a task or a message (`col`: TaskId | MessageId) as one string that moves whenever any of them does - its words, its state, its send."
+        if col not in ('TaskId', 'MessageId'): raise ValueError(col)
+        return (self._one(f"SELECT GROUP_CONCAT(ReviewId || ':' || IFNULL(Status,'') || ':' || IFNULL(DeliveryState,'') || ':' || (IFNULL(DraftError,'')<>'') || "
+                          f"(IFNULL(DraftNeeds,'')<>'') || ':' || IFNULL(FinalText, IFNULL(DraftText,'')), ',') AS d FROM (SELECT * FROM review WHERE {col}=? "
+                          "ORDER BY ReviewId)", (int(target_id),)) or {}).get('d') or ''
+    def sent_replies(self, message_id=None, task_id=None, conversation_id=None, limit=50, words=True) -> list:
+        """sent_reply's receipts, newest first - for a message, a task, or every task on a conversation (by the mail each answers). `words`:
+        only those that carried words; False, an answer with none too (an invite's Accept - rulebook.went_after)."""
         where, values = ["(rv.DeliveryState='sent' OR (rv.DeliveryState IS NULL AND rv.Status IN ('approved','edited','sent')))", "rv.Kind<>'action'", "rv.Kind<>'slot'",
-                         "COALESCE(NULLIF(rv.FinalText,''), rv.DraftText, '')<>''"], []
-        if message_id is not None: where.append('rv.MessageId=?'); values.append(message_id)
+                         *(["COALESCE(NULLIF(rv.FinalText,''), rv.DraftText, '')<>''"] if words else [])], []
+        if message_id is not None: where.append('COALESCE(rv.AnswersMid, rv.MessageId)=?'); values.append(message_id)      # ...the mail it answers, never its freshness pin
         elif task_id is not None: where.append('rv.TaskId=?'); values.append(task_id)
         elif conversation_id: where.append('m.ConversationId=?'); values.append(conversation_id)
         else: return []
@@ -6048,7 +6326,7 @@ class SQLiteStore:
         fp = None if files in (None, ...) else json.dumps({'named': [str(f) for f in files]})
         self._exec("UPDATE review SET FilesPromised=CASE WHEN ? THEN ? WHEN DraftText IS ? THEN FilesPromised END, DraftText=?, RunId=?, DraftError=NULL, DraftNeeds=NULL, NotNeeded=NULL, Versions=NULL, "
                    f"DraftBy=?, {_DRAFT_AT} WHERE ReviewId=? AND DeliveryClaim IS NULL AND IFNULL(DeliveryState,'') NOT IN ('sending','unknown','sent')",
-                   (files is not ..., fp, draft, draft, run_id, by, draft, _now(), rid))
+                   (files is not ..., fp, draft, draft, run_id, by, draft, _now(), draft, rid))
         self._review_changed(rid)
         return True
     def add_review_instruction(self, rid, text: str):
@@ -6122,10 +6400,14 @@ class SQLiteStore:
         self._exec("UPDATE review SET NotNeeded=? WHERE ReviewId=? AND Status='pending'", (by_sentence(why, 300) or None, rid))
         self._review_changed(rid)
     def set_review_versions(self, rid, versions: list):
-        "The versions of review `rid`'s words its agent gave for him to pick from (agenttools._many) - the first stands in its box; None for none."
-        if versions and his_words(self.get_review(rid)): return     # ...nor are versions set over his own words
-        self._exec('UPDATE review SET DraftText=?, Versions=? WHERE ReviewId=?', (versions[0], json.dumps(versions), rid)) if versions else \
-            self._exec('UPDATE review SET Versions=NULL WHERE ReviewId=?', (rid,))
+        """The versions of review `rid`'s words its agent gave for him to pick from (agenttools.versions_of), kept as [{label, text}] - the first
+        stands in its box (an act's box is its proposal's, which already holds it); None for none."""
+        vs = [{'label': str(v.get('label') or f'Version {i + 1}'), 'text': str(v.get('text') or '')} for i, v in
+              enumerate(v if isinstance(v, dict) else {'text': v} for v in versions or [])]
+        if vs and his_words(rv := self.get_review(rid)): return     # ...nor are versions set over his own words
+        if not vs: self._exec('UPDATE review SET Versions=NULL WHERE ReviewId=?', (rid,))
+        elif (rv or {}).get('Kind') == 'action': self._exec('UPDATE review SET Versions=? WHERE ReviewId=?', (json.dumps(vs), rid))
+        else: self._exec('UPDATE review SET DraftText=?, Versions=? WHERE ReviewId=?', (vs[0]['text'], json.dumps(vs), rid))
         self._review_changed(rid)
     def set_review_next_step(self, rid, then):
         "The agent's own step after his press on review `rid` (card.raising), None for none."
@@ -6133,16 +6415,36 @@ class SQLiteStore:
     def review_act_failed(self, rid, error, by, retry: bool = False):
         """An act's press that failed: kept on the review, which still waits - with who pressed and when, as a failed send keeps them
         (finish_review_delivery). `retry`: its card offers Try again (ActRetry 1) - once: tried again it is 2, and the try that fails too is over."""
-        self._exec("UPDATE review SET ActError=?, DecidedBy=?, DecidedAt=?, ActRetry=CASE WHEN ? THEN 1 ELSE ActRetry END WHERE ReviewId=? AND Status IN ('pending','held','superseded')",
+        self._exec("UPDATE review SET ActError=?, ActTold=NULL, DecidedBy=?, DecidedAt=?, ActRetry=CASE WHEN ? THEN 1 ELSE ActRetry END WHERE ReviewId=? AND Status IN ('pending','held','superseded')",
                    (str(error or '')[:300] or None, by, _now(), bool(retry), rid))
         self._review_changed(rid)
-    def review_try_again(self, rid) -> bool:
-        "His Try again on an act whose press failed (proposals.retryable): it waits again as it stood, its one second try spent."
+    def review_told(self, rid):
+        "Its agent was told the act's press failed (card.told_failed): the card says so under its error."
+        self._exec('UPDATE review SET ActTold=1 WHERE ReviewId=?', (rid,)); self._review_changed(rid)
+    def review_try_again(self, rid) -> int:
+        """His Try again on an act whose press failed (proposals.retryable), its one second try spent -> the card his press goes on now (0: none).
+        It waits again as it stood - unless the chat has moved past it (anything drawn after it), which no road lights again (locked rule 10;
+        walk 11: a tab's Try again lit above the agent's later words): then a new card at the chat's foot carries it, his words kept, and the old
+        one keeps its mark."""
         with self.lock:
-            cur = self.cx.execute("UPDATE review SET Status='pending', ActRetry=2, FinalText=NULL, DecideNote=NULL WHERE ReviewId=? AND Status='superseded' AND ActRetry=1", (rid,))
+            # ...moved past: something is drawn in its chat after where its card stands (its turn's own end is not past it)
+            at = self.cx.execute("SELECT c.TaskId, IFNULL(c.Parent, c.Id) AS a FROM chatlog c JOIN review r ON r.TaskId=c.TaskId WHERE r.ReviewId=? AND "
+                                 "c.Kind='card' AND (c.Key=? OR EXISTS (SELECT 1 FROM json_each(c.Body, '$.rids') WHERE value=r.ReviewId)) ORDER BY c.Id LIMIT 1",
+                                 (rid, f'r:{int(rid)}')).fetchone()
+            if not (at and self.cx.execute('SELECT 1 FROM chatlog WHERE TaskId=? AND Parent IS NULL AND Id>? LIMIT 1', (at['TaskId'], at['a'])).fetchone()):
+                cur = self.cx.execute("UPDATE review SET Status='pending', ActRetry=2, FinalText=NULL, DecideNote=NULL WHERE ReviewId=? AND Status='superseded' AND ActRetry=1", (rid,))
+                self.cx.commit(); self._writes += 1
+                if cur.rowcount: self._review_changed(rid)
+                return rid if cur.rowcount else 0
+            cur = self.cx.execute("UPDATE review SET ActRetry=2 WHERE ReviewId=? AND Status='superseded' AND ActRetry=1", (rid,))
             self.cx.commit(); self._writes += 1
-        if cur.rowcount: self._review_changed(rid)
-        return bool(cur.rowcount)
+            rv = self.cx.execute('SELECT * FROM review WHERE ReviewId=?', (rid,)).fetchone() if cur.rowcount else None
+        if not rv: return 0
+        # ...as he pressed it (its failed press keeps that as its FinalText), and what he typed since
+        new = self.add_review({**{k: rv[k] for k in REVIEW_COLS if rv[k] is not None and k not in ('FinalText', 'Status')},
+                               'DraftText': rv['FinalText'] or rv['DraftText'], 'Status': 'pending'})
+        if rv['OwnerEdit']: self.hold_review_edit(new, his_edit(dict(rv)))
+        return new
     def hold_review_edit(self, rid, edit) -> bool:
         """WHAT HE TYPED INTO A WAITING CARD IS HIS, FROM THE KEYSTROKE (the owner, 2026-11-26: no edit of his is ever written over):
         `edit` is the card as he has left it and not pressed yet - {text, cc, bcc, subject, vals, words, answers}, only what he changed; None or
@@ -6165,7 +6467,7 @@ class SQLiteStore:
         if cur.rowcount: self._review_changed(rid)
         return bool(cur.rowcount)
     def review_unhanded(self, rid, status, error, note) -> bool:
-        "An act his press handed to its agent that ends undone (cardqueue.keep, verdicts.withdraw): `status` with why - his press and its time kept."
+        "An act his press handed to its agent that ends undone (verdicts.withdraw): `status` with why - his press and its time kept."
         with self.lock:
             cur = self.cx.execute("UPDATE review SET Status=?, ActError=?, DecideNote=? WHERE ReviewId=? AND Kind='action' AND Status IN ('approved','edited')",
                                   (status, error, note, rid))
@@ -6184,7 +6486,7 @@ class SQLiteStore:
         self._exec('UPDATE review SET DraftSid=? WHERE ReviewId=?', (sid, rid)); self._review_changed(rid)
     def save_review_draft(self, rid, draft):
         """Persist the owner's editor without erasing which agent run originally produced it."""
-        self._exec(f"UPDATE review SET DraftText=?, {_DRAFT_AT} WHERE ReviewId=? AND DeliveryClaim IS NULL AND IFNULL(DeliveryState,'') NOT IN ('sending','unknown','sent')", (draft, draft, _now(), rid))
+        self._exec(f"UPDATE review SET DraftText=?, {_DRAFT_AT} WHERE ReviewId=? AND DeliveryClaim IS NULL AND IFNULL(DeliveryState,'') NOT IN ('sending','unknown','sent')", (draft, draft, _now(), draft, rid))
         self._review_changed(rid)
 
     # policies / sources / settings / memory / docs
@@ -6245,7 +6547,7 @@ class SQLiteStore:
         return len(ids)
     def tasks_with_peer_notes(self) -> list:
         return [r['ToTask'] for r in self._rows('SELECT DISTINCT ToTask FROM peernote WHERE ReadAt IS NULL')]
-    # ── agent channels (agentchannels.py) and the owner's standing permission answers (permissions.py) ──
+    # ── agent channels (agentchannels.py) and the folders a task may read (readgate.grant) ──
     def agent_channels(self) -> list: return self._rows('SELECT * FROM agentchannel ORDER BY ChannelId')
     def agent_channel(self, cid: int): return self._one('SELECT * FROM agentchannel WHERE ChannelId=?', (int(cid),))
     def add_agent_channel(self, f: dict) -> int:
@@ -6264,9 +6566,6 @@ class SQLiteStore:
             return cur.rowcount > 0
     def agent_channel_msgs(self, cid: int, n: int = 50) -> list:
         return self._rows('SELECT * FROM agentchannel_msg WHERE ChannelId=? ORDER BY Id DESC LIMIT ?', (int(cid), int(n)))[::-1]
-    def perm_rule(self, tid: int, pattern: str):
-        r = self._one('SELECT Answer FROM permrule WHERE TaskId=? AND Pattern=?', (int(tid), str(pattern)))
-        return r['Answer'] if r else None
     def set_perm_rule(self, tid: int, pattern: str, answer: str):
         self._exec('INSERT OR REPLACE INTO permrule (TaskId, Pattern, Answer, CreatedAt) VALUES (?,?,?,?)', (int(tid), str(pattern), answer, _now()))
     def perm_rules(self, tid: int) -> list: return self._rows('SELECT * FROM permrule WHERE TaskId=? ORDER BY RuleId', (int(tid),))
@@ -6540,9 +6839,16 @@ class SQLiteStore:
         get_setting answers each name from its first read. A build reads one moment; a write it makes itself is read fresh after."""
         was = getattr(_HELD, 'settings', None)
         if was is not None and was[0] is self: yield; return
-        _HELD.settings = (self, {})
+        # ...and the trust generation it opened on (held_gen): a hold judged on these settings is stamped with it, so a write another
+        # thread makes meanwhile leaves that verdict stale, never kept as current (red team round 7: an Untrust during a build was lost)
+        g = self._one("SELECT Gen FROM change_gen WHERE Tbl='trust'")
+        _HELD.settings = (self, {('gen', 'trust'): (g or {}).get('Gen')})
         try: yield
         finally: _HELD.settings = was
+    def held_gen(self, now):
+        "The trust generation a held build opened on (held_settings) - `now`, the one just read, where nothing is held or it wrote since."
+        held = getattr(_HELD, 'settings', None)
+        return held[1].get(('gen', 'trust'), now) if held is not None and held[0] is self else now
     def get_settings(self):
         return {r['Name']: (BLANK_DEFAULTS[r['Name']] if r['Name'] in BLANK_DEFAULTS and not str(r['Value'] or '').strip() else r['Value'])
                 for r in self._rows('SELECT * FROM setting')}
@@ -6868,6 +7174,35 @@ class SQLiteStore:
     def doc_owner(self, name):
         """Who last wrote it - 'template' means nobody has, and the shipped text still flows in."""
         r = self._one('SELECT UpdatedBy FROM doc WHERE Name=?', (name,)); return r['UpdatedBy'] if r else None
+    def seed_docs(self):
+        """The owner documents from their shipped templates: seeded where missing or blank, and kept on the template while nobody has
+        made them their own."""
+        for name in OWNER_DOCS:
+            f = shipped.path(name)
+            if f.exists():
+                txt = f.read_text(encoding='utf-8')
+                self.cx.execute('INSERT OR IGNORE INTO doc (Name, Content, UpdatedBy, UpdatedAt) VALUES (?,?,?,?)',
+                                (name, txt, 'template', _now()))
+                # SOUL is the safety constitution every prompt is stacked on. An old UI/test
+                # path could save it as an empty edited document, which disabled the shipped
+                # boundaries forever because edited docs correctly stop following templates.
+                # Empty carries no owner intent to preserve: restore the complete default, and
+                # let the interview replace it only after the owner actually answers.
+                # ...and not only SOUL: a document went blank on a live install (2026-09-01) and its
+                # reader ran with nothing until somebody looked. Empty is empty.
+                self.cx.execute("UPDATE doc SET Content=?, UpdatedBy='template', UpdatedAt=? "
+                                "WHERE Name=? AND TRIM(IFNULL(Content,''), ' '||char(9,10,13))=''",
+                                (txt, _now(), name))
+                # a doc NOBODY ever touched keeps tracking the shipped template, so template
+                # improvements reach existing installs - the first edit (owner or machine)
+                # changes UpdatedBy and makes the document theirs, never overwritten again
+                self.cx.execute("UPDATE doc SET Content=?, UpdatedAt=? WHERE Name=? AND UpdatedBy='template' AND Content<>?",
+                                (txt, _now(), name, txt))
+                # ...and A COPY OF AN EARLIER SHIPPED TEXT tracks it too, whoever saved it (templates/history/<name>-*.md): a stock copy saved
+                # by a machine or an old release stayed on the old words for good - only the owner's own words are his
+                row = self.cx.execute("SELECT Content FROM doc WHERE Name=? AND UpdatedBy<>'template'", (name,)).fetchone()
+                if row and _squash(row['Content']) in shipped_before(name):
+                    self.cx.execute("UPDATE doc SET Content=?, UpdatedBy='template', UpdatedAt=? WHERE Name=?", (txt, _now(), name))
     def save_doc(self, name, content, actor):
         self._exec('INSERT INTO doc (Name, Content, UpdatedBy, UpdatedAt) VALUES (?,?,?,?) ON CONFLICT(Name) DO UPDATE SET Content=?, UpdatedBy=?, UpdatedAt=?',
                    (name, content, actor, _now(), content, actor, _now()))
@@ -7189,7 +7524,8 @@ class SQLiteStore:
         try: return linkdocs.of_task(self, task_id, msgs)
         except Exception as e: logger.debug(f'task {task_id}: linked documents not listed - {e}'); return []
 
-    def task_detail(self, task_id):
+    def task_detail(self, task_id, live: bool = False):
+        "`live`: only the reviews of cards not settled - a settled one is read from its chat's View (card.kept_rows)."
         t = self.get_task(task_id)
         if not t: return None
         msgs, atts = self.list_messages(task_id), {}
@@ -7197,7 +7533,9 @@ class SQLiteStore:
         for a in self._rows('SELECT a.* FROM attachment a JOIN message m ON m.MessageId=a.MessageId WHERE m.TaskId=? ORDER BY a.AttachmentId',
                             (task_id,)): atts.setdefault(a['MessageId'], []).append(a)
         reviews = self._rows('SELECT rv.*, m.FromName, m.FromEmail, m.Channel, m.SourceName, m.ConversationId, m.Subject FROM review rv '
-                             'LEFT JOIN message m ON m.MessageId=rv.MessageId WHERE rv.TaskId=? ORDER BY rv.ReviewId DESC', (task_id,))
+                             'LEFT JOIN message m ON m.MessageId=COALESCE(rv.AnswersMid, rv.MessageId) '      # ...the message it ANSWERS, as every reader (_REVIEW_FROM)
+                             'WHERE rv.TaskId=? AND rv.ReviewId NOT IN (SELECT ReviewId FROM kept '
+                             'WHERE TaskId=? AND ?) ORDER BY rv.ReviewId DESC', (task_id, task_id, live))
         # ...and a reply to a promise's own mail answers whom it was made to, not its author: "sends this to Alex Doyle" was the owner
         if (p := self.promised_in(t)) and any(r.get('MessageId') == p['MessageId'] for r in reviews):
             who = self.promisee(p) or 'them'

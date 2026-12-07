@@ -17,9 +17,21 @@ def section() -> str:
     m = re.search(rf'^### {re.escape(SECTION)}\n.*?(?=^#{{1,3}} |\Z)', (ROOT / 'CLAUDE.md').read_text(encoding='utf-8').replace('\r\n', '\n'), re.S | re.M)
     return m[0].rstrip() + '\n' if m else ''
 AGENTS = 'taskuary/templates/agents.md'     # ...and what every agent is told about cards (the owner, 2026-11-25: "never change it")
+# ...and how much work each press, open and poll may cost (the owner, 2026-12-04: "yes lock the performance things as well")
+PERF = ('tests/processing/test_presses_count_statements.py',)
+# ...and the chat's sides and widths, and nothing selected at startup (the owner, 2026-12-05: "lock these no regression please")
+# ...and every card the same box in every state, a failure said in its row (the owner, 2026-12-06: "all flaws fix like this and then lock")
+# ...and every view and file frame drawn at its final size from its first frame (the owner, 2026-12-06: "all flaws fix like this and then lock")
+# ...and one step line per tool, read from its outcome (the owner, 2026-12-06: "all flaws fix like this and then lock")
+# ...and nothing that comes and goes inside the transcript: the working dots over its foot (the owner, 2026-12-06: "all flaws fix like this and then lock")
+# ...and one namer of steps, the page's, from what each tool is and what it answered (the owner, 2026-12-06: "all flaws fix like this and then lock")
+# ...and nothing that comes and goes in any chat's flow - the Assistant's, New's - through the one overlay (the owner, 2026-12-06: "all flaws fix like this and then lock")
+LAYOUT = ('website/test/chatLayout.test.mjs', 'website/test/cardBox.test.mjs', 'website/test/viewBox.test.mjs', 'website/test/stepLine.test.mjs',
+          'website/test/transientOverlay.test.mjs', 'website/test/stepNamer.test.mjs',
+          'website/test/chatOverlay.test.mjs')
 def now() -> dict:
     return {**{f'tests/contract/{p.name}': _sha(p.read_text(encoding='utf-8')) for p in sorted(CONTRACT.glob('*.py'))}, f'CLAUDE.md#{SECTION}': _sha(section()),
-            AGENTS: _sha((ROOT / AGENTS).read_text(encoding='utf-8'))}
+            AGENTS: _sha((ROOT / AGENTS).read_text(encoding='utf-8')), **{f: _sha((ROOT / f).read_text(encoding='utf-8')) for f in PERF + LAYOUT}}
 def locked() -> dict:
     return dict(reversed(l.split('  ', 1)) for l in LOCK.read_text(encoding='utf-8').splitlines() if l.strip() and not l.startswith('#'))
 

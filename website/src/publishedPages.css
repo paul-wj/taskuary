@@ -21,8 +21,8 @@
 .tq-published-table th, .tq-published-table td { border-bottom: 1px solid var(--tq-border, #eee9df); padding: 4px 10px; text-align: left; white-space: normal;
   overflow-wrap: break-word; min-width: 3.5em; max-width: 220px; vertical-align: top; font-variant-numeric: tabular-nums; }
 /* ...its own layout, never the chat's fixed one (.tq-aui-agent-body table): fixed columns at 100% with unwrapped cells drew each long value
-   over the next column (the owner, 2026-11-05: "this csv preview is corrupted"). As wide as its columns, the box scrolls sideways */
-.tq-aui-agent-body .tq-published-table table, .tq-published-table table { width: auto; min-width: 100%; table-layout: auto; }
+   over the next column (the owner, 2026-11-05: "this csv preview is corrupted"). As wide as its columns, the box scrolls sideways - the one
+   rule every table keeps (appTheme.css [data-tq-fit]) */
 /* ...and its cells wrap at words inside the chat too (round 3, 2026-11-22: the chat's own `overflow-wrap: anywhere` for its tables reached the
    preview, every cell shrank to one letter a line and the last columns stood cut off) */
 .tq-aui-agent-body .tq-published-table th, .tq-aui-agent-body .tq-published-table td { overflow-wrap: break-word; word-break: normal; }
@@ -39,10 +39,15 @@
    and what is taller scrolls inside it. A sound is its player's own fixed row; a video holds a 16:9 frame (PublishedPages MediaPlayer).
    A PICTURE WHOSE PIXELS ARE KNOWN DRAWS AT ITS OWN SHAPE (the owner, 2026-11-18): its room is its real size, reserved before it loads (taskOutputs.pictureFit) */
 .tq-published[data-tq-turn-files] .tq-published-page > :not(.tq-published-row):not(.tq-published-list):not(.tq-published-media):not([data-tq-natural]) { box-sizing: border-box; height: min(60vh, 360px); max-height: none; overflow: auto; }
+/* ...A TABLE OR A PAGE OF WORDS IS AS TALL AS IT IS (round 36: a 4-row CSV in the fixed body, 221px of it blank), never past that body: its wait
+   holds its lines' room (taskOutputs.linesFit), and a long one scrolls inside, as it always did */
+.tq-published[data-tq-turn-files] .tq-published-page > [data-tq-fit], .tq-published[data-tq-turn-files] .tq-published-page > [data-tq-fit-wait] { box-sizing: border-box; max-height: min(60vh, 360px); overflow: auto; }
 .tq-published[data-tq-turn-files] .tq-published-picture:not([data-tq-natural]) { display: flex; align-items: center; justify-content: center; }
 .tq-published[data-tq-turn-files] .tq-published-picture:not([data-tq-natural]) img { max-height: 100% !important; max-width: 100%; object-fit: contain; }
 .tq-published[data-tq-turn-files] .tq-published-picture[data-tq-natural] img { display: inline-block; vertical-align: top; max-width: 100%; }
-.tq-published-text { margin: 0; border-top: 1px solid var(--tq-border, #e3ddd2); padding: 10px 14px; max-height: min(70vh, 640px); overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tq-published-text { margin: 0; border-top: 1px solid var(--tq-border, #e3ddd2); padding: 10px 14px; max-height: min(70vh, 640px); overflow: auto; font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* ...a text file's box is its lines (PublishedPages TextView): the fold right under them, no fixed body; its wait holds the folded lines' room */
+.tq-published-textview > [data-tq-text-fold] { margin: 0 8px 6px; }
 /* an agent's files, each thing once (PublishedPages deliver): its earlier versions and the rest of a long list fold */
 .tq-published .tq-published { margin: 0; }
 .tq-published-more { border: 0; background: none; padding: 0 2px; font: inherit; font-size: 11.5px; color: var(--tq-muted, #8a8d86); cursor: pointer; text-align: left; }

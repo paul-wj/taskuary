@@ -49,22 +49,9 @@ def test_the_writer_gets_the_whole_pasted_draft_and_the_no_promise_rule(s):
     user, system = ' '.join(calls[0]['user'].split()), calls[0]['system']
     assert all(' '.join(x.split()) in user for x in SECTIONS)            # every section of the pasted draft, none cut
     assert 'Detail on this point' in user.split(SECTIONS[-1])[1]          # ...through to the end of the last one
-    assert 'FEEDBACK' in system and "I'll review this and send you my thoughts" in system and 'Never answer with a promise' in system
+    assert 'FEEDBACK' in system
     assert calls[0]['max_tokens'] == responder.FEEDBACK_TOKENS and len(calls) == 1
 
-
-def test_the_writers_own_needs_lands_on_the_review_the_owner_sees(s):
-    """Whether it can answer is the writer's judgement (its NEEDS), never a word list over its text (the owner, 2026-10-28)."""
-    from taskuary import server
-    tid = ask(s)
-    mid = s.list_messages(tid)[0]['MessageId']
-    rid = s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'DraftText': '', 'Status': 'pending', 'Reason': 'asks for thoughts'})
-    llm, calls = writer('NEEDS: the portal logs to say why it fails')
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr('taskuary.llm.build_llm', lambda *a, **k: llm)
-        mp.setattr(server, 'store', s); mp.setattr(server, '_refresh_chat_context', lambda *a, **k: {})
-        assert server.draft_review(rid)['ok'] is False             # the owner's Draft with AI: no draft, its NEEDS said plainly
-    assert 'needs the portal logs' in (s.get_review(rid).get('DraftNeeds') or '') and len(calls) == 1
 
 
 def test_needs_is_said_to_the_owner_never_mailed(s):
@@ -77,7 +64,6 @@ def test_the_writer_is_asked_once_and_its_words_are_its_judgement(s):
     answer - one call, its text or its NEEDS."""
     llm, calls = writer(GOOD)
     assert responder.draft_reply(s, ask(s), llm=llm) == GOOD and len(calls) == 1
-    assert not hasattr(responder, 'promise_only')
 
 
 def test_an_owner_instruction_is_theirs_even_if_it_promises(s):

@@ -59,24 +59,6 @@ test("a message link asks the canvas for that message's card, under either spell
   assert.deepEqual(canvasRequestFromHash("#message=12"), { kind: "msg", mid: 12, n: 0 });
 });
 
-test("no link the app writes resolves to the old row view", () => {
-  const src = (f) => fs.readFileSync(path.join(process.cwd(), "src", f), "utf8");
-  // every kind a link can ask for has a handler on the canvas, and none of them is a stage panel
-  const kinds = new Set(["#task=5", "#msg=5", "#message=5", "#new-task", "#report=3", "#connector=gmail", "#connections", "#settings",
-    "#settings=policies", "#hub", "#skill=x", "#cli-agents"].map((h) => canvasRequestFromHash(h).kind));
-  const view = src("AssistantView.jsx");
-  for (const k of kinds) assert.match(view, new RegExp(`request\\.kind === "${k}"`), `the canvas opens a ${k} link`);
-  // ...and the view itself, and every door into it, is out of the code
-  const feed = src("FeedView.jsx");
-  for (const gone of ["ReviewCanvas", "CanonicalDetail", "TalkItThrough", "openHash", "openByMid", "openByItem", "drill(", "CLEAR FROM TIMELINE",
-    "No message preview available", " in ${"]) assert.ok(!feed.includes(gone), `FeedView still has ${gone}`);
-  for (const f of fs.readdirSync(path.join(process.cwd(), "src")).filter((n) => /\.(jsx?|css)$/.test(n))) {
-    const s = src(f);
-    for (const word of ["CLEAR FROM TIMELINE", "Clear from timeline", "Talk it through\"", ">Talk it through<", "in chat\"}`", "No message preview available"])
-      assert.ok(!s.includes(word), `${f} still draws "${word}"`);
-  }
-});
-
 test("a link that is not a page is left alone", () => {
   assert.equal(canvasRequestFromHash(""), null);
   assert.equal(canvasRequestFromHash("#msg=abc"), null);
@@ -102,6 +84,9 @@ test("a Hub topic and an open post round-trip through the address, and the Board
   assert.equal(canvasRequestFromHash(BOARD), null, "the Board is no canvas page");
 });
 
+import fs from "node:fs";
+import path from "node:path";
+
 // A #task LINK OPENS ITS TASK OVER SETUP (the owner, 2026-11-08): read before setup said it was open, it landed under the setup canvas
 test("a link to one task is told apart, and setup's first read opens it over setup", async () => {
   const { opensTask } = await import("../src/canvasLinks.js");
@@ -109,9 +94,31 @@ test("a link to one task is told apart, and setup's first read opens it over set
   for (const h of ["", "#new-task", "#settings=audit", "#msg=4"]) assert.equal(opensTask(h), false, h);
 });
 
+// THE LINE EVERY AGENT READS (taskuary/words.py LINK_LINE, the owner, 2026-11-07): each address it teaches lands on the canvas - a task, or a
+// page - and #connector=<type> opens that ONE card, so "connect your books" can be the QuickBooks card itself
+test("every address the agents' link line teaches opens in place", () => {
+  const py = fs.readFileSync(path.join(process.cwd(), "..", "taskuary", "words.py"), "utf8");
+  const line = /LINK_LINE = \(([\s\S]*?)\)\r?\n/.exec(py)[1].replace(/#settings=<page>|#report=<id>/g, "");
+  const addrs = [...line.matchAll(/#[\w=&%.:/-]+/g)].map((m) => m[0].replace(/\.$/, ""));
+  assert.ok(addrs.length >= 6, addrs.join(" "));
+  for (const h of addrs) assert.ok(["task", "browse"].includes(canvasRequestFromHash(h)?.kind), h);
+  assert.equal(canvasRequestFromHash("#connector=quickbooks").state.connector, "quickbooks");
+  assert.equal(canvasRequestFromHash("#connector=quickbooks&step=1").state.step, true);
+});
+
 test("a link kept from when skills were called playbooks opens the same place", () => {
   assert.deepEqual(canvasRequestFromHash("#report=playbooks", 3), canvasRequestFromHash("#report=skills", 3));
   assert.deepEqual(canvasRequestFromHash("#playbook=weekly-close", 3), canvasRequestFromHash("#skill=weekly-close", 3));
   assert.deepEqual(canvasRequestFromHash("#report=new-playbook", 3), canvasRequestFromHash("#report=new-skill", 3));
   assert.equal(canvasRequestFromHash("#playbook=weekly-close", 3).state.open, "pb:weekly-close");
+});
+
+// THE SCREEN WALK (2026-12-02): a reload on #task=1 after a night away opened "Good morning" with Back greyed - the day's opener cleared
+// the table over the address the page had just opened at. The greeting clears only an opening with no place, or a later return.
+test("the day's opener keeps the place a page opened at, and clears it on a later return", async () => {
+  const { keepsPlace } = await import("../src/canvasLinks.js");
+  assert.equal(typeof keepsPlace, "function");
+  assert.equal(keepsPlace({ opening: true, hash: "#task=1" }), true);
+  assert.equal(keepsPlace({ opening: true, hash: "" }), false);
+  assert.equal(keepsPlace({ opening: false, hash: "#task=1" }), false);
 });

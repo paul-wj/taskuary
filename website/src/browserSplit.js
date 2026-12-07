@@ -1,3 +1,4 @@
+import { shared } from "./singleFlight.js";
 // The browser pane's arithmetic, kept out of React so it can be tested: how a frame fits its
 // box, how a pointer on the canvas maps back to a page coordinate, and how the split between
 // terminal and browser is remembered. The design (2026-08-30): terminal narrower, browser the
@@ -145,16 +146,23 @@ export const TAB_ID = /^t\d{1,4}$/;
 // ...AND A PAGE KEEPS THE TITLE IT ONCE SHOWED (design round 5, 2026-11-19: thirteen vendor tabs read "127.0.0.1:18791", "127.0.0.2:18791" ... - the
 // browser names a tab in the background by its address alone): the title seen for an address names its tab until another title comes
 const TITLES = new Map();
-export const tabList = (m) => (Array.isArray(m?.tabs) ? m.tabs : []).filter((t) => t && TAB_ID.test(String(t.tabId || ""))).map((t) => {
+export const tabList = (m) => (Array.isArray(m?.tabs) ? m.tabs : []).filter((t) => t && TAB_ID.test(String(t.tabId || ""))).map(named);
+// ...AND THE TAB SHOWN FOLLOWS ITS PAGE (the recorded re-walk, 2026-12-02: the tab read "/login" while the page was /device): the stream's
+// `url` moves the active tab with it, named as any tab is - by the title seen for that address, else its host
+export const moved = (tabs, url) => (url && (tabs || []).some((t) => t.active && t.url !== url)
+  ? tabs.map((t) => (t.active ? named({ tabId: t.id, url, active: true }) : t)) : tabs);
+const named = (t) => {
   const url = String(t.url || ""), at = url.split("#")[0], now = String(t.title || "").trim();
   let host = ""; try { host = new URL(url).host; } catch { /* not an address */ }
-  const bare = (x) => !x || x === host || url.includes(x);
+  // ...and an address is never a title (walk 5: the tab read "localhost:18742/code" on /device): Chrome titles an untitled page by its address,
+  // and its tab list can still carry the last page's as the page moves on - a form's POST and redirect, a route changed in place
+  const bare = (x) => !x || x === host || url.includes(x) || !!host && x.startsWith(`${host}/`) || /^[a-z][a-z0-9+.-]*:\/\//i.test(x);
   if (!bare(now)) TITLES.set(at, now);
   const title = bare(now) ? TITLES.get(at) || "" : now;
   // ...a page reached by a bare address with no title of its own reads by its address without the port (never "127.0.0.4:18811")
   const where = /^\d+\.\d+\.\d+\.\d+(:\d+)?$|^\[/.test(host) ? host.replace(/:\d+$/, "") : host;
   return { id: String(t.tabId), name: (title || where || now || url) || "new tab", url, active: !!t.active };
-});
+};
 
 // Dragging the splitter fires a resize every frame; Chrome should not be re-laid-out for six pixels.
 export const viewportMoved = (was, now, tol = 32) =>
@@ -179,6 +187,18 @@ export const shortUrl = (u, max = 64) => {
 // an empty tab took it: a black about:blank beside an agent that only searched and asked where and when. Nothing shows - no view, no
 // chip - until the agent opens a page; a sign-in, a hand-over and a held act all wait on one (isBlankPage below).
 export const showsBrowser = (open, url) => !!open && !isBlankPage(url);
+// ...A CHAT'S PAGE (`quiet`) only while he has a part on it (`need`), once read for the step handed (`fresh`) - or one he opened himself (`mine`).
+// A page ALREADY ON HIS SCREEN (`was`) stays through a step handed again and read afresh (round-3 walk 2: after a reload the chat went 811 -> 361
+// -> 811 -> 361 px as the same step was handed again under a page already shown); a coding canvas keeps the view once seen (`kept`)
+export const pageShown = ({ quiet, need, fresh, was, mine, kept, open, url }) =>
+  showsBrowser(open, url) ? (quiet ? (need && (fresh || was)) || mine : true) : !quiet && kept;
+// ...WHAT THE VIEW READS OF ITS BROWSER: its own read once one of this session's answered (`read`, its `sid`; `fresh` once it answered the step
+// handed last) - until then the page the payload that says `need` carries (taskstate.owner_page), read for that step. Walk 6: after a reload
+// the chat drew whole, and narrowed to its half 0.5-5 s on, when the view's first read answered - the first paint is final. -> {browser, fresh}
+export const paneRead = ({ sid, read, need, page, readFor, handed }) => {
+  const own = !!sid && read?.sid === sid, seeded = !own && !!need && !!page;
+  return { browser: seeded ? page : read || { open: false, url: "" }, fresh: own ? readFor === handed : seeded };
+};
 
 // WHO SHAPES THE PAGE. Every tab watching one session used to set its viewport - a phone and a desktop on
 // the same task fought, and the desktop's page came back phone-shaped between black bars (2026-10-02).
@@ -234,11 +254,30 @@ export const heldOn = (review, sid) => {
 
 // THE CARDS HIS PRESS IS ON NOW, BY THE CHAT'S OWN LIST (conversation.items): a card drawn there and not greyed. The view's "waits for your
 // Approve in the chat" names only these (walk 10, 2026-11-23: it named a held sign-up for 15 minutes while the turn at work drew no card -
-// a card comes as a turn's last thing - and again after an input had greyed it). ...AND THE STEP A CARD CARRIES (`step`, chatlog.advance): the
+// - and again after an input had greyed it). ...AND THE STEP A CARD CARRIES (`step`, chatlog.advance): the
 // last press of the browser road he sent it down, drawn on that card (walk 22: held, joined to the card he had pressed, and named nowhere)
 export const pressable = (list) => new Set((list?.items || [])
   .flatMap((x) => (x.kind === "card" ? [x] : x.kind === "turn" ? x.cards || [] : []))
   .filter((c) => c.status === "pending" && c.review != null).flatMap((c) => [c.review, ...(c.step ? [c.step.review] : [])]));
+
+// WHERE THE PAGE OF HIS STEP IS, AS ITS CARD SAYS IT (the owner's live app, 2026-11-29: "not acceptable? did not open?" - the card said "The page
+// is open beside this card" over no page at all, its run and browser gone with a restart). `page`: {gone} the server's word that the step's page
+// has closed (browsergate.shown_ask), {on} whether the view is on his screen once it was read for this step (SessionPane; null until then).
+// Open only while neither says otherwise - else the card says so and offers Open the page (pagestep.open_page)
+export const pageOpen = (page) => !page || (!page.gone && page.on !== false);
+export const pageWhy = (fill, open) => (open ? { head: "The page is open beside this card - ", tail: fill ? "sign in there" : "do the step there, then press I'm done." }
+  : { head: "The page is not open on your screen - ", tail: fill ? " and sign in there" : ", then do the step there and press I'm done." });
+export const PAGE_SHOW = "tq-page-show";          // the card's Open the page: the view of the step unfolds and is read afresh (SessionPane)
+// ...AND A PAGE HE OPENED HIMSELF - a web link pressed in the chat (md.jsx TaskLinks) - is shown beside it as a step of his is, until he folds it:
+// a chat's view is otherwise drawn only while he is needed on it. By session, so a run the press itself started shows it once it is up
+const LINKED = new Set();
+export const linkOpened = (sid) => { LINKED.add(String(sid)); window.dispatchEvent(new Event(PAGE_SHOW)); };
+export const isLinked = (sid) => !!sid && LINKED.has(String(sid));
+// ...ONE OPENING OF A LINK AT A TIME (his live app, 2026-12-02: one link pressed again while its page loaded - four opens of it, each a new tab
+// loading the same page, one after another on the one browser, the last answered 6.7 s after the press): a press while the same link of the
+// same task is still opening joins that opening; the next press after it is an opening of its own. `post(tid, url)` opens it.
+export const linkOpener = (post) => { const going = new Map(); return (tid, url) => shared(going, `${tid}|${url}`, () => post(tid, url)); };
+export const unlink = (sid) => LINKED.delete(String(sid));
 
 // ONE THING IN FRONT OF HIM AT A TIME (the owner's rule): his turn on the page, else the held step that waits for his Approve - never both
 export const pageBars = (turn, held = []) => (turn ? { turn, held: [] } : { turn: null, held });

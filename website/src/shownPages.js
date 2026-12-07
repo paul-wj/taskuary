@@ -38,11 +38,28 @@ export const shut = (html) => `<!doctype html><meta http-equiv="Content-Security
 // THE ADDRESS A PAGE ASKED TO OPEN, from its frame's message - "" for anything else: another window's message, no web address, or no press
 // of the owner's just now (the page can post whenever it likes; a link it holds opens on his click, in his browser, as a chat's link does),
 // and never this app's own address: a page's relative link resolves against it
+// ...AND A LINK ON A CARD IS A WEB ADDRESS, A MAIL ADDRESS OR ONE OF THIS APP'S OWN (red team round 7, defence in depth: six card links took
+// a server URL with no scheme check, and React only warns on javascript:) - anything else draws no link at all
+export const safeHref = (u) => { const s = String(u ?? "").trim(); return /^(https?:|mailto:)/i.test(s) || /^#|^\/(?!\/)/.test(s) ? s : undefined; };
 export const outsideLink = (e, frame, active = globalThis.navigator?.userActivation?.isActive, own = globalThis.location?.origin) => {
   const u = e?.source && e.source === frame && e.data && e.data.tqOpen;
   if (typeof u !== "string" || !/^https?:\/\//i.test(u) || active === false) return "";
   try { return new URL(u).origin === own ? "" : u; } catch { return ""; }
 };
+// A PAGE'S OWN STYLESHEETS, FROM ITS FOLDER (walk 28, S1: a website the agent built drew as blue links in Times - its styles.css, beside it, is a
+// request the page's no-network policy refuses): each stylesheet it links by a path inside its own folder is read by the app and goes in as
+// the page's own <style>, which the policy keeps; an address elsewhere is left to the policy as before
+const SHEET = /<link\b[^>]*\brel\s*=\s*["']?stylesheet["']?[^>]*>/gi, HREF = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const inFolder = (h) => !!h && !/^[a-z][a-z0-9+.-]*:|^\/|^#|(^|\/)\.\.(\/|$)/i.test(h);
+export const sheetsOf = (html) => [...new Set((String(html || "").match(SHEET) || []).map((l) => { const m = HREF.exec(l) || []; return m[1] ?? m[2] ?? m[3]; }).filter(inFolder))];
+export const withSheets = (html, sheets) => String(html || "").replace(SHEET, (l) => {
+  const m = HREF.exec(l) || [], h = m[1] ?? m[2] ?? m[3];
+  return inFolder(h) && typeof sheets?.[h] === "string" ? `<style>${sheets[h].replace(/<\/style/gi, "<\\/style")}</style>` : l;
+});
+// ...and a text file's first lines, as a view folds: the whole of it one press away (PublishedPages.Preview)
+export const FOLD_LINES = 12;
+export const lineCount = (t) => String(t || "").replace(/\n$/, "").split("\n").length;
+export const folded = (t, n = FOLD_LINES) => { const s = String(t || ""); return lineCount(s) <= n ? s : s.split("\n").slice(0, n).join("\n"); };
 // A WIDE PICTURE FITS ITS FRAME (the stress test, 2026-11-02): an SVG goes through the page frame (PublishedPages.isPicture) and drew at its
 // own width - 1600 across a 600 frame scrolled sideways. Shrunk to the frame's width, its height following; a fixed width and height with no
 // viewBox would only crop, so they become its viewBox. The file's own prolog (<?xml ?>, its DOCTYPE) is dropped for the page's
@@ -73,11 +90,3 @@ export function csvRows(text) {
   rows.at(-1).push(field);
   return rows.filter((r) => r.length > 1 || r[0] !== "");
 }
-
-// what was published or shown, under the answer that made it - and one no answer in the thread holds is not drawn in the chat (the owner,
-// 2026-11-13: nothing is pinned at its foot); it stays in the task's files
-export const placeShown = (published, messages) => {
-  const ids = new Set((messages || []).map((m) => m.id)), by = {};
-  for (const p of published || []) if (p.after && ids.has(p.after)) (by[p.after] ||= []).push(p);
-  return { by };
-};

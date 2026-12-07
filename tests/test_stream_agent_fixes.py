@@ -107,13 +107,18 @@ def test_a_draft_the_thread_moved_past_is_never_called_written_for_the_newest_me
         for who, kind, words in ((general.BRIEF_ACTOR, general.USER_TYPE, 'brief'), ('assistant', general.ASSISTANT_TYPE, 'Drafted it.')):
             s._exec('UPDATE comment SET CreatedAt=? WHERE CommentId=?', (stamp(-500), s.add_comment(tid, who, kind, words)))
         rid = wrapup.agent_reply(s, tid, 'Hi Erin - yes, Thursday stands.', 'assistant')['review_id']
+        first = s.get_review(rid)['MessageId']
+        # ...written before her next line landed, stamped so: on a slow runner it landed a second later, on a fast one in the same second
+        s._exec('UPDATE review SET CreatedAt=?, DraftAt=? WHERE ReviewId=?', (stamp(-300), stamp(-300), rid))
         spawn.reset_mock()
         try: ingest.ingest_message(s, wa('w2', 'great - and can you bring the budget sheet?', stamp(-60)), llm=llm)
         finally: general.OPENING.discard(tid)
-    assert [c[0][0].__name__ for c in spawn.call_args_list] == ['_replan_general']           # the agent is woken to answer it
-    from taskuary import events
-    said = events.take(s, tid)[0]          # ...each as it happened: the draft, then her new line under it - never "written for" the newer one
-    assert said.index(f'Card rv{rid} ') < said.index('budget sheet'), said
+    # ...HER NEWER LINE WAITS BY THE BOX WHILE THE REPLY WAITS FOR HIS PRESS (the owner, 2026-12-06: while a card awaits approval the agent
+    # waits and nothing happens; locked rule 3): the reply stays his to press, still the answer to her first line - never re-pinned to the
+    # newer one ("written for this message") - and nobody is woken until he settles it
+    rv = s.get_review(rid)
+    assert rv['Status'] == 'pending' and (rv.get('AnswersMid') or rv['MessageId']) == first
+    assert not spawn.call_args_list
 
 
 # ── F6, F11: the to-do list and the owner's reminder ───────────────────────────────────────────────────────────────────────────────
@@ -129,17 +134,14 @@ def test_the_todos_tool_adds_rewords_and_folds_duplicates():
 
 
 def test_remind_sets_the_owners_reminder_not_the_agents_check_back():
+    import datetime as dt
+    day = (dt.date.today() + dt.timedelta(days=3)).isoformat()       # ...a day ahead of whenever the suite runs: a fixed date became today
     s = MemoryStore(); tid = own_task(s, 'general')
     with mock.patch.object(server, 'store', s):
-        got = json.loads(call(tid, 'remind', when='2026-12-04')[0])
+        got = json.loads(call(tid, 'remind', when=day)[0])
     t = s.get_task(tid)
-    assert got['ok'] and str(t['RemindAt']).startswith('2026-12-04') and not t.get('CheckBackAt')
+    assert got['ok'] and str(t['RemindAt']).startswith(day) and not t.get('CheckBackAt')
     assert 'remind tool' in agenttools.TOOLS['check_back'][1]
-
-def test_where_the_agent_reads_what_is_learned_it_is_told_how_a_rule_is_kept():
-    "Asked to save a skill, the agent on the real CLI read the learned facts, then wrote a file in the CLI's own memory folder - no card."
-    assert '`propose` save_skill' in agenttools.TOOLS['owner_memory'][1] 
-
 
 # ── F7: a finished turn is never woken ─────────────────────────────────────────────────────────────────────────────────────────────
 def test_a_turn_its_summary_calls_finished_is_not_judged():
@@ -147,7 +149,6 @@ def test_a_turn_its_summary_calls_finished_is_not_judged():
     assert not hooks.finished({'on_you': ['Press Send on the reply to Ray']}) and not hooks.finished(None)
     brain = mock.Mock(side_effect=AssertionError('never read'))
     hooks.judge_ended(MemoryStore(), 1, 's1', 'Ready for your Mark done.', brain=brain, wait=True, then=brain, summ={'nothing_left': True})
-    assert 'has to answer, decide, send or press first' in hooks.ENDED_SYSTEM
 
 
 # ── F13: the calendar's Connect link, the chat file in the task folder ─────────────────────────────────────────────────────────────

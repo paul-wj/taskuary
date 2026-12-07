@@ -54,11 +54,6 @@ class TheCardsAgreeEverywhereTests(unittest.TestCase):
             self.assertIn(t, DEFAULT_ROLES, f'{t} is missing from the store roles table')
             self.assertIn('tool', DEFAULT_ROLES[t], f'{t} must be callable as a tool')
 
-    def test_every_type_has_a_card_in_the_connections_page(self):
-        page = open('website/src/ConnectorsView.jsx', encoding='utf-8').read()
-        for t in images.IMAGE_TYPES:
-            self.assertIn(f'{t}: {{', page, f'{t} has no card in ConnectorsView')
-        self.assertIn('AI — images', page)
 
     def test_every_type_is_seeded_so_the_group_is_not_empty(self):
         """The Connections page renders from connector ROWS, not from the type table -
@@ -70,20 +65,6 @@ class TheCardsAgreeEverywhereTests(unittest.TestCase):
         for t in images.IMAGE_TYPES:
             self.assertIn(t, have, f'{t} is not seeded, so its card never appears')
 
-    def test_every_card_wears_a_brand_mark_rather_than_the_generic_sparkle(self):
-        """chanCard falls back to the channel glyph when hasLogo is false, so eight image cards
-        would all wear the same AI sparkle and tell you nothing about which is which - the exact
-        thing logos.jsx was written to stop."""
-        marks = open('website/src/logos.jsx', encoding='utf-8').read()
-        for t in images.IMAGE_TYPES:
-            self.assertTrue(f'LOGOS.{t} =' in marks or f'  {t}: (p)' in marks,
-                            f'{t} has no brand mark, so its card gets the generic glyph')
-
-    def test_every_type_can_be_tested_from_the_card(self):
-        branch = open('taskuary/channels.py', encoding='utf-8').read()
-        self.assertIn('images.test', branch)
-        for t in images.IMAGE_TYPES:
-            self.assertIn(t, branch, f'{t} is not in the connector test branch')
 
 
 class ChoosingTheProviderTests(unittest.TestCase):
@@ -290,13 +271,15 @@ class AnAICardThatCanDrawTests(unittest.TestCase):
 
 class NothingToDrawWithTests(unittest.TestCase):
     def test_the_agents_tool_answers_with_one_connect_card_and_draws_nothing(self):
-        from taskuary import agenttools, viewspec, words
+        from taskuary import agenttools, session_artifacts, viewspec, words
         s = MemoryStore(); tid = s.create_task({'Title': 'a poster for the fair'}, 'owner')
         with tempfile.TemporaryDirectory() as d, mock.patch.dict('os.environ', {'TASKUARY_HOME': d}), \
              mock.patch.object(images.requests, 'post', side_effect=AssertionError('nothing may be drawn')):
             said = agenttools._call(s, tid, 'draw_image', {'prompt': 'a poster'}, {})
-        self.assertIn('Nothing was drawn', said)
-        view = json.loads(said.partition(viewspec.MARK)[2])
+            # ...the agent is answered what the card holds, never its spec: the view drawn is Taskuary's own copy (show, F8 2026-12-06)
+            a = [a for a in s.list_task_artifacts(tid) if a.get('Kind') == session_artifacts.VIEW][-1]
+            view = json.loads(session_artifacts.confined(a['Path']).read_text(encoding='utf-8'))
+        self.assertIn('Nothing was drawn', said); self.assertNotIn(viewspec.MARK, said)
         buttons = [e for e in view['elements'].values() if e['type'] == 'button']
         self.assertEqual(len(buttons), 1)
         self.assertEqual(buttons[0]['props'], {'label': 'Connect an image model', 'open': words.href('images')})

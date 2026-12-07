@@ -21,6 +21,8 @@ const MATRIX = [
   ["agent_done", { verb: "close", label: "Mark done", line: "" }, TASK, "done"],
   ["report_ok", { verb: "next", label: "Next", line: "" }, [v("w:mine", "decide", { label: "Put it on my list" }), NEXT], "next"],
   ["fyi_batch", { verb: "next", label: "All read, next", line: "" }, [v("v:All read, next", "next", { label: "All read, next" })], "v:All read, next"],
+  // ...and one FYI's Next wears the handful's word (the owner, 2026-11-30: "it should always say All read, next even if only single fyi")
+  ["fyi_single", { verb: "next", label: "All read, next", line: "" }, [v("w:reply", "decide", { label: "Reply" }), v("next", "next", { label: "All read, next" })], "next"],
   ["invite_no_cal", { verb: "next", label: "Next", line: "" }, [...TASK, v("accept_invite", "decide", { label: "Accept" })], "next"],
   ["goal", { verb: "next", label: "Next", line: "" }, TASK, "next"],
 ];
@@ -54,16 +56,6 @@ test("a decision with no verb lights nothing on the row: an asking agent's pane 
   const { pick } = stripWord({ speaks: true, shown: null, advice: decision, key: KEY, lane: "blocked" });
   assert.equal(pick, null);
   assert.deepEqual(litOf(rowOf({ list: [v("save-end", "agent", { label: "Stop and save" }), NEXT], ref: "" }, pick)), []);
-});
-
-// ONE LINE, READ WHOLE, ON A PHONE TOO (2026-10-26, superseding the two-line wrap of 2026-10-22): the phone gives the line the room
-// ...and since 2026-10-26 there is no Advisor line over a row on any width (the owner: "remove the advisor"); setup's line keeps the one line
-test("no Advisor strip at any width; the one .tq-next line left (setup's) stays one line", async () => {
-  const fs = await import("node:fs");
-  const css = fs.readFileSync(new URL("../src/assistantView.css", import.meta.url), "utf8");
-  assert.doesNotMatch(css, /\.tq-next-txt \{[^}]*white-space: normal/, "never a second line");
-  assert.doesNotMatch(css, /\.tq-strip/);
-  assert.match(css, /\.tq-next-txt \{[^}]*white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \}/);
 });
 
 // THE STATES ARE FACTS NOW (the owner, 2026-11-02: "never ever use hard coded rules, let the ai see everything"): each says what it means

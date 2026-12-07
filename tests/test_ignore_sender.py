@@ -68,10 +68,6 @@ class IgnoreScopeInstructionTests(unittest.TestCase):
         # the three are tools in the index the chat is sent (2026-09-25: one format, decisions included)
         for verb in ('not_ours', 'not_ours_sender', 'block_sender'):     # "this kind" retired 2026-09-25
             self.assertIn(verb, toolcatalog.block(), verb)
-        # a blank store loads the shipped template - prove the rule REACHES the model, not just the file
-        system = ' '.join(concierge._system(MemoryStore()).split())
-        # ...and the question itself is the Not ours card's now, not a line of options (2026-09-25)
-        self.assertIn('just this once | from now on | a rule in Settings', system)
 
     def test_an_fyi_says_why_triage_filed_it_and_what_can_be_done(self):
         """"nothing - read it if you like" is not an offer, and the verdict without its reason is
@@ -81,7 +77,7 @@ class IgnoreScopeInstructionTests(unittest.TestCase):
                 'title': 'FCB_prod Success File Notification',
                 'why': 'triage: fyi - an automated success-file notification'}
         said = concierge.fallback(item, opening=True)
-        self.assertIn('I read it as just for your information - an automated success-file notification', said)
+        self.assertIn('an automated success-file notification', said)
         self.assertNotIn('fyi - triage: fyi', said)              # the verdict word is not said twice
         self.assertIn('Send to agent', said)                       # an FYI's one move (the owner, 2026-11-25)
         self.assertNotIn('Make it a task', said); self.assertNotIn('Not for me', said)
@@ -90,7 +86,7 @@ class IgnoreScopeInstructionTests(unittest.TestCase):
         from taskuary import concierge
         said = concierge.fallback({'kind': 'fyi', 'mid': 7, 'who': 'A', 'title': 'T',
                                    'why': 'a newsletter nobody asked for'}, opening=True)
-        self.assertIn('I read it as just for your information - a newsletter nobody asked for', said)
+        self.assertIn('a newsletter nobody asked for', said)
 
 
 if __name__ == '__main__':

@@ -1,6 +1,7 @@
 import { label } from "./buttons.js";
+import { decided, notDone, stepState, viewOf } from "./cardView.js";
 import { whyFailed } from "./stepWhy.js";
-import { asksLine, asksOf, isAsks } from "./questionsCard.js";
+import { asksLine, asksOf, asksTitle, isAsks } from "./questionsCard.js";
 import { t } from "./i18n.js";
 
 const approve = () => t(label("approve", "action"));
@@ -14,6 +15,35 @@ export const proposalFrom = (review) => {
     return null;
   }
 };
+// WHAT HE NEEDS TO KNOW TO PRESS IS ON THE CARD (the owner, 2026-11-27: "only say things if it needs me in the card"): the agent's `why` for it -
+// a letter's kept on its review (DraftWhy), an act's in what it proposes. Drawn by the card that does not say it in its lead
+// ...AND ITS LINKS ARE ITS SOURCES, NUMBERED AT THE CARD'S FOOT (the owner, 2026-12-01: "sources are on top not on bottom and they should be
+// numbered or name section sources. fix this on all cards"): a markdown link stands in the note as its words, a bare address as its site - never
+// a marker (walk 4, 2026-12-03: "Use @alex on [1] for Mastodon" read as a footnote nobody wrote); each is listed once under Sources. Read by the
+// link's grammar, never by what the words mean. -> {words, sources: [{n, title, url}]}
+// ...ONLY THE LINKS IT CITED ARE SOURCES (walk 6: "@alex on http://127.0.0.1:18741" in a post's why stood on every tab as "Sources: 1.
+// 127.0.0.1:18741"): a link written as one, a note of links alone, or what follows its own "Sources:" - a bare address in its prose is its words
+const LINK = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s)\]]+[^\s)\].,;:!?])/g, LISTED = /\s*\bSources?\s*:\s*([\s\S]*)$/i;
+const site = (url) => url.replace(/^https?:\/\/(www\.)?/, "");
+export const whySources = (text) => {
+  const sources = [], at = (title, url) => { let s = sources.find((x) => x.url === url);
+    if (!s) sources.push(s = { n: sources.length + 1, title: title || site(url), url }); return s.title; };
+  const all = String(text || ""), m = all.match(LISTED), list = m && m[1].match(LINK) ? m[1] : "", prose = list ? all.slice(0, m.index) : all;
+  const only = !/[A-Za-z]{2}/.test(prose.replace(LINK, ""));
+  const words = prose.replace(LINK, (_, t, u, bare) => (u || only ? at(t, u || bare) : site(bare)));
+  list.replace(LINK, (_, t, u, bare) => at(t, u || bare));
+  // ...a note that is only its links says nothing the Sources list does not: no words over the card
+  return { words: only ? "" : words.trim(), sources };
+};
+export const cardWhy = (r) => { const w = String(r?.DraftWhy || proposalFrom(r)?.why || r?.post?.why || "").split(/\s+/).join(" ").trim(); return w && w[0].toUpperCase() + w.slice(1); };
+
+// WHAT A CARD IS, IN PLAIN WORDS, over its fields: a reply by its channel, an email, an invite or an invite's answer, a share. A calendar card is
+// headed by its act (walk 32: a meeting invite set up on a mail's thread was headed "Reply" over Send invite)
+const BY = { email: "by email", outlook: "by email", gmail: "by email", whatsapp: "on WhatsApp", teams: "on Teams", slack: "on Slack", telegram: "on Telegram",
+  sms: "by text", github: "on GitHub" };
+export const cardHead = (r, meta = {}, email = false) => { const by = BY[String(r?.Channel || meta.channel || "").toLowerCase()];
+  return meta.share ? `Share ${meta.share.title || "a dashboard"}` : meta.kind === "calendar" ? (meta.act === "schedule" ? "Meeting invite" : "Answer to an invite")
+    : r?.Kind === "slot" || (email && !r?.MessageId) ? "Email" : `Reply${by ? ` ${by}` : ""}`; };
 
 // THE CLOSE-OUT (the owner, 2026-09-27): what finishes a task where it lives - merge the PR the agent opened, close
 // the issue it came from. Its text is the summary a merge is squashed with, or the comment the issue closes with.
@@ -40,7 +70,8 @@ export const closeoutOf = (review) => {
 // a skill's file name from its title - skills.slugify's rule: lower case, every other run of characters one "-", cut, trimmed
 const slugify = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60).replace(/^-+|-+$/g, "");
 
-// a proposal whose words ARE a skill's SKILL.md: a new one its agent drafted, or a change to one he has (the ledger's block, its lessons)
+// a proposal whose words ARE a skill's SKILL.md - one raised before skills learned from the work by themselves (skill_learn.py): only ever drawn
+// now as the record it is, greyed where it stood, never pressed
 export const PAGES = new Set(["save_skill"]);
 
 // a tool run's place (proposals.WHERE_KEYS, the same order) and what it carries: the text it writes, the query or script it runs,
@@ -48,6 +79,7 @@ export const PAGES = new Set(["save_skill"]);
 const WHERE_KEYS = ["path", "to", "folder", "table", "url", "bucket", "key", "container", "blob", "channel", "list", "database", "item"];
 const PLUMBING = new Set(["action", "type", "flow_run", "connector_id", "why", "network", "image_sha256"]);
 const whereKey = (p) => (p?.network ? "" : WHERE_KEYS.find((x) => p?.[x]) || "");
+// ...THE PLACE ALONE (walk 38: "Where postgresql" under a card whose lead names the connection by its own name): never its executor's type
 export const toolWhere = (p) => {
   if (p?.network) return String(p.network);            // ...a post says its network as he knows it (proposals.queue), never "x post"
   const k = whereKey(p);
@@ -59,6 +91,9 @@ export const toolWhere = (p) => {
 // Only the plumbing, and the place the "Where" line already names, are left out
 const BODY_KEYS = ["text", "body", "message", "query", "script"];
 const bodyKey = (p) => BODY_KEYS.find((x) => p?.[x] != null && p[x] !== "");
+// ...A BODY THAT IS CODE (a query, a script, a held command), read off which field carries it: drawn whole, as code (codeBox.js)
+export const codeBody = (p) => ["shell_act", "browser_act", "desktop_act"].includes(p?.action) ? !!p.command
+  : p?.action === "run_tool" ? ["query", "script"].includes(bodyKey(p)) : p?.action === "save_routine" && !!p.script;
 // ...AND A THING NAMED WITH ITS ID IS ONE ROW, BY NAME (reports.CHECKS; walk 22, 2026-11-25: "vendor id: 58 / account id: 7" was all a bill's card
 // said): "Vendor: Payworth (id 58)" - the id still on the card, beside what it is the id of
 const facts = (p) => { const k = bodyKey(p), w = whereKey(p), said = (v) => (typeof v === "string" ? v : JSON.stringify(v));
@@ -93,13 +128,14 @@ export const reviewText = (review) => {
   // a script to keep as a routine (proposals 'save_routine'): what feeds it, the script whole, and what the AI step is asked about its output
   if (proposal?.action === "save_routine" && !proposal.script) return [String(proposal.prompt || ""), proposal.based_on ? `Built from: ${proposal.based_on}` : ""].filter(Boolean).join("\n\n");
   if (proposal?.action === "save_routine") return [
-    proposal.reads ? `It reads: ${toolWhere(proposal.reads)}` : "", String(proposal.script || ""),
+    proposal.reads ? `It reads: ${toolWhere(proposal.reads) || String(proposal.reads.type || "").replace(/_/g, " ")}` : "", String(proposal.script || ""),
     proposal.prompt ? `Then an AI step reads what it printed: ${proposal.prompt}` : ""].filter(Boolean).join("\n\n");
   // the WHAT is the context line already (proposals.queue's Reason); the box is the exact command Approve runs, once - with no AI the card
   // said "agent-browser click @e12" three times over (2026-10-25)
   if (["browser_act", "shell_act", "desktop_act"].includes(proposal?.action)) return proposal.command ? `Approve runs: ${proposal.command}` : proposal.what || "";
-  if (proposal?.action === "page_step") return "";             // ...his step is the card's own line: no box of words under it
+  if (["page_step", "add_signature"].includes(proposal?.action)) return "";             // ...his step is the card's own line: no box of words under it
   if (isAsks(proposal)) return "";                              // ...and its questions are its fields (questionsCard.js)
+  if (proposal?.action === "add_skill") return "";              // ...and a skill's words are its own box (texts), his to edit
   if (PAGES.has(proposal?.action) && proposal.text) return proposal.text;
   // ...AND NO CARD SHOWS ITS OWN JSON (the card round, 2026-11-12: a setting's change stood as `{"action": "settings", "changes": [...]}` in a
   // box he could type into): any other proposal's box holds what it carries, in words - or nothing, and the card draws no box (`bare`)
@@ -117,10 +153,6 @@ const saysOf = (review) => String(review?.Reason || "").replace(/^the (agent pro
 // approve" under it - nothing on any card acts before its press, and the press says what it does
 const leadOf = (review) => { const says = saysOf(review); return says ? { lead: upFirst(says), leadWhy: "" } : {}; };
 
-// WHAT A WAITING CARD SAYS OVER ITSELF IN THE CHAT - what its Approve does, in one line: a drafted skill's, a held act's. Said with the one
-// card, wherever that card stands (a turn of the task's chat, the foot of a walk's)
-const PAGE_NOTE = "Approve saves this skill to Reports → Skills, where triage and the next agent find it by its description. Nothing is sent to anyone.";
-export const askNote = (r) => { const a = proposalFrom(r)?.action; return PAGES.has(a) ? PAGE_NOTE : ["browser_act", "desktop_act"].includes(a) ? heldActsLine([r]) : ""; };
 // THE LINE OVER A HELD STEP'S CARD IN THE CHAT, said for what was held: a held delete read "The agent's browser waits for your yes" (2026-11-03)
 export const heldActsLine = (reviews = []) => {
   const kinds = new Set(reviews.map((r) => proposalFrom(r)?.action));
@@ -139,7 +171,10 @@ const HELD = { shell_act: ["Run a command in the agent's shell", "it leaves this
   desktop_act: ["Do a step in an app on your desktop", "it can't be undone"] };
 export const heldLead = (p) => {
   const about = String(p?.about || "").trim(), what = String(p?.what || "").trim(), [lead, why] = HELD[p?.action] || HELD.shell_act;
-  return { lead: upFirst(about || what) || lead,
+  // ...A HELD COMMAND IS TITLED BY WHAT THIS RUN DOES, read off the command by its grammar (the owner, 2026-12-01: two runs' cards were one
+  // title, "same approval twice?") - the agent's own words lead only a step the gate read no words of (gate.words)
+  const own = p?.action === "shell_act" && what;
+  return { lead: upFirst(own ? what : about || what) || lead,
     leadWhy: `Held before it ran - ${p?.why || why}${about && what ? `: it would ${what}` : ""}.`, folded: !!p?.command };
 };
 
@@ -154,6 +189,10 @@ export const heldPost = (p) => {
   return lines.length || body || picture ? { title: lines[0] || "", lines: lines.slice(1), body, picture } : null;
 };
 
+// ...a skill's other files, by name, and what of its frontmatter nothing here reads (skillshare.pack)
+const skillRows = (k) => [
+  ...((k?.files || []).length ? [{ label: "With it", now: k.files.map((f) => f.name).join(", ") }] : []),
+  ...((k?.ignored || []).length ? [{ label: "Not used here", now: k.ignored.join(", ") }] : [])];
 export const proposalPresentation = (review) => {
   if (review?.Kind !== "action") return null;
   const proposal = proposalFrom(review);
@@ -210,7 +249,7 @@ export const proposalPresentation = (review) => {
     const learned = !!(proposal.block || proposal.lessons), used = Array.isArray(proposal.used_by) ? proposal.used_by : [];
     return {
       kind: "skill",
-      // ...the agent's own offer asks him in one line (agenttools.SKILL_OFFER), and names the skill under it
+      // ...an agent's own offer asked him in one line, and named the skill under it
       title: proposal.offer && !amend ? String(proposal.offer) : amend && !learned ? `Change skill: ${title || slug}` : title ? `Skill · ${title}` : "New skill",
       context: learned ? "What was learned about this kind of work, added to its skill · nothing is sent"
         : amend ? "Proposed · the skill changes only if you approve"
@@ -249,13 +288,27 @@ export const proposalPresentation = (review) => {
   // exact command there, so the words are read-only like a tool run's
   // A STEP ON THE AGENT'S PAGE ONLY HE CAN DO (pagestep.py, the owner 2026-11-25: "the browser should be treated like a card, so only one at a
   // time"): what he does and on which site, in the words it was handed over with - its press is his I'm done, the step's own hand-back
+  // A FORM THAT NEEDS HIS SAVED SIGNATURE (handsign.asked, the owner 2026-11-30): its one move is the server's Connect, opening Settings at Your
+  // signature (ReviewDecision `connect`); his save there settles it, and its agent signs
+  if (proposal?.action === "add_signature") return {
+    kind: "action",
+    title: "Your signature, for the form",
+    context: "",
+    lead: `${proposal.form || "This form"} needs your saved signature`,
+    destination: "",
+    approveLabel: "Sign it now",
+    busyLabel: "handing back…",
+    rejectLabel: "Dismiss",
+    readOnly: true, bare: true,
+  };
   if (proposal?.action === "page_step") return {
     kind: "action",
     title: "Your step on the agent's page",
     context: "",
     // ...a sign-in the fill page can type says that way too, on this card alone (`fill`: ReviewDecision's FillLink)
     lead: upFirst(String(proposal.what || "A step on the page only you can do")), fill: !!proposal.fill,
-    leadWhy: proposal.fill ? "The page is open beside this card - sign in there" : "The page is open beside this card - do the step there, then press I'm done.",
+    // ...said as the page stands, on the card (ReviewDecision.PageLine): never "open beside this card" over no page
+    page: true,
     destinationLabel: "On",
     destination: proposal.site || "",
     approveLabel: "I'm done",
@@ -354,12 +407,32 @@ export const proposalPresentation = (review) => {
   // routine (workflows.save_script_routine) and runs nothing. SAID IN WORDS (design round 4, 2026-11-19: an ops manager was asked to approve
   // 60 lines of Python): what it does, when and where it runs, its steps - the script folded under "Show the script"
   // ...and a routine or report built from its instructions (no script): what it will do, and the skill or template it was built from, cited
+  // A SKILL OF HIS, ADDED OR CHANGED ON HIS PRESS (proposals 'add_skill'): its SKILL.md whole in its box (texts), his to edit, its other files
+  // by name - and Approve saves exactly that into his skills
+  const adds = proposal?.adds_skill;
+  if (proposal?.action === "add_skill" && adds) return {
+    kind: "action",
+    title: adds.into ? `Change your skill ${adds.slug}` : `Add the skill ${adds.slug}`,
+    context: review.Reason || "Proposed · nothing is saved until you approve",
+    lead: adds.into ? `Change your skill ${adds.slug}` : `Add the skill ${adds.slug}`,
+    leadWhy: proposal.why ? upFirst(String(proposal.why).replace(/[.\s]*$/, ".")) : String(adds.description || ""),
+    ...(skillRows(adds).length ? { rows: skillRows(adds) } : {}),
+    destinationLabel: "Save to",
+    destination: `Reports → Skills → ${adds.slug}`,
+    approveLabel: APPROVE,
+    busyLabel: "saving…",
+    rejectLabel: "Dismiss",
+    readOnly: true,
+  };
+  // ...a routine or report built from its instructions (no script): what it will do, and the skill or template it was built from, cited -
+  // and the skill it uses, where its press adds it to his skills, in its own box on this one card (adds_skill)
   if (proposal?.action === "save_routine" && !proposal.script) return {
     kind: "action",
     title: `Create the ${proposal.kind || "routine"}${proposal.title ? ` "${proposal.title}"` : ""}`,
     context: review.Reason || "Proposed · nothing is saved until you approve",
     lead: upFirst(String(proposal.why || proposal.title || "A routine")),
-    leadWhy: `Runs ${proposal.runs || "when you run it"}${proposal.skill ? ` · uses your skill ${proposal.skill}` : ""}${proposal.based_on ? ` · built from ${proposal.based_on}` : ""}.`,
+    leadWhy: `Runs ${proposal.runs || "when you run it"}${adds ? ` · uses the skill ${adds.slug}, ${adds.into ? "changed" : "added to your skills"} by this press` : proposal.skill ? ` · uses your skill ${proposal.skill}` : ""}${proposal.based_on ? ` · built from ${proposal.based_on}` : ""}.`,
+    ...(adds && skillRows(adds).length ? { rows: skillRows(adds) } : {}),
     destinationLabel: "It does",
     destination: String(proposal.prompt || ""),
     approveLabel: approve(),
@@ -405,8 +478,8 @@ export const proposalPresentation = (review) => {
   // THE AGENT'S QUESTIONS, ASKED TOGETHER (proposals 'questions'): each its own field, one press that sends every answer
   if (isAsks(proposal)) return {
     kind: "questions",
-    title: proposal.title || "The agent has a few questions",
-    lead: proposal.title || "The agent has a few questions",
+    title: asksTitle(proposal),
+    lead: asksTitle(proposal),
     leadWhy: asksLine(proposal),
     destination: "",
     asks: asksOf(proposal),
@@ -466,7 +539,7 @@ export const reviewStatusLabel = (status) => REVIEW_STATUS[status] ? t(REVIEW_ST
 const VERB = { shell_act: "ran", browser_act: "ran on the page", desktop_act: "ran", comment_issue: "commented", close_issue: "closed",
   merge_pr: "merged", land: "landed", open_pr: "opened the pull request", push_direct: "pushed", close_item: "closed", run_tool: "done",
   break_out: "moved to its own task", save_routine: "saved the routine", repair_workflow: "changed the routine", change_setup: "changed it", settings: "changed",
-  save_skill: "saved the skill", questions: "answered" };
+  save_skill: "saved the skill", questions: "answered", add_signature: "signature saved" };
 // ...and what it kept at the press: the proposal as he left it, with what it did (proposals.receipt) - null before
 export const receiptOf = (review) => { try { return JSON.parse(review?.FinalText || "") || null; } catch { return null; } };
 export const resultOf = (review) => {
@@ -479,51 +552,61 @@ export const resultOf = (review) => {
   if (r.refused) return { said: "Approved · not done", what: String(r.refused), url: "", command: String(p.command || "") };
   // ...a settings card by the switches it changed, each to what ("Poll minutes: 15 → 10")
   const set = p.action === "settings" ? settingRows(p).map((x) => `${x.label}: ${rowSaid(x)}`.replace(/\s+/g, " ")).join(" · ") : "";
-  const what = String(p.about || p.what || set || r.performed || r.commented || r.closed || r.merged || (r.task || r.source ? r.said : "") || "").trim();
-  return { said: `Approved · ${VERB[p.action] || "done"}`, what, url, command: String(p.command || "") };
+  // ...and what came of a step on the page where the server says it (pagestep.fact: his sign-in, kept for next time) - on the card, never a chat line
+  const what = String(r.fact || p.about || p.what || set || r.performed || r.commented || r.closed || r.merged || (r.task || r.source ? r.said : "") || "").trim();
+  return { said: `Approved · ${VERB[p.action] || "done"}`, what, url, command: String(p.command || ""), ...(r.run ? { run: String(r.run) } : {}) };
 };
 // WHAT A PRESS DID, ON EVERY CARD THAT TOOK ONE, FROM ONE FUNCTION (the card gallery, 2026-11-25: a settings card he approved read "✓ Approved"
 // and nothing of what changed; a tracker move "✓ Approved · Where NW-12 · jira move" - while a declared act's card read "✓ Commented"): its mark
 // says what it did in the act's own word ("✓ Changed", "✓ Opened the pull request"), its line what and where, its link. A card he dismissed, or
 // whose press failed, says that. {mark, label, line, url} - PassedCard and ReviewDecision both draw this
+// ...and one his press HANDED to its agent is not done yet: it says so in the server's words (card.view), never that it ran
 export const outcomeOf = (review) => {
+  const v = viewOf(review);
+  if (v.state === "handed") return { mark: "handed", label: "✓ Handed to the agent", line: v.words.replace(/^Handed to the agent - /, ""), url: "" };
+  // ...an act of the agent's that put a post up reads as the post it was (cardqueue.went_result: walk 5, its own Post click read "Ran on the page")
+  if (v.post === "posted" && v.mark === "approved") return { mark: "approved", label: `✓ ${v.words.replace(/ - https?:\/\/\S+?(?=\.?$|\. )/, "").replace(/\.$/, "")}`, url: v.url, line: "" };
   const done = resultOf(review), p = done && proposalPresentation(review), title = p?.lead || p?.title || "";
   const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
   // ...what it did where that is more than its title; else where, for a step held on a page or in a folder - a tool run's sentence names its place
   if (done) return { mark: "approved", label: `✓ ${upFirst(done.said.replace(/^Approved · (?!not done)/, ""))}`, url: done.url,
     line: (!same(done.what, title) && done.what) || (p?.destination && proposalFrom(review)?.action !== "run_tool" ? `${p.destinationLabel} ${p.destination}` : "") };
-  return failedAsk(review) ? { mark: "failed", label: "✗ Failed", line: String(review.ActError), url: "" } : { mark: "dismissed", label: "✗ Dismissed", line: "Nothing was done.", url: "" };
+  return notDone(review);
 };
 
 // ONE CARD FOR A TURN'S HELD STEPS (the owner, 2026-11-09: "this should be one action button and one card. make it smaller and more
 // combined"): the shell steps one agent turn had held (shellgate.turn_of - the owner's last line when it held them) are one action. One title,
 // why it waits said once, the folder once, the steps numbered, every command under one "Show the commands", one Approve that runs them in order
 // (the one decide door) and one Dismiss. A step held after the owner wrote again is another turn's card. Each item: { key, reviews }
-const isHeldStep = (r) => proposalFrom(r)?.action === "shell_act";
+export const isHeldStep = (r) => proposalFrom(r)?.action === "shell_act";
 // ...a proposal the owner pressed, kept as its pressed card (PassedCard) - a close-out's press is its own card's (closeoutState)
 // ...and one whose press FAILED (verdicts: settled with its error, the owner 2026-11-16 - no Try again): the error is its line, its agent sets up what goes next
-export const failedAsk = (r) => r?.Kind === "action" && r.Status === "superseded" && !!r.ActError;
-export const decidedAsk = (r) => r?.Kind === "action" && (["approved", "edited", "rejected"].includes(r.Status) || failedAsk(r)) && !isHeldStep(r) && !closeoutOf(r);
+export const decidedAsk = (r) => decided(r) && !isHeldStep(r) && !closeoutOf(r);
 const turnKey = (r) => { const p = proposalFrom(r); return p?.turn == null ? `rv${r.ReviewId}` : `${r.TaskId}|${p.sid || ""}|${p.turn}|${p.where || p.cwd || ""}`; };
+// ...AND A STEP HELD AFTER HIS PRESS ON THAT CARD IS A NEW CARD (walk 30: his press failed, the agent held curl.exe in its stead, and it was
+// stacked on the failed card - two steps of one name over words saying "a new action card"): a card he pressed shows its result where it
+// stands, and what is held after it is the next card, in the turn that held it (taskuary/cardqueue.py _units: the same rule)
+const settledBy = (x, r) => x.Status !== "pending" && !!x.DecidedAt && String(x.DecidedAt) <= String(r.CreatedAt || "");
 export const heldGroups = (rows) => {
   const out = [], at = new Map();
   for (const r of rows || []) {
     if (!isHeldStep(r)) { out.push({ key: `rv${r.ReviewId}`, reviews: [r] }); continue; }
-    const k = turnKey(r);
-    if (at.has(k)) at.get(k).reviews.push(r); else { const g = { key: `held:${r.ReviewId}`, held: true, reviews: [r] }; at.set(k, g); out.push(g); }
+    const k = turnKey(r), g = at.get(k);
+    if (g && !g.reviews.some((x) => settledBy(x, r))) g.reviews.push(r); else { const n = { key: `held:${r.ReviewId}`, held: true, reviews: [r] }; at.set(k, n); out.push(n); }
   }
   return out;
 };
 // ...what the card says: its title, the one why, the folder, each step's words and state, and how its press ended
-export const READ_ALLOWED = "Allowed - this task may read that folder";
+export const READ_ALLOWED = "Allowed - agents may read that folder from now on";
 // ...THE FOLDER BY ITS NAME, where the step really runs (the judge's walk, 2026-11-19: a push card read "In C:\Users\...\scratch" while its
 // command went into the ledger checkout): the folder a leading `cd` names, else the one it was held in - its last name only, and Taskuary's own
 // work folder said as the agent's
 const lastName = (p) => String(p || "").replace(/["']/g, "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
 export const folderSaid = (p) => {
   const into = /^\s*cd\s+(?:\/d\s+)?("[^"]+"|'[^']+'|\S+)\s*(?:&&|;)/i.exec(String(p?.command || ""))?.[1];
-  const name = lastName(into || p?.where || p?.cwd || "");
-  return !name || name.toLowerCase() === "scratch" ? "the agent's own folder" : name;
+  // ...a folder under Taskuary's scratch is the agent's own, its task's work folder too (walk 38: "In TQ-0001")
+  const at = into || p?.where || p?.cwd || "", name = lastName(at);
+  return !name || /[\\/]scratch([\\/]|$)/i.test(`/${at.replace(/["']/g, "")}`) ? "the agent's own folder" : name;
 };
 export const heldCard = (reviews) => {
   const rs = [...(reviews || [])].sort((a, b) => a.ReviewId - b.ReviewId), ps = rs.map((r) => proposalFrom(r) || {});
@@ -532,13 +615,11 @@ export const heldCard = (reviews) => {
   // ...a step whose press FAILED is over and its agent's (shellgate.approve_steps, the owner 2026-11-10: "no idea what this is. it's broken"):
   // settled with its error kept, never waiting under a lit Approve
   const steps = rs.map((r, i) => ({ id: r.ReviewId, text: lead(ps[i]), command: String(ps[i].command || ""),
-    state: r.Status === "pending" ? "waiting" : ["approved", "edited"].includes(r.Status) ? "ran" : r.ActError ? "failed" : "dismissed", result: resultOf(r),
-    error: String(r.ActError || "") }));
+    state: stepState(r), result: resultOf(r), error: viewOf(r).error }));
   const waiting = steps.filter((s) => s.state === "waiting"), ran = steps.filter((s) => s.state === "ran");
   // ...the step a press failed on, in one sentence: the card's own "Step 2 failed:" leads it, never a second "The held step failed:" after it
-  // ...and a step that RAN after it - the agent's retry, joined to this card - is the outcome (walk 21: a post that went out read "Failed")
-  const after = steps.map((s) => s.state).lastIndexOf("ran");
-  const bad = steps.find((s, i) => s.state === "failed" && i > after) || waiting.find((s) => s.error), k = steps.indexOf(bad) + 1;
+  // ...the agent's retry after it is a card of its own (heldGroups), saying its own outcome (walk 21: one card read "Failed" over a post that went)
+  const bad = steps.find((s) => s.state === "failed") || waiting.find((s) => s.error), k = steps.indexOf(bad) + 1;
   // ...the one line that says what went wrong (stepWhy.whyFailed), never a program's traceback (the walk, 2026-11-22: "It failed: Read tq3 in Temp
   // failed: Traceback (most recent call last):") - its agent hears the whole of it (general.failed)
   const why = bad ? whyFailed(bad.error.replace(/^The held step failed:\s*/, "")).replace(/^Why: /, "") : "";
@@ -550,21 +631,12 @@ export const heldCard = (reviews) => {
       : pressed === "failed" ? `${n > 1 ? `${ran.length} of ${n} ran, step ${k} failed` : "it failed"} - the agent was told and goes on from there`
       : pressed === "dismissed" ? "nothing was run" : ran.length ? `${ran.length} of ${n} ran` : "",
     url: ran.map((s) => s.result?.url).filter(Boolean).at(-1) || "",
+    // ...what his press KEPT RUNNING for the task (serve.py: a server): its card reads it live - running, its link, its output, Stop
+    run: ran.map((s) => s.result?.run).filter(Boolean).at(-1) || "", tid: rs[0]?.TaskId,
     error: !bad ? "" : n > 1 ? `Step ${k} failed: ${why}` : `It failed: ${why}` };
 };
 // ...and once pressed it stays in the turn, pressed, until the owner writes again (general.press_lines draws it as a line from then on)
 export const keptHeld = (reviews, comments) => {
   const last = (comments || []).filter((c) => c.ActorType === "assistant_user").map((c) => String(c.CreatedAt || "")).sort().at(-1) || "";
   return (reviews || []).filter((r) => isHeldStep(r) && r.Status !== "pending" && String(r.DecidedAt || "") > last);
-};
-// ...AND ONCE PRESSED IT IS THE CARD IN THE TURN THAT HELD IT, for good (the owner, 2026-11-09: "compact the land" - after the owner wrote again
-// it gave way to a one-line summary, and the task's comments carry no owner line to tell "since" by): `asks` the cards still waiting - every
-// other ask, and a turn's held steps while any of them waits (the ones that ran ticked in it) - and `past` each turn's pressed card, with when
-// its turn held it (GeneralWorkspace's turn cards)
-// ...AND SO DOES EVERY OTHER PROPOSAL ONCE DECIDED (decidedAsk; the owner, 2026-11-10: "it should stay where it is with buttons grayed out"): an
-// approved skill left its turn at the press, and Taskuary's note to its agent stood where it had been
-export const splitHeld = (reviews, asks) => {
-  const gs = heldGroups([...(reviews || []).filter(isHeldStep), ...(asks || []).filter((r) => !isHeldStep(r))].sort((a, b) => a.ReviewId - b.ReviewId));
-  const waits = (g) => g.reviews.some((r) => r.Status === "pending");
-  return { asks: gs.filter(waits), past: gs.filter((g) => !waits(g)).map((g) => ({ ...g, at: g.reviews[0].CreatedAt || "" })) };
 };

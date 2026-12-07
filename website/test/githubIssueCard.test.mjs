@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { actionFor, cardOf, changed, fieldsOf, isCardReview, pressable, stateOf, textKey, valuesOf, wordsOf } from "../src/actionCard.js";
+import { actionFor, cardOf, changed, fieldsOf, isCardReview, pressable, textKey, valuesOf, wordsOf } from "../src/actionCard.js";
+import { actState as stateOf } from "../src/cardView.js";
 
 const ISSUE = { action: "run_tool", type: "github_issue", repo: "northwind/portal", title: "Login page warns about the certificate",
   body: "Users see a certificate warning on login since Monday.", labels: "bug" };
@@ -23,7 +24,9 @@ test("a github_issue run_tool is GitHub's card, its words the issue's body", () 
 
 test("it waits for the press, then says Created with the issue's link", () => {
   assert.deepEqual(stateOf({ Status: "pending", post: ISSUE }, true), { live: true });
-  const done = stateOf({ Status: "approved", post: { ...ISSUE, result: { url: "https://github.example/northwind/portal/issues/14" } } });
+  // ...its link is its view's (the server's card.view; a row without one is read by its receipt, cardView.built) - never off the post's result
+  const done = stateOf({ Kind: "action", Status: "approved", post: ISSUE,
+    FinalText: JSON.stringify({ ...ISSUE, result: { url: "https://github.example/northwind/portal/issues/14" } }) });
   assert.deepEqual(done, { done: true, said: "Created", url: "https://github.example/northwind/portal/issues/14" });
   assert.equal(stateOf({ Status: "pending", post: ISSUE }, false).said, "Not created");
 });

@@ -14,7 +14,7 @@ from unittest import mock
 
 import pytest
 
-from taskuary import general, ingest, responder, senders, triage
+from taskuary import general, ingest, responder, senders
 from taskuary.ingest import ingest_message
 from taskuary.store import MemoryStore
 
@@ -60,25 +60,6 @@ def reply_task(s):
 
 
 def lines(s, tid): return [c['Body'] for c in s.list_comments(tid)]
-
-
-# ── the guide says what an agent is for (no model call: the words the model reads) ──────────────────────────────────────────
-def test_the_guide_sends_thinking_reviewing_and_opinions_to_the_general_agent():
-    g = ' '.join(triage.SHIPPED.split())
-    assert 'giving the owner a view on something there is to read' in g
-    general_rule = g.split('- **general** -')[1].split('- **task** -')[0]
-    assert 'look up, read, review, research' in general_rule
-    assert 'giving the owner a view on something there is to read' in general_rule
-    reply_rule = g.split('- **reply_only** -')[1].split('- **fyi** -')[0]
-    assert 'a yes or no, a time, a quick fact' in reply_rule and 'judgement or an opinion is a task' in reply_rule
-    assert 'their own opinion or decision that someone asked them for' not in g         # an opinion is no longer the owner's own list
-    assert 'lean general' in g
-
-
-def test_the_guide_keeps_banter_off_the_title():
-    g = ' '.join(triage.SHIPPED.split())
-    assert 'banter or small talk about it' in triage.REFINES and 'keeps its title' in triage.REFINES
-    assert 'Banter about the ask' in g and 'adds nothing to do' in g
 
 
 # ── a long draft-for-feedback mail, judged general, goes to the assistant told its job ends in the reply ────────────────────
@@ -170,7 +151,7 @@ def handed(s, tid, wrote=True):
 
 def test_the_writer_is_told_never_to_promise_and_to_say_needs():
     "The owner's own Draft with AI press still reaches the writer: its rule stands."
-    assert 'never write a placeholder' in responder.NOT_YET and responder.NEEDS in responder.NOT_YET
+    assert 'only promises to answer later is never sent' in responder.NOT_YET and responder.NEEDS in responder.NOT_YET
     assert 'you will pick it up' not in responder.NOT_YET
 
 
@@ -223,7 +204,7 @@ def test_a_new_tasks_agent_is_at_work_from_the_moment_it_is_set_going():
     with mock.patch.object(ingest, '_auto_general', side_effect=lambda *a: gate.wait(5)), mock.patch.object(senders, 'wrote_to', return_value=True), \
          mock.patch.object(general, 'provider_options', return_value=[{'pick': 'cli:claude', 'type': 'cli'}]):
         tid = ingest_message(s, mail(body='Can you draft a pilot plan for the new site?'), llm=says(intent='task', kind='general'))['task_id']
-        try: assert general.line_state(s, tid)['working'], 'at work before its thread has run'
+        try: assert general.at_work(tid), 'at work before its thread has run'
         finally: gate.set(); general.OPENING.discard(tid)
 
 
@@ -245,7 +226,10 @@ def test_a_reply_nothing_has_written_is_not_called_a_draft_left_behind():
     assert went == ['reply_to_agent'] and rv['MessageId'] < out['message_id'] and not rv.get('Stale')
     assert not any('drafted reply is behind' in x for x in lines(s, tid))
     s.update_review_draft(rv['ReviewId'], 'Tuesday works.', None)                  # ...and one that IS written is behind the next line, as before
-    arrived(s, mail(**{**WORK, 'external_id': 'm3', 'sent_at': '2026-10-28 11:00', 'body': 'Or Thursday?'}), says(intent='reply_only', kind='task', refines=False))
+    # ...a line from someone else on the thread: Erin's own next mail sets her draft aside and owes a new one (proposals.bears) once it comes a
+    # clock second after the draft - inside the draft's own second it did not, and this test passed only while it raced inside it (CI, 2026-12-06)
+    arrived(s, mail(**{**WORK, 'external_id': 'm3', 'sent_at': '2026-10-28 11:00', 'body': 'Or Thursday?', 'from_email': 'gail@northwind.example',
+                       'from_name': 'Gail Moreno'}), says(intent='reply_only', kind='task', refines=False))
     assert s.pending_review(tid, kind='draft').get('Stale') and any('drafted reply is behind' in x for x in lines(s, tid))
 
 
@@ -365,10 +349,10 @@ def test_a_reply_owed_on_a_coding_task_nothing_ran_on_starts_its_coding_agent():
 
 
 def test_the_hand_over_keeps_a_general_kind_and_holds_the_start_against_a_second_one():
-    s = store(); tid = general_ask(s, kind='research')
+    s = store(); tid = general_ask(s, kind='general')
     try:
         _rv, spawned, went = handed(s, tid)
-        assert went and spawned == ['_auto_general'] and s.get_task(tid)['Kind'] == 'research'
+        assert went and spawned == ['_auto_general'] and s.get_task(tid)['Kind'] == 'general'
         assert tid in general.OPENING                     # opening from the hand-over on: a second one meanwhile is an agent live on it
         assert handed(s, tid)[1:] == ([], False)
     finally: general.OPENING.discard(tid)
@@ -428,3 +412,19 @@ def test_a_reply_tasks_mail_is_its_material_once_and_fenced_never_its_ask():
     _sys, user = general._prompt(s, tid)
     assert user.count('upload the payment file') == 1
     assert f'{FENCE_OPEN}Can you send Gail the vendor-portal login so she can upload the payment file?{FENCE_CLOSE}' in user
+
+
+def test_a_brief_an_older_build_kept_is_replayed_as_the_job_stands_now():
+    """A restarted agent's fresh conversation replays the task's chat, and its first turn was the brief an older build stored: a paragraph of
+    how to do the job, naming whom it named then. The replay says the job as the task stands now, and what followed it as it was."""
+    s = store(); tid = reply_task(s)
+    handed(s, tid)
+    old = ("THIS TASK IS A REPLY OWED to Omar Keller. Work out the answer - read, look up, check or think it through - then write the reply "
+           "they get, in the owner's voice. Nothing is sent: the reply waits for the owner's Send.\n\nSee whether Tuesday afternoon is free.")
+    s.add_comment(tid, general.BRIEF_ACTOR, general.USER_TYPE, old)
+    s.add_comment(tid, 'agent', general.ASSISTANT_TYPE, 'Tuesday afternoon is free from two.')
+    s.add_comment(tid, 'owner', general.USER_TYPE, 'Say three works better.')
+    said = '\n'.join(x if isinstance(x, str) else '\n'.join(x) for x in general.prompt_parts(s, tid))
+    assert 'REPLY OWED to Erin Blake' in said and 'See whether Tuesday afternoon is free.' in said
+    assert 'Omar Keller' not in said and 'Work out the answer' not in said
+    assert s.list_comments(tid, internal=True)[-3]['Body'] == old              # ...the chat keeps what was said then

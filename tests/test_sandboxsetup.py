@@ -1,0 +1,345 @@
+"""Setting the wall up (sandboxsetup.py): his settings copied one way into the agents' home, his Set up press and the installer's, the agents'
+own sign-in, the start that waits for the wall, the folders he let agents into, and the card's one line. No OS change anywhere: the elevation and the wall's own checks are stand-ins."""
+import json, os, time
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from taskuary import clisetup, config, funnel, general, guard, sandbox, sandboxsetup, spawn, taskstate, terminal
+from taskuary.store import MemoryStore
+from taskuary.testing import Factory
+
+
+@pytest.fixture
+def his(tmp_path, monkeypatch):
+    "His ~/.claude, ~/.claude.json and ~/.codex (invented), and an empty agent home."
+    c, x, h = tmp_path / 'his' / '.claude', tmp_path / 'his' / '.codex', tmp_path / 'agent'
+    for d in (c / 'skills' / 'pdf', c / 'agents', x / 'skills' / 'deck'): d.mkdir(parents=True)
+    (c / 'settings.json').write_text(json.dumps({'model': 'opus', 'sandbox': {'enabled': True}}))
+    (c / 'CLAUDE.md').write_text('# Alex Doyle\n')
+    (c / 'skills' / 'pdf' / 'SKILL.md').write_text('pdf skill')
+    (c / '.claude.json').write_text(json.dumps({'oauthAccount': {'emailAddress': 'alex@northwind.example'}, 'mcpServers': {
+        'notes': {'command': 'npx', 'args': ['notes-mcp']},
+        'cloud': {'command': 'aws-mcp', 'env': {'AWS_SHARED_CREDENTIALS_FILE': '~/.aws/credentials'}},
+        'tracker': {'command': 'tracker-mcp', 'env': {'TRACKER_TOKEN': '${TRACKER_TOKEN}'}}}}))
+    (x / 'config.toml').write_text('model = "gpt-5"\ncli_auth_credentials_store = "keyring"\n\n[windows]\nsandbox = "elevated"\n\n'
+                                   '[mcp_servers.ledger]\ncommand = "ledger-mcp"\nenv_vars = ["LEDGER_KEY"]\n')
+    (x / 'AGENTS.md').write_text('be brief')
+    (x / 'auth.json').write_text('{"his": "sign-in"}')
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(c)); monkeypatch.setenv('CODEX_HOME', str(x)); monkeypatch.setenv('TASKUARY_AGENT_HOME', str(h))
+    return c, x, h
+
+
+def _acls():
+    "sandbox_win as the folder road calls it (grant, revoke), standing in on any system: no ACL on this computer is ever touched."
+    import sys, taskuary
+    fake = mock.Mock()
+    return fake, mock.patch.dict(sys.modules, {'taskuary.sandbox_win': fake}), mock.patch.object(taskuary, 'sandbox_win', fake, create=True)
+
+
+def _snap(d: Path) -> dict: return {str(p): (p.read_bytes(), p.stat().st_mtime_ns) for p in d.rglob('*') if p.is_file()}
+
+
+def test_his_settings_are_copied_one_way_and_his_originals_are_never_written(his):
+    c, x, h = his
+    before = _snap(c.parent)
+    with mock.patch.object(sandboxsetup.sys, 'platform', 'win32'): assert sandboxsetup.sync()
+    assert _snap(c.parent) == before
+    assert (h / 'claude' / 'CLAUDE.md').read_text() == '# Alex Doyle\n' and (h / 'claude' / 'skills' / 'pdf' / 'SKILL.md').is_file()
+    assert json.loads((h / 'claude' / 'settings.json').read_text())['sandbox']['enabled'] is True        # ...on Windows his settings stand
+    # his user-scope MCP servers ride over; his own sign-in's account does not
+    j = json.loads((h / 'claude' / '.claude.json').read_text())
+    assert set(j['mcpServers']) == {'notes', 'cloud', 'tracker'} and 'oauthAccount' not in j
+    cfg = (h / 'codex' / 'config.toml').read_text()
+    assert 'elevated' not in cfg and 'keyring' not in cfg and cfg.startswith('cli_auth_credentials_store = "file"\n')
+    assert sandboxsetup.tomllib.loads(cfg)['cli_auth_credentials_store'] == 'file'
+    assert (h / 'codex' / 'AGENTS.md').read_text() == 'be brief' and not (h / 'codex' / 'auth.json').exists()     # never a copy of his sign-in
+    # ...unchanged, nothing is copied again; a change is, alone
+    # ...on the same system (the copy is stamped with it: a Mac's differs, Claude's sandbox off)
+    with mock.patch.object(sandboxsetup.sys, 'platform', 'win32'): assert sandboxsetup.sync() == []
+    time.sleep(0.01); (c / 'CLAUDE.md').write_text('# changed\n')
+    with mock.patch.object(sandboxsetup.sys, 'platform', 'win32'): assert sandboxsetup.sync() == ['CLAUDE.md'] and (h / 'claude' / 'CLAUDE.md').read_text() == '# changed\n'
+
+
+def test_the_agents_own_sign_in_kept_in_their_claude_json_survives_a_new_copy_of_his_servers(his):
+    c, _, h = his
+    sandboxsetup.sync()
+    p = h / 'claude' / '.claude.json'; p.write_text(json.dumps({**json.loads(p.read_text()), 'oauthAccount': {'emailAddress': 'agents@northwind.example'}}))
+    time.sleep(0.01); (c / '.claude.json').write_text(json.dumps({'mcpServers': {}}))
+    sandboxsetup.sync()
+    assert json.loads(p.read_text()) == {'oauthAccount': {'emailAddress': 'agents@northwind.example'}, 'mcpServers': {}}
+
+
+def test_on_macos_claudes_own_sandbox_is_off_in_the_copy_seatbelt_does_not_nest(his):
+    c, _, h = his
+    with mock.patch.object(sandboxsetup.sys, 'platform', 'darwin'): sandboxsetup.sync()
+    assert json.loads((h / 'claude' / 'settings.json').read_text()) == {'model': 'opus', 'sandbox': {'enabled': False}}
+    assert json.loads((c / 'settings.json').read_text())['sandbox']['enabled'] is True
+
+
+def test_a_write_outside_the_agent_home_is_refused(his):
+    c, _, _ = his
+    with pytest.raises(PermissionError): sandboxsetup._put(c / 'settings.json', '{}')
+
+
+def test_his_mcp_servers_that_need_his_secrets_or_his_own_keys_are_named(his):
+    sandboxsetup.sync()
+    assert sandboxsetup.broken() == ['cloud', 'ledger', 'tracker']
+    assert not sandboxsetup.needs_his({'command': 'npx', 'env': {'HOME': '${HOME}'}})       # what the walled agent does get is no break
+
+
+def _cfg(tmp_path, monkeypatch):
+    c = {}
+    monkeypatch.setattr(config, 'load', lambda: c); monkeypatch.setattr(config, '_read', lambda: c); monkeypatch.setattr(config, 'save', lambda x: c.update(x))
+    return c
+
+
+NOT_UP = 'the wall agents run in is not set up on this computer yet'
+
+def test_before_set_up_no_agent_runs_unwalled_and_the_card_lights_set_up(his, tmp_path, monkeypatch):
+    c = _cfg(tmp_path, monkeypatch)
+    with mock.patch.object(sandbox, 'platform', lambda: 'win'), mock.patch.object(sandbox, 'why_not', return_value=NOT_UP):
+        assert sandboxsetup.card() == {'walled': False, 'line': NOT_UP, 'press': 'Set up'}
+        with mock.patch.object(spawn, 'popen') as p, pytest.raises(sandbox.WallError): spawn.agent(['claude'])
+        p.assert_not_called()
+    with mock.patch.object(sandbox, 'platform', lambda: ''):
+        assert sandboxsetup.card() == {'walled': False, 'line': sandbox.NO_WALL, 'press': ''}
+    # ...a switch left in an old config.toml turns nothing off
+    c['sandbox'] = {'set_up': False}
+    with mock.patch.object(sandbox, 'platform', lambda: 'mac'), mock.patch.object(sandbox, 'why_not', return_value=''): assert sandboxsetup.card()['walled']
+
+
+def test_set_up_writes_no_switch_and_starts_what_waited_after_the_one_admin_prompt(his, tmp_path, monkeypatch):
+    c, s = _cfg(tmp_path, monkeypatch), MemoryStore()
+    monkeypatch.setattr(sandboxsetup, 'win_install', lambda: ('-m', 'taskuary.sandbox_win', 'install'))     # ...its DPAPI seal: test_sandbox_win
+    with mock.patch.object(sandbox, 'platform', lambda: 'win'), mock.patch.object(sandboxsetup, '_elevate', return_value='') as up, \
+         mock.patch.object(sandbox, 'why_not', return_value="the agents' user is not made yet"), mock.patch.object(sandboxsetup, 'ready_again') as go:
+        out = sandboxsetup.set_up(s)
+    up.assert_called_once_with(('-m', 'taskuary.sandbox_win', 'install'))
+    assert out['press'] == 'Set up' and out['error'] and not go.called
+    with mock.patch.object(sandbox, 'platform', lambda: 'win'), mock.patch.object(sandboxsetup, '_elevate', return_value='the admin prompt was declined'), \
+         mock.patch.object(sandbox, 'why_not', return_value=''), mock.patch.object(sandboxsetup, 'ready_again') as go:
+        assert sandboxsetup.set_up(s)['error'] == 'the admin prompt was declined' and not go.called
+    s.set_setting(sandboxsetup.FOLDERS, json.dumps({str(tmp_path / 'ledger'): 'write'}), 'owner')
+    fake, m1, m2 = _acls()
+    with mock.patch.object(sandbox, 'platform', lambda: 'win'), mock.patch.object(sandboxsetup, '_elevate', return_value=''), \
+         mock.patch.object(sandbox, 'why_not', return_value=''), mock.patch.object(sandboxsetup, 'ready_again') as go, m1, m2:
+        out = sandboxsetup.set_up(s)
+    assert out['walled'] and 'tracker' in out['line'] and not c.get('sandbox')
+    go.assert_called_once_with(s); fake.grant.assert_called_once_with(str(tmp_path / 'ledger'), True)     # ...a user made anew is a new SID
+    # ...macOS has no admin prompt: the home, the copy
+    with mock.patch.object(sandbox, 'platform', lambda: 'mac'), mock.patch.object(sandboxsetup, '_elevate') as up, \
+         mock.patch.object(sandbox, 'why_not', return_value=''):
+        assert sandboxsetup.set_up()['walled']
+    up.assert_not_called(); assert not c.get('sandbox')
+
+
+def test_the_installers_step_is_the_same_set_up_and_asks_nothing_where_the_wall_is_up(his, monkeypatch):
+    with mock.patch.object(sandbox, 'platform', lambda: 'win'), mock.patch.object(sandbox, 'why_not', return_value=''), \
+         mock.patch.object(sandboxsetup, 'set_up') as up:
+        assert sandboxsetup.main() == 0
+    up.assert_not_called()
+    with mock.patch.object(sandbox, 'platform', lambda: 'win'), mock.patch.object(sandbox, 'why_not', return_value=NOT_UP), \
+         mock.patch.object(sandboxsetup, 'set_up', return_value={'error': 'the admin prompt was declined'}) as up:
+        assert sandboxsetup.main() == 0                    # ...declined: the install still finishes, the app asks at the first start
+    up.assert_called_once_with()
+    from taskuary import desktop
+    assert 'taskuary.sandboxsetup' in desktop.RUNS          # ...Taskuary.exe runs it as an interpreter would
+
+
+def test_once_set_up_the_cli_cards_sign_in_lands_in_the_agents_home(his, tmp_path, monkeypatch):
+    _cfg(tmp_path, monkeypatch); _, _, h = his
+    with mock.patch.object(sandbox, 'platform', lambda: 'win'):
+        assert clisetup.agent_env() == {'CLAUDE_CONFIG_DIR': str(h / 'claude'), 'CODEX_HOME': str(h / 'codex')}
+        with mock.patch.object(clisetup, 'argv', return_value=['codex']), mock.patch.object(spawn, 'run') as run:
+            run.return_value.returncode = 0; clisetup.signed_in('codex')
+        assert run.call_args.kwargs['env']['CODEX_HOME'] == str(h / 'codex')
+    assert (h / 'codex' / 'config.toml').read_text().startswith('cli_auth_credentials_store = "file"')      # synced before the sign-in
+
+
+def test_a_folder_he_lets_agents_into_stays_open_until_his_one_press_takes_it_back(his, tmp_path):
+    """The owner, 2026-12-06: "if it needs something it asks for permission once then it should be fine" - his yes to a folder card is kept for
+    every agent, the wall opened for it (an inherited ACE for the agents' user), listed with the rest of what he let agents do, one press back."""
+    from taskuary import readgate, shellgate
+    s, ledger = MemoryStore(), tmp_path / 'ledger'; ledger.mkdir()
+    a = Factory(s).task(title='Reconcile the ledger', kind='general', status='in_progress')
+    b = Factory(s).task(title='Another task', kind='general', status='in_progress')
+    up = lambda: (mock.patch.object(sandbox, 'platform', lambda: 'win'), mock.patch.object(sandbox, 'why_not', return_value=''))
+    p1, p2 = up()
+    fake, m1, m2 = _acls()
+    with p1, p2, m1, m2, mock.patch.object(shellgate, '_tell'):
+        shellgate.perform(s, a, {'what': f'write to {ledger}', 'reads': [str(ledger)]})
+    fake.grant.assert_called_once_with(os.path.realpath(ledger), True)
+    assert readgate._n(ledger) in readgate.granted(s, b), 'kept for every task, not only the one it was asked on'
+    rows = sandboxsetup.folder_list(s)
+    assert [r['label'] for r in rows] == [os.path.realpath(ledger)] and 'read and write' in rows[0]['via']
+    p1, p2 = up()
+    with p1, p2, m1, m2: assert sandboxsetup.take_back(s, rows[0]['key'])
+    fake.revoke.assert_called_once_with(os.path.realpath(ledger))
+    assert sandboxsetup.folders(s) == {} and readgate._n(ledger) not in readgate.granted(s, b)
+    assert not sandboxsetup.take_back(s, rows[0]['key'])
+
+
+def test_a_folder_the_wall_keeps_from_every_agent_is_refused_with_the_fact(his):
+    from taskuary import shellgate
+    s = MemoryStore(); tid = Factory(s).task(title='Look around', kind='general', status='in_progress')
+    fake, m1, m2 = _acls()
+    with m1, m2, mock.patch.object(sandbox, 'why_not', return_value=''):
+        for f in (config.home(), Path.home() / '.ssh' / 'keys'):
+            with pytest.raises(RuntimeError, match='which the wall keeps from every agent'): shellgate.perform(s, tid, {'what': f'read {f}', 'reads': [str(f)]})
+    fake.grant.assert_not_called(); assert sandboxsetup.folders(s) == {}
+
+
+def test_the_press_is_the_owners_alone():
+    assert guard.denied('POST', '/api/cli/setup/wall') and not guard.denied('GET', '/api/cli/wall')
+
+
+def test_a_start_that_waits_for_the_wall_is_queued_says_why_in_one_line_and_starts_at_his_set_up(tmp_path, monkeypatch):
+    s = MemoryStore(); tid = Factory(s).task(title='Compare three payroll vendors', kind='general', status='in_progress')
+    def brain(system, user, **kw): raise sandbox.WallError("the agents' user cannot sign on")
+    with mock.patch.object(general, '_selected', return_value=('api:test', 'Test', 'm')): sess = general.GeneralSession(s, tid)
+    terminal.SESSIONS[sess.sid] = sess
+    try:
+        with mock.patch.object(general.llm_mod, 'build_llm', return_value=brain), pytest.raises(sandbox.WallError): sess.send_prompt('compare them')
+        for _ in range(40):
+            if not sess.alive: break
+            time.sleep(0.05)
+        line = funnel.agent_story(s, tid)['line']
+        assert line.startswith("The agents' user cannot sign on - press Set up on AI CLI agents: the agent starts once its wall is up"), line
+        assert taskstate.retrying(s, tid) and tid in sandboxsetup.WAITING
+        # ...never let go by the clock, and his Set up that builds it tries it at once
+        for _ in range(len(general.RETRY_WAITS) + 2): general.queue_retry(s, tid, sandbox.WallError('x'), 'x')
+        assert taskstate.retrying(s, tid)
+        with mock.patch('taskuary.blackboard.drain_later') as drain: sandboxsetup.ready_again(s)
+        assert tid not in sandboxsetup.WAITING and drain.called
+    finally: terminal.SESSIONS.pop(sess.sid, None); sandboxsetup.WAITING.discard(tid)
+
+
+def test_on_linux_a_start_is_refused_in_one_line_and_never_queued(tmp_path, monkeypatch):
+    "The owner, 2026-12-06: \"for now block linux though it ruins docker\" - said once, plainly, never a silent failure, never tried again."
+    s = MemoryStore(); tid = Factory(s).task(title='Compare three payroll vendors', kind='general', status='in_progress')
+    def brain(system, user, **kw): raise sandbox.NoWall(sandbox.NO_WALL)
+    with mock.patch.object(general, '_selected', return_value=('api:test', 'Test', 'm')): sess = general.GeneralSession(s, tid)
+    terminal.SESSIONS[sess.sid] = sess
+    try:
+        with mock.patch.object(general.llm_mod, 'build_llm', return_value=brain), pytest.raises(sandbox.NoWall): sess.send_prompt('compare them')
+        for _ in range(40):
+            if not sess.alive: break
+            time.sleep(0.05)
+        line = funnel.agent_story(s, tid)['line']
+        assert sandbox.NO_WALL[1:] in line and '\n' not in line, line
+        assert not taskstate.retrying(s, tid) and tid not in sandboxsetup.WAITING
+    finally: terminal.SESSIONS.pop(sess.sid, None)
+
+
+def test_a_folder_of_his_is_copied_over_its_copy_in_place_even_where_the_old_one_is_held(his):
+    """The walled walk, 2026-12-06: "the agents did not get a fresh copy of skills - [WinError 183]" - the copy was deleted whole and made
+    again, and what a running agent held of the old one stayed. Each file is written over in place; what he no longer has goes."""
+    import shutil
+    c, _, h = his
+    sandboxsetup.sync()
+    (h / 'claude' / 'skills' / 'stale.md').write_text('gone from his')
+    time.sleep(0.01); (c / 'skills' / 'pdf' / 'SKILL.md').write_text('pdf skill, revised')
+    with mock.patch.object(shutil, 'rmtree'):                 # ...a folder Windows will not delete while an agent holds a file in it
+        assert 'skills' in sandboxsetup.sync()
+    assert (h / 'claude' / 'skills' / 'pdf' / 'SKILL.md').read_text() == 'pdf skill, revised'
+    assert not (h / 'claude' / 'skills' / 'stale.md').exists()
+
+
+SHARED, BS = ('D:/Shared' if os.name == 'nt' else '/srv/shared'), chr(92)
+
+def _walled(): return mock.patch.object(sandbox, 'platform', lambda: 'win'), mock.patch.object(sandbox, 'why_not', return_value='')
+def _pending(s, tid): return s._rows("SELECT * FROM review WHERE TaskId=? AND Kind='action' AND Status='pending'", (tid,))
+
+
+def test_a_walled_call_the_os_refused_at_a_folder_raises_that_folders_card_and_his_yes_opens_it(his):
+    """The owner, 2026-12-06: "if it needs something it asks for permission once then it should be fine". A walled command failed with access
+    denied on <Shared>/plans.xlsx: the folder card a gate raises (readgate.ask, shellgate.check) is raised for <Shared>, his press opens the wall
+    for it (sandboxsetup.let_in) and the agent is told."""
+    from taskuary import gate, readgate, shellgate, verdicts
+    s = MemoryStore(); tid = Factory(s).task(title='Read the plans', kind='general', status='in_progress')
+    u = {'toolCallId': 'c1', 'status': 'failed', 'rawOutput': {'output': f"PermissionError: [Errno 13] Permission denied: '{SHARED}/plans.xlsx'"}}
+    assert readgate.wall_refused(u) == f'{SHARED}/plans.xlsx'
+    assert readgate.wall_refused({'rawOutput': {'output': f"Access to the path '{SHARED}{BS}plans.xlsx' is denied."}}) == f'{SHARED}{BS}plans.xlsx'
+    assert readgate.wall_refused(f"Error: EPERM: operation not permitted, open '{SHARED}/plans.xlsx'") == f'{SHARED}/plans.xlsx'
+    assert readgate.wall_refused({'rawOutput': {'output': 'fatal: not a git repository'}}) == ''
+    with mock.patch.object(sandbox, 'platform', lambda: ''): assert readgate.refused(s, tid, 'sid-1', u) == {} and not _pending(s, tid)   # ...no wall here, no card
+    w1, w2 = _walled()
+    with w1, w2: assert gate.HELD_SAID in gate.reason(readgate.refused(s, tid, 'sid-1', u))
+    [rv] = _pending(s, tid)
+    card = json.loads(rv['DraftText'])
+    assert card['reads'] == [os.path.realpath(SHARED)] and card['what'] == 'read plans.xlsx in Shared'.replace('Shared', os.path.basename(SHARED))
+    fake, m1, m2 = _acls(); told = []
+    with w1, w2, m1, m2, mock.patch.object(shellgate, '_tell', side_effect=lambda st, t, said, **k: told.append(said)):
+        assert verdicts.decide(s, rv, 'approve')['ok']
+        fake.grant.assert_called_once_with(os.path.realpath(SHARED), False)
+        # ...asked once: the next refusal there raises no second card, and opens the wall again in case its ACE went
+        assert readgate.refused(s, tid, 'sid-1', u) == {}
+    assert told and 'from now on' in told[0] and os.path.realpath(SHARED) in told[0]
+    assert not _pending(s, tid)
+
+
+def test_a_refusal_inside_what_the_wall_keeps_from_every_agent_is_the_fact_never_a_card(his):
+    from taskuary import gate, readgate
+    s = MemoryStore(); tid = Factory(s).task(title='Look around', kind='general', status='in_progress')
+    w1, w2 = _walled()
+    with w1, w2: said = gate.reason(readgate.refused(s, tid, 'sid-1', f"[Errno 13] Permission denied: '{config.home() / 'config.toml'}'"))
+    assert 'which the wall keeps from every agent' in said and not _pending(s, tid)
+
+
+def test_an_api_agents_command_the_wall_refused_waits_on_the_folders_card_and_hears_his_yes(his):
+    "The same refusal on the API road (apiagent run_command): its call holds on the one card, and what his press did is its answer."
+    from taskuary import apiagent, gate, presswait, readgate, verdicts
+    s = MemoryStore(); tid = Factory(s).task(title='Read the plans', kind='general', status='in_progress')
+    proc = mock.Mock(returncode=1); proc.communicate.return_value = (b'', f"Access to the path '{SHARED}{os.sep}plans.xlsx' is denied.".encode())
+    fake, m1, m2 = _acls(); w1, w2 = _walled()
+    real = presswait.wait
+    def press(token, **k):              # ...his press comes while the call waits on the card
+        [rv] = _pending(s, tid); assert json.loads(rv['DraftText'])['reads'] == [os.path.realpath(SHARED)]
+        assert verdicts.decide(s, rv, 'approve')['ok']
+        return real(token, timeout=5)
+    with w1, w2, m1, m2, mock.patch.object(gate, 'check', return_value={}), mock.patch.object(spawn, 'agent', return_value=proc),          mock.patch.object(apiagent, 'workdir', return_value=str(his[2])), mock.patch.object(apiagent, 'env_of', return_value={}),          mock.patch.object(presswait, 'wait', side_effect=press):
+        said = apiagent.run_tool(s, tid, 'sid-api', 'run_command', {'command': f'Get-Content {SHARED}/plans.xlsx', 'why': 'read the plans'})
+    fake.grant.assert_called_once_with(os.path.realpath(SHARED), False)
+    assert 'exit 1' in said and 'is denied' in said and said.rstrip().endswith(readgate.ALLOWED)
+
+
+def test_a_hooked_clis_command_the_wall_refused_raises_the_folders_card(his):
+    "The same refusal on the hook road (a CLI's PostToolUseFailure): the one card, nothing else."
+    import types
+    from taskuary import hooks
+    s = MemoryStore(); tid = Factory(s).task(title='Read the plans', kind='general', status='in_progress')
+    t = types.SimpleNamespace(store=s, task_id=tid, sid='sid-hook', bg={}, launching=0, acp=False)
+    w1, w2 = _walled()
+    with w1, w2: hooks._events(t, {'hook_event_name': 'PostToolUseFailure', 'tool_name': 'Bash', 'tool_input': {'command': f'cat {SHARED}/plans.xlsx'},
+                                   'error': f'cat: {SHARED}/plans.xlsx: Permission denied'})
+    [rv] = _pending(s, tid)
+    assert json.loads(rv['DraftText'])['reads'] == [os.path.realpath(SHARED)]
+
+
+def test_a_coding_session_that_waits_for_the_wall_is_queued_like_every_start_and_starts_at_set_up(his):
+    "A start that cannot happen now is queued and retried (rule 4): the coding pane's start goes the same road as a turn's (general.queue_retry)."
+    from taskuary import agents, blackboard
+    s = MemoryStore(); tid = Factory(s).task(title='Fix the export', kind='coding', status='open')
+    s.upsert_agent('coding', 'coding', 'cli', '{}')
+    s.start_run(tid, 'coding', 'fix it', 'test')
+    from tests.test_developer_mode import real_switch
+    ps = real_switch()
+    for p in ps: p.start()
+    try:
+        with mock.patch.object(terminal, 'open_session', side_effect=sandbox.WallError(NOT_UP)), mock.patch.object(blackboard, 'drain_later'), \
+             pytest.raises(RuntimeError) as e:
+            terminal.start_on_task(s, tid)
+        assert str(e.value).startswith('The wall agents run in is not set up on this computer yet - press Set up on AI CLI agents')
+        q = s.get_dispatch(tid)
+        assert q and q['State'] == 'retrying' and not q.get('Turn') and tid in sandboxsetup.WAITING
+        # ...never dropped: a failed start's own count does not take it (record_failure), and his Set up tries it at once
+        assert blackboard.record_failure(s, tid, e.value, 'coding') == s.get_dispatch(tid)
+        for _ in range(len(general.RETRY_WAITS) + 2): general.queue_retry(s, tid, sandbox.WallError('x'), 'x', turn=None, agent='coding')
+        assert s.get_dispatch(tid)['State'] == 'retrying'
+        with mock.patch.object(blackboard, 'drain_later') as drain: sandboxsetup.ready_again(s)
+        assert drain.called and tid not in sandboxsetup.WAITING
+    finally:
+        for p in ps: p.stop()
+        sandboxsetup.WAITING.discard(tid)

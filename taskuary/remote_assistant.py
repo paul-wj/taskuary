@@ -655,10 +655,11 @@ def keep_promises(store, force: bool = False) -> int:
             with concierge.delivering(concierge.PHONE), railwalk.seated(f"{p['channel']}:{chat}"): nxt = concierge.surface(store, it['key'], actor='owner')
             text = turn_text(nxt, lead=f'{ref} is back:', store=store)
         else:
-            state = agent_state({'kind': 'agentdone', 'tid': tid}, store) if t.get('Status') not in ('done', 'dropped') else ''
-            said = (f'{ref} is back: the agent {state}.' if state.startswith('failed') else f'{ref} is finished - nothing on it waits on you.')
+            rs = run_state(store, {'kind': 'agentdone', 'tid': tid}) if t.get('Status') not in ('done', 'dropped') else {}
+            failed = rs.get('key') == 'failed'
+            said = (f"{ref} is back: the agent {rs['word']}." if failed else f'{ref} is finished - nothing on it waits on you.')
             # ...a failed one with its way on first, as its card offers it (R2 on the phone, A2)
-            again = [(buttons.label('try_again'), {'t': 'continue', 'tid': tid})] if state.startswith('failed') else []
+            again = [(buttons.label('try_again'), {'t': 'continue', 'tid': tid})] if failed else []
             text = turn_text({'say': said, 'item': None}, store=store,
                              extra=again + [(f'Open {ref}', {'t': 'open', 'key': f'task:{tid}'}), (concierge.CHIP_WORDS['next'], {'t': 'next'})])
         send(store, p['channel'], chat, text, p.get('connector_id'))
@@ -1095,7 +1096,7 @@ def respond(store, channel: str, chat: str, question: str, connector_id: int, po
             builtin = command(question) if not picked else ''
             if builtin:
                 if builtin == 'stop':
-                    for k in (NOTE_KEY, REDRAFT_KEY, AGENT_KEY, EDIT_KEY): store.set_setting(f'{k}:{channel}:{chat}', '', 'assistant')
+                    for k in (NOTE_KEY, AGENT_KEY, EDIT_KEY): store.set_setting(f'{k}:{channel}:{chat}', '', 'assistant')
                 forget_offered(store, channel, chat)
                 if builtin == 'stop' and (h := handoff(store)) and h['channel'] == channel and h.get('chat') == chat:
                     end_handoff(store, 'owner', HANDED_BACK)            # the walk was handed here: it goes back, and this chat is told
@@ -1111,12 +1112,6 @@ def respond(store, channel: str, chat: str, question: str, connector_id: int, po
                 rid, _, shown = edit.partition(':')
                 send(store, channel, chat, press_card(store, int(rid), 'edit', question, shown or None), connector_id)
                 return
-            redo = str(store.get_setting(f'{REDRAFT_KEY}:{channel}:{chat}') or '')
-            if redo and not picked:
-                forget_offered(store, channel, chat)
-                send(store, channel, chat, run_act(store, {'t': 'redraft', 'key': redo, 'how': told}, item), connector_id)
-                return
-            if redo: store.set_setting(f'{REDRAFT_KEY}:{channel}:{chat}', '', 'assistant')
             # ...and the line after Send to agent is what the agent should do: its words lead the hand-off (the owner, 2026-10-23)
             hand = str(store.get_setting(f'{AGENT_KEY}:{channel}:{chat}') or '')
             if hand and not picked:
@@ -1358,15 +1353,7 @@ def carry_out(store, out: dict, item: dict | None, actor: str = 'owner', lead: s
         if script and done.get('status') == 'done': return '\n\n'.join(x for x in (lead.strip(), script_words(store, script)) if x)
         if script: said.append(script_words(store, script))
     elif verb in ('reply', 'redraft') and (on or {}).get('mid'):
-        rid = _draft(store, on, verb, decision.get('text') or '')
-        if rid:                                             # the draft is the next thing to read, so go to it
-            # ...A DRAFT THAT WAS NOT WRITTEN IS SAID SO (the overnight walk, 2026-10-26): the drafting AI failing still left the review,
-            # empty, and the phone said "Drafting a reply on TQ-0002 - nothing goes out until you say yes." over a card reading "no reply
-            # drafted yet" - the desk says its rewrite did not happen (AssistantView decide). The card stays, its Draft with AI to try again
-            if not _draft_text(store, {'rid': rid}).strip(): said = ['I could not write that draft here - nothing is drafted yet.']
-            nxt = _draft_card(store, rid, actor)
-            return '\n\n'.join(said + [turn_text(nxt, store=store)])
-        said.append('I could not write that draft here - it is waiting on the task page.')
+        if (got := _ask(store, on, verb, decision.get('text') or '')).startswith('Not asked'): said = [got]      # ...its asking line was said already
     if walk_on:
         return _on(store, actor, said, done_with=(item or {}).get('key'))   # Next leaves the table as the desktop's does
     # AN ANSWER THAT NAMES A TASK BRINGS IT UP (the router rule): the desk opens a [TQ-…](#task=N) link the moment the answer lands;
@@ -1809,26 +1796,16 @@ def _run_act(store, act: dict, item: dict | None, actor: str = 'owner') -> str:
             # nothing to tap was a dead end (the 2026-10-22 re-walk). A section being walked stays walked
             here = asking() or {}
             if here.get('chat'):                                     # no Continue note waits, and no Redraft instruction
-                for k in (NOTE_KEY, REDRAFT_KEY, AGENT_KEY, EDIT_KEY): store.set_setting(f"{k}:{here['channel']}:{here['chat']}", '', 'assistant')
+                for k in (NOTE_KEY, AGENT_KEY, EDIT_KEY): store.set_setting(f"{k}:{here['channel']}:{here['chat']}", '', 'assistant')
             if not act.get('key'): return 'Left it - nothing moved.'
             back = concierge.surface(store, act['key'], actor=actor)
             return carry_out(store, back, back.get('item'), actor) if back.get('item') else stuck(store, 'Left it - nothing moved.')
         if t == 'close' and act.get('tid'):             # Mark done under a send's receipt: the one close, then the walk goes on
             tid_ = int(act['tid'])
             from .store import task_ref
-            try: said = f'{task_ref(tid_)} closed.' if concierge.close_task(store, tid_, actor) else f'{task_ref(tid_)} was already closed.'
-            except concierge.KeptOpen as e: return stuck(store, f'{task_ref(tid_)}: {e}')
+            said = f'{task_ref(tid_)} closed.' if concierge.close_task(store, tid_, actor) else f'{task_ref(tid_)} was already closed.'
             here = (item or {}).get('key')
             return _on(store, actor, [said], done_with=here)
-        if t == 'redraft':
-            here = asking() or {}
-            if here.get('chat'): store.set_setting(f"{REDRAFT_KEY}:{here['channel']}:{here['chat']}", '', 'assistant')
-            on = _item_for(store, act.get('key') or '', item)
-            if not (on or {}).get('mid'): return stuck(store, 'That draft is not in front of you any more - nothing changed.')
-            if (off := no_ai(store, 'write the draft')): return off
-            rid = _draft(store, on, 'redraft', act.get('how') or '')
-            if not rid: return stuck(store, 'I could not rewrite that draft here - the one you had is still waiting.')
-            return turn_text(_draft_card(store, rid, actor), store=store)
         if t == 'hand':
             # THE ANSWER TO "What should it do?": the hand-off's own proposal, carrying those words (or none - the item alone is the
             # job), run at once; only a repository still to choose is asked after it
@@ -1916,20 +1893,8 @@ def _run_act(store, act: dict, item: dict | None, actor: str = 'owner') -> str:
             rows = [(buttons.label(hand), {'t': 'hand', 'key': key, 'verb': hand, 'how': ''}), ('Cancel', {'t': 'stay', 'key': key})]
             return turn_text({'say': f"What should it do? Type it or send a voice note - or tap {buttons.label(hand)} to hand it over as it is.",
                               'item': None}, store=store, extra=rows)
-        if verb == 'redraft' and on.get('mid') and (off := no_ai(store, 'write the draft')): return off
-        # ...and only over WORDS to change: an empty draft (Reply with no AI) has nothing for "What should change?" to be about
-        if verb == 'redraft' and on.get('mid') and _draft_text(store, on).strip():
-            # REDRAFT ASKS WHAT TO CHANGE (A18, 2026-10-22): it rewrote at once with no instruction. The next typed line is the instruction
-            here = asking() or {}
-            if here.get('chat'): store.set_setting(f"{REDRAFT_KEY}:{here['channel']}:{here['chat']}", key, 'assistant')
-            rows = [('Shorter', {'t': 'redraft', 'key': key, 'how': 'Make it shorter.'}), ('Just rewrite', {'t': 'redraft', 'key': key, 'how': ''}),
-                    ('Cancel', {'t': 'stay', 'key': key})]
-            return turn_text({'say': 'What should change? Type it - "warmer", "say we pay on Friday" - or pick one.', 'item': None},
-                             store=store, extra=rows)
         if verb in ('reply', 'redraft') and on.get('mid'):
-            rid = _draft(store, on, verb, '')
-            if not rid: return stuck(store, 'I could not write that draft here - it is waiting on the task page.')
-            return turn_text(_draft_card(store, rid, actor), store=store)
+            return stuck(store, _ask(store, on, verb, ''))
         moved = _draft_moved(store, act, on)
         if moved: return moved
         prop = concierge.propose_direct(store, verb, key, actor=actor, table=bool(item and item.get('key') == key))
@@ -1957,7 +1922,6 @@ def _trust(store, tid: int, key: str, actor: str) -> str:
 
 
 NOTE_KEY = 'remote_continue_note'         # a Continue pick waiting for its note: the next typed line is it
-REDRAFT_KEY = 'remote_redraft'            # a Redraft pick waiting for what to change: the next typed line is it (A18)
 AGENT_KEY = 'remote_agent_ask'            # a Send to agent pick waiting for what it should do: the next typed or spoken line is it
 
 
@@ -2040,31 +2004,16 @@ def _remind(store, act: dict, actor: str) -> str:
     return _on(store, actor, [said], done_with=(asking_key(store) or None))
 
 
-def _draft_card(store, rid, actor: str = 'owner') -> dict:
-    """The draft just written, brought up. A review is found only once membership has been
-    reconciled, which the background does a moment later: the phone answered "I can't find that one" over the draft it had
-    just written (F4). The row is reconciled first when it is not there yet - the same recovery funnel.settle uses."""
-    from . import concierge, funnel
-    key = f'review:{rid}'
-    if not funnel.next_item(store, key, include_surfaced=True):
-        try:
-            from . import processing_all
-            processing_all.wait_settled(store)
-            store.reconcile_processing_membership(); funnel.invalidate()
-        except Exception as e: logger.debug(f'the phone could not reconcile the new draft: {e}')
-    return concierge.surface(store, key, actor=actor)
-
-
-def _draft(store, item: dict, verb: str, instruction: str):
-    """Write (or rewrite) the reply the owner just asked for - the same endpoint the page's word calls."""
+def _ask(store, item: dict, verb: str, instruction: str) -> str:
+    """Reply / Redraft from the phone: his ask to the task's agent, by the page's own door (server.open_reply) - the agent writes it and
+    raises its card. -> the line that says so, or why it could not go."""
+    from fastapi import HTTPException
     from .server import OpenReplyBody, open_reply
-    try:
-        data = open_reply(int(item['mid']), OpenReplyBody(draft=True, redraft=verb == 'redraft',
-                                                          instruction=instruction or None))
+    try: return open_reply(int(item['mid']), OpenReplyBody(verb=verb, instruction=instruction or None))['receipt']['text']
+    except HTTPException as e: return f'Not asked - {e.detail}'
     except Exception as e:
-        logger.warning(f'the phone could not open a reply on message {item.get("mid")}: {e}')
-        return None
-    return (data or {}).get('reviewId')
+        logger.warning(f'the phone could not ask the agent on message {item.get("mid")}: {e}')
+        return f'Not asked - {plain(e)}'
 
 
 # ── outbound: a turn, as words a chat can carry ─────────────────────────────────────────────────
@@ -2399,8 +2348,8 @@ def more_text(store, item: dict | None, limit: int = None) -> str:
     if item.get('kind') == 'agentdone' and item.get('tid'):
         # what the agent FOUND, in full - the card's line is its summary, and it asks "want to see the final report?"
         rep = next((c['Body'] for c in reversed(store.list_comments(int(item['tid'])) or [])
-                    if str(c.get('Body') or '').startswith(('AGENT REPORT', 'CODER REPORT', 'The agent closed this itself'))), '')
-        return rep.split('\n', 1)[-1].strip() if rep.startswith(('AGENT REPORT', 'CODER REPORT')) else rep
+                    if str(c.get('Body') or '').startswith(('AGENT REPORT', 'The agent closed this itself'))), '')
+        return rep.split('\n', 1)[-1].strip() if rep.startswith('AGENT REPORT') else rep
     msg, body, is_report = _body(store, item)
     if not body: return ''
     if is_report:
@@ -2599,7 +2548,7 @@ def agent_report(store, tid) -> dict:
     """The report an agent files (wrapup.py): Summary = what it found, Actions = what it did, Determination = its verdict."""
     if store is None or not tid: return {}
     try: rep = next((str(c.get('Body') or '') for c in reversed(store.list_comments(int(tid)) or [])
-                     if str(c.get('Body') or '').startswith(('AGENT REPORT', 'CODER REPORT', 'HANDOVER NOTE'))), '')
+                     if str(c.get('Body') or '').startswith(('AGENT REPORT', 'HANDOVER NOTE'))), '')
     except Exception as e:
         logger.debug(f'the phone could not read the agent report: {e}')
         return {}
@@ -2608,45 +2557,38 @@ def agent_report(store, tid) -> dict:
     return {'summary': field('Summary'), 'actions': field('Actions'), 'verdict': field('Determination')} if rep else {}
 
 
-def _says(sub: str) -> str:
-    """lanes.json's sentence for a blocked agent's sub-state (workerstate.says), without the agent: the card's line names it."""
-    from . import workerstate as ws
-    return ws.says(sub, '\x00').replace('\x00', '').strip()
+def run_state(store, item: dict | None) -> dict:
+    """{key, word} of a row's task as every surface says it - its State (taskstate.status: the rail's, the header's, the Advisor's), never the
+    phone's own words (walk 6, H1: its own word for a task waiting to start, another on the desk). A run that FAILED by its own word, whatever
+    its session does, is `failed` with its why (owner-approved R2, 2026-10-21; F5). A row with no task behind it: its own word (lanes.word)."""
+    it = item or {}
+    from . import funnel, taskstate, workerstate as ws
+    tid = it.get('tid')
+    t = store.get_task(int(tid)) if store is not None and str(tid or '').isdigit() else None
+    if not t:
+        k = it.get('kind') if it.get('kind') in lanes.WORD else it.get('lane') or ''
+        return {'key': k, 'word': lanes.word(k)}
+    st = it.get('State') or taskstate.status_of(store, int(tid))
+    if st['key'] == 'working': return st
+    try: failed = ws.ended(store, int(tid), live_too=True) == 'failed'
+    except Exception as e:
+        logger.debug(f'the phone could not read how the run ended: {e}'); failed = False
+    if not failed: return st
+    why = str((funnel.run_failed(store, int(tid), live_too=True) or {}).get('sentence') or '').rstrip('.')
+    return {'key': 'failed', 'word': f'failed - {why[:1].lower()}{why[1:]}' if why else 'failed'}
 
 
 def agent_state(item: dict | None, store=None) -> str:
-    """The agent's state off the task's one reading (taskstate), in the rail's own words. A run that ended by its OWN word says so - "failed -
-    <why>" (owner-approved R2, 2026-10-21) or finished - and "is waiting on you" is said only of a run that is (F5)."""
-    it = item or {}
-    kind, lane = it.get('kind'), it.get('lane')
-    sub = it.get('state') if it.get('state') in ('asking', 'approval', 'stalled', 'parked') else 'asking' if it.get('asking') else 'parked'
-    from . import funnel, taskstate, workerstate as ws
-    st = taskstate.task_state(store, tid=int(it['tid'])) if store is not None and str(it.get('tid') or '').isdigit() else None
-    if st is None or not st.t:
-        # ...a row with no task behind it: its own lane is all there is
-        if kind == 'agent': return 'working' if lane == 'working' else _says(sub)
-        return {'working': 'working', 'queued': 'handed over, not started', 'stopped': 'stopped', 'saved': lanes.word('saved')}.get(lane) or \
-            ('finished' if kind == 'agentdone' or it.get('summary') else '')
-    # THE TASK'S ONE READING (taskstate - walk 6, H1): the phone kept its own, in which a parked session counted as "working", so four finished
-    # tasks read "agent working" on the phone while the desktop chip said "agent done"
-    tid = int(it['tid'])
-    k = st.key
-    if k == 'working': return 'working'
-    # ...FAILED whatever the session does, as the desk's R2 reads it: a run that failed with its session still open read "is waiting on you"
-    try: failed = ws.ended(store, tid, live_too=True) == 'failed'
-    except Exception as e:
-        logger.debug(f'the phone could not read how the run ended: {e}'); failed = False
-    if failed:
-        why = str((funnel.run_failed(store, tid, live_too=True) or {}).get('sentence') or '').rstrip('.')
-        return f'failed - {why[:1].lower()}{why[1:]}' if why else 'failed'
-    if k == 'agentdone' and not it.get('asking'): return 'finished'
-    if kind == 'agent': return 'stopped - its work is saved' if it.get('paused') else _says(sub)
-    if k in ('yours', 'theirs', 'closed', 'dropped', 'held'): return ''        # no agent's state to say: the header says the task's
-    return {'queued': 'handed over, not started', 'stopped': 'stopped'}.get(k) or taskstate.status(store, st.t, key=k)['word']
+    "The agent's line on the card, in run_state's words - '' where no agent's state is to say (the header says the task's)."
+    rs, it = run_state(store, item), item or {}
+    # ...a row with no task behind it says an agent's state only where the row is an agent's: a notice read "Coding agent · fyi" (release-40 CI)
+    if not (store is not None and str(it.get('tid') or '').isdigit()) and not ({rs['key'], it.get('kind'), it.get('lane')} & {*AGENT_CARD_LANES, 'agent', 'agentdone'}):
+        return ''
+    return '' if rs['key'] in ('yours', 'theirs', 'closed', 'dropped', 'held', 'answered', 'watching') else rs['word']
 
 
 def card_lines(store, item: dict | None) -> list:
-    "The waiting card as the story says it: an act's words, and '1 of 3 · next: the email to Erin' when others wait behind it."
+    "The waiting card as the story says it: an act's words."
     rv = front_card(store, item)
     if not rv: return []
     from . import cardqueue
@@ -2657,20 +2599,7 @@ def card_lines(store, item: dict | None) -> list:
                  else str(rv.get('FinalText') or rv.get('DraftText') or '').strip())
         out += ['', f"{DOT_YOU} **Waits for your press** · {cardqueue.what(store, {'rids': [rv['ReviewId']], 'rows': [rv]})}"] + \
                ([_quote(_cut(words, 1500))] if words else [])
-    if (n := cardqueue.line(cardqueue.state(store, int(rv['TaskId'])))): out.append(n)
     return out
-
-
-def status_word(store, item: dict | None) -> str:
-    "The task's status word, as every surface draws it (taskstate.status) - '' for a row with no task behind it."
-    tid = (item or {}).get('tid')
-    if store is None or not str(tid or '').isdigit(): return ''
-    from . import taskstate
-    try:
-        st = taskstate.task_state(store, tid=int(tid))
-        return str(taskstate.status(store, st.t, key=st.key)['word'] or '') if st.t else ''
-    except Exception as e:
-        logger.debug(f'the phone could not read the task state: {e}'); return ''
 
 
 def held(item: dict | None) -> bool:
@@ -2756,26 +2685,21 @@ def story_block(store, item: dict | None, draft: str = '', say: str = '', full: 
     from . import concierge, funnel
     it = item or {}
     kind, ch = it.get('kind'), str(it.get('channel') or '')
-    # ...the task's status in the words the header pill and the rail draw (taskstate.status, one function) - the phone's own read "reply sent
-    # · task still open" on a task that never had a reply (walk 6, H1)
-    word = ((status_word(store, it) if kind not in ('review', 'action') else '')          # ...a card row keeps the rail's own word for it
-            or {'agentdone': lanes.word('agentdone'), 'wrapup': 'reply sent · task still open'}.get(kind)      # ...a row with no task to read
-            or ('your task' if is_own(it) and kind not in ('agent', 'review', 'action') else '') or funnel.lane_word(it))
-    # ...and the header reads the run the body reads: "agent waiting on you" sat over "failed - <why>" (F5)
-    state = agent_state(it, store)
-    if state.startswith('failed') and kind not in ('agentdone', 'wrapup'): word = funnel.LANE_WORDS['stopped'][0]
-    elif state == 'finished' and kind == 'agent': word = lanes.word('agentdone')
-    elif state == 'working' and kind != 'agent': word = funnel.LANE_WORDS['working'][0]
+    # ...the task's status in the words the header pill and the rail draw (run_state: taskstate.status, one function) - a card row keeps the
+    # rail's own word for it; and the header reads the run the body reads: "agent waiting on you" sat over "failed - <why>" (F5)
+    rs = run_state(store, it); state = agent_state(it, store)
+    word = (lanes.word('stopped') if rs['key'] == 'failed' and kind not in ('agentdone', 'wrapup') else
+            funnel.lane_word(it) if kind in ('review', 'action') else rs['word'] or funnel.lane_word(it))
     # A STRANGER'S HELD MAIL says it is held, once (F8): it read "waiting to start" and "handed over, not started" over a task
     # nothing will start until the owner chooses - the rail's own `held` state and its word
-    hold = stranger_held(store, it) and state != 'working'
+    hold = stranger_held(store, it) and rs['key'] != 'working'
     if hold: word, state = lanes.word('held'), ''
     head = ' · '.join(x for x in (word, str(it.get('ref') or '')) if x)
     # IMPORTANT SAYS SO ON THE CARD, in the words urgent's heads-up uses (the owner, 2026-10-25: the phone says "(important)" too) - the
     # desktop's slate dot has no colour here; urgent outranks it, as on the rail
     from .processing_order import level
     if head and not is_urgent(it) and level(it.get('priority')) == 'important': head = f'{head} (important)'
-    mark = funnel.mark_for({**it, 'lane': 'stopped'} if state.startswith('failed') and kind == 'agent' else it)
+    mark = funnel.mark_for({**it, 'lane': 'stopped'} if rs['key'] == 'failed' and kind == 'agent' else it)
     if head and mark: head = f'{mark} {head}'
     age = concierge.funnel_age(it)
     said = lead_line(store, it, '') or _cut(it.get('title') or '', 160)
@@ -2828,7 +2752,7 @@ def story_block(store, item: dict | None, draft: str = '', say: str = '', full: 
     found = rep.get('summary') or ' '.join(str(it.get('summary') or '').split())
     # ...and a regular agent files no report: what it RETURNED is its last finished turn. The phone showed only its
     # follow-up question, never the answer above it (2026-10-06: "in whatsapp you just see the question")
-    if not found and (kind == 'agent' or state == 'finished'): found = last_result(store, it.get('tid'))
+    if not found and (kind == 'agent' or rs['key'] in ('agentdone', 'chat_done')): found = last_result(store, it.get('tid'))
     # ...a finished agent with no summary on the card: the assistant's own line says what it found
     if not found and kind == 'agentdone' and say: found = say
     if found or state:
@@ -2917,9 +2841,9 @@ def _after_the_run(store, out: dict, item: dict) -> tuple[dict, list]:
     tid = item.get('tid')
     if store is None or not str(tid or '').isdigit() or item.get('kind') not in ('agent', *_TASKISH): return out, []
     if held(item) and item.get('kind') != 'agent': return out, []
-    state = agent_state(item, store)
+    state = run_state(store, item)['key']
     have = {c.get('verb'): c['label'] for c in out.get('chips') or [] if isinstance(c, dict) and c.get('verb')}
-    if state.startswith('failed'):
+    if state == 'failed':
         go = buttons.label('try_again')
         out = _recast(out, drop={'continue'})          # the desk's Continue, which asks for a note first: one tap here runs it
         _offer([(go, {'t': 'continue', 'tid': int(tid)})])
@@ -2927,7 +2851,7 @@ def _after_the_run(store, out: dict, item: dict) -> tuple[dict, list]:
         fix = _fix_pick((funnel.run_failed(store, int(tid), live_too=True) or {}).get('fix'))
         if fix: _offer([fix])
         return {**out, 'lead_verb': 'try_again'}, [go] + ([fix[0]] if fix else [])
-    if state == 'finished':
+    if state in ('agentdone', 'chat_done'):
         done = have.get('close') or concierge.CHIP_WORDS['close']
         if 'close' not in have: _offer([(done, {'t': 'close', 'tid': int(tid)})])
         return {**out, 'lead_verb': 'close'}, [done]
@@ -2976,7 +2900,7 @@ def turn_text(out: dict, lead: str = '', store=None, extra: list = None, full: b
     item = out.get('item') or {}
     # A RUN THAT FAILED ASKS NOTHING, though its session is still up and its last question still on the row: the card read "answer the
     # agent" and offered its old answers over "failed - <why>" (R2)
-    if item.get('kind') == 'agent' and item.get('asking') and agent_state(item, store).startswith('failed'):
+    if item.get('kind') == 'agent' and item.get('asking') and run_state(store, item)['key'] == 'failed':
         item = {**item, 'asking': False, 'choices': [], 'questions': [], 'state': 'parked'}; out = {**out, 'item': item}
     out, key = _chips_on(store, out, item, table)
     if item and 'hold' not in item and stranger_held(store, item): item = {**item, 'hold': True}; out = {**out, 'item': item}
@@ -3075,10 +2999,6 @@ def turn_text(out: dict, lead: str = '', store=None, extra: list = None, full: b
         lead_word = asked_for or (pick or {}).get('label')
         # ...and the decision's Next is Next first, as the desk lights it: nothing here needs a move from the owner
         first_ = [] if item.get('kind') in _LEADS_WITH_NEXT or (pick or {}).get('verb') == 'next' else [w for w in rest if w == lead_word][:1] or rest[:1]
-        # ...and the draft's own other word rides with it, ahead of Next - the screen draws Redraft beside the send, under the draft
-        # (the owner, 2026-10-06: "on whatsapp" the same order)
-        redo = {c['label'] for c in out.get('chips') or [] if isinstance(c, dict) and c.get('verb') == 'redraft'}   # Redraft, or Draft with AI
-        first_ += [w for w in rest if w in redo and w not in first_]
         more = [MORE] if store is not None and not (full and story) and more_text(store, item) else []
         words = first_ + nxt + more + [w for w in rest if w not in first_]
         if leads: words = leads + [w for w in words if w not in leads]

@@ -3,7 +3,8 @@
 The funnel remains a card/navigation adapter. It no longer supplies membership,
 read policy, history windows, or an independent size limit after activation.
 """
-import contextlib, json
+import contextlib, json, time, weakref
+from .card import waiting_row
 import re
 from .timewords import plural
 from .categories import agent_word
@@ -105,9 +106,7 @@ def _noise(row, view) -> bool:
     return bool(at and last and is_ours(last) and (processing_all._stamp(last.get('SentAt')) or at) >= at)
 
 
-# who acts for the owner: the page, the phone and the Assistant's acts write 'owner' (or 'you'). Never 'assistant' - that
-# is a regular agent's own name when it closes its work
-OWNER_ACTORS = ('owner', 'you')
+from .kinds import OWNER_ACTORS             # who acts for the owner - one list (kinds.is_owner)
 
 
 def finish_evidence(store, tid):
@@ -145,6 +144,13 @@ def owner_ended_at(store, tid):
         steps = [x.strip() for x in str(p.get('what') or '').split(';')]
         if (p.get('action') == 'shell_act' and any(x in ENDING_STEPS for x in steps)) or p.get('action') in proposals.CLOSEOUT: at.append(r.get('DecidedAt'))
     return max((processing_all._stamp(a) for a in at if processing_all._stamp(a)), default=None)
+
+
+def brought_at(store, tid):
+    "When he last brought this closed task back from search (funnel.bring_back) - None if he never did."
+    from .funnel import BROUGHT_BACK
+    r = store._one("SELECT MAX(CreatedAt) At FROM audit WHERE EntityType='task' AND EntityId IN (?,?) AND Action=?", (int(tid), str(tid), BROUGHT_BACK))
+    return processing_all._stamp((r or {}).get('At'))
 
 
 def _agent_finished(store, tid, active, review, read_at, now):
@@ -283,6 +289,10 @@ def card_for(store, item, compact, live_state, now, states=None, noise=None, lea
     # AFTER the close is new: closing a task ends the work on it, it does not deafen the thread.
     closed = not active and not review and (not row.get('MessageId') or row.get('Channel') == 'assistant'
                                             or not _arrived_after_close(task, view))
+    # ...but one he picked in search is BACK on the rail (funnel.bring_back), still closed, until his own read of it after the pick
+    again = brought_at(store, tid) if closed and tid else None
+    brought = bool(again) and not ((processing_all._stamp(read.get('last_read_at')) or processing_all._stamp(read.get('read_at')) or datetime.min) >= again)
+    if brought: closed = False
     # DECIDED IS OFF, WHEREVER IT WAS DECIDED (R4, 2026-09-25): a draft sent, rejected or answered "no reply" on the
     # Review page, or an idea dismissed in the chat, stayed on the rail as an unread fyi. Off until THEY write again.
     if not tid and not review and not closed:
@@ -455,9 +465,9 @@ def card_for(store, item, compact, live_state, now, states=None, noise=None, lea
             said = said[:160]
             card.update(lane='saved' if st(tid).saved else 'stopped',
                         why=f"{agent_word(task.get('Kind'))} {'failed' if end == 'failed' else 'stopped'}" + (f': {said}' if said else ''))
-        elif end == 'finished' and (waits := store.waiting_on_owner(tid)):
+        elif end == 'finished' and (waits := waiting_row(store, tid)):
             # ...but a run that finished with a post, an email or another act waiting for the owner's press is that press, not "finished - read
-            # what it found" (the owner's render check, 2026-11-08: a LinkedIn post waiting for Post read "agent done") - store.waiting_on_owner
+            # what it found" (the owner's render check, 2026-11-08: a LinkedIn post waiting for Post read "agent done") - card.waiting_row
             from .general import handles
             card.update(lane='approve', why=' '.join(str(waits.get('Reason') or 'a step waits for your yes').split())[:160], **({'chat': True} if handles(task) else {}))
         elif end == 'finished':
@@ -480,6 +490,9 @@ def card_for(store, item, compact, live_state, now, states=None, noise=None, lea
         # Stop - from_agents makes no row for it, and this fell through to working): the one sentence (funnel.live_session_state)
         elif (said := funnel.live_session_state(tid, shown_agent(worker))) and said[1] == lanes.word('stopped'):
             card.update(kind='agent', lane='stopped', agent=shown_agent(worker), sid=worker.get('sid'), mode=worker.get('mode') or 'terminal', why=said[0])
+        # ...and "working" only where the task's own state says so (taskstate - walk 35: "An agent is working on this" beside a header's "agent
+        # done"): otherwise the task's row stands, and the state every surface reads is laid on it (funnel.one_state)
+        elif taskstate.TaskState(store, task, session=worker).key != 'working': pass
         else:
             card.update(kind='agent', lane='working', working=shown_agent(worker), agent=shown_agent(worker), sid=worker.get('sid'),   # Taskuary, never the profile
                         mode=worker.get('mode') or 'terminal', tail=worker.get('tail') or [],
@@ -581,6 +594,7 @@ def card_for(store, item, compact, live_state, now, states=None, noise=None, lea
     card['promoted'] = bool(card.get('urgent_request')) or (card['lane'] == 'asked' and (card['kind'] == 'idea' or row.get('Channel') == 'assistant'))
     from . import processing_reads
     processing_reads.drawn(store, item['item_id'], item['view_revision'], view.get('processing_read', {}).get('units', ()))
+    if brought: card['brought'] = True              # ...a closed task back from search: Next reads it off (railwalk.kind_of)
     card.update(key='processing:' + item['item_id'], processing_id=item['item_id'],
                 member_ids=list(item['member_ids']), context_revision=item['context_revision'],
                 view_revision=item['view_revision'], aliases=names(item)[1:],
@@ -639,27 +653,32 @@ def arrived_at(store, card, task, view, allowed):
     The card's own time is its NEWEST activity - the last mail on the thread, its agent's start or question - and ordering by it moved
     a row each time one of those happened (the owner, 2026-10-22: "set by time, oldest to newest and then never move")."""
     tid = card.get('tid')
-    t = task if tid and task.get('TaskId') == tid else (store.get_task(tid) or {}) if tid else {}
+    msgs = [m for m in view.get('messages') or [] if not allowed or m.get('MessageId') in allowed]
+    if tid: return arrival(store, task if task.get('TaskId') == tid else store.get_task(tid) or {'TaskId': tid}, msgs) \
+        or card.get('sort_at') or card.get('since') or card.get('when')
     idea = next((i for i in view.get('ideas') or [] if i.get('IdeaId') == card.get('idea')), None) if card.get('idea') else None
-    # ...each message by its Date header, and by when it reached us: a header set ahead of the clock is not when it arrived (not_ahead)
-    sent = [str(x) for m in view.get('messages') or [] if not allowed or m.get('MessageId') in allowed for x in (m.get('SentAt'), m.get('CreatedAt')) if x]
-    # the earlier of the task's creation and its first message: triage makes a task a little after the mail that asked for it
-    seen = [str(x) for x in (t.get('CreatedAt'), *((idea.get('CreatedAt') or idea.get('FirstSeen'),) if idea and not t else ()), *sent) if x]
-    if tid and (back := came_back(store, tid, [m for m in view.get('messages') or [] if not allowed or m.get('MessageId') in allowed])): return back
-    from .funnel import not_ahead
-    return min(not_ahead(seen), key=funnel_time) if seen else card.get('sort_at') or card.get('since') or card.get('when')
+    return _first([idea.get('CreatedAt') or idea.get('FirstSeen')] if idea else [], msgs) or card.get('sort_at') or card.get('since') or card.get('when')
 
 
-def came_back(store, tid, msgs):
-    """A CLOSED task that new mail or chat reopened arrives again, with the line that reopened it: its creation is not its arrival.
-    TQ-0021, made two months before, came back on a chat this morning and the rail read "68d" on the row on the table. The line is the
-    newest one in before the reopen (its SentAt, the rail's clock); the reopen's own time when none is. Later replies are +N, never a move."""
-    at = getattr(store, 'reopened_at', None) and store.reopened_at(int(tid))
-    if not at: return None
+_REOPENED = object()
+def arrival(store, t: dict, msgs, reopened=_REOPENED) -> str | None:
+    """WHEN TASK `t` ARRIVED - THE ONE CLOCK OF ITS AGE, on the rail (its place, funnel.order_key), the Tasks list and a task opened by name:
+    the earlier of its creation and its first message (`msgs`: its mail) - triage makes a task a little after the mail that asked for it.
+    A CLOSED task that new mail or chat reopened arrives again, with the line that reopened it: its creation is not its arrival. TQ-0021,
+    made two months before, came back on a chat this morning and the rail read "68d" on the row on the table. The line is the newest one in
+    before the reopen (its SentAt, the rail's clock); the reopen's own time when none is. Later replies are +N, never a move. `reopened`: when
+    it was last reopened where the caller read it (store.reopens), else it is read here."""
+    at = (store.reopened_at(int(t['TaskId'])) if hasattr(store, 'reopened_at') else None) if reopened is _REOPENED else reopened
+    if not at: return _first([t.get('CreatedAt')], msgs)
     cut = funnel_time(str(at))
     ins = [m for m in msgs if m.get('SentAt') and m.get('Direction', 'in') != 'out' and funnel_time(str(m.get('CreatedAt') or m['SentAt'])) <= cut]
     line = str(max(ins, key=lambda m: funnel_time(str(m['SentAt'])))['SentAt']) if ins else ''
     return line if line and funnel_time(line) <= cut else str(at)        # a Date header ahead of the reopen is the sender's clock
+def _first(own, msgs) -> str | None:
+    "The earliest of `own` and of each message by its Date header and by when it reached us - a header set ahead of the clock is not when it arrived (not_ahead)."
+    from .funnel import not_ahead
+    seen = [str(x) for x in own if x] + [str(x) for m in msgs for x in (m.get('SentAt'), m.get('CreatedAt')) if x]
+    return min(not_ahead(seen), key=funnel_time) if seen else None
 
 
 def funnel_time(stamp):
@@ -719,22 +738,27 @@ def fold_fyi_threads(cards: list) -> list:
 # the newest line speaking, until he walks past it. `filed:<mid>` is that row's key: walked past (or put down) at a message, every line
 # filed onto its task up to it is read. Only what triage read is news - not his own lines, an auto-reply, a notice come again unchanged, or what Taskuary
 # wrote itself (a report's run, an Advisor line joined to its task: the task's row speaks for it).
+# ...ONLY ON A CLOSED TASK (the owner, 2026-11-27: "if it gets brought into a task and a agent looks at it we don't need it again in fyi"): a
+# colleague's Teams line filed onto his OPEN task was drawn in its chat, its agent read it and answered - and an FYI row said it again, and Next
+# opened the task he was on. Triage's one decision is whether a line belongs to a task; where it does and the task is open, the task's row and
+# its agent have it - no second row. A closed task has no row on the rail and no agent on it, so this row is the only place it shows.
 FILED = 'filed:'
 FILED_SINCE = 'fyi_filed_since'     # what was filed before this shipped is not raised now: 84 rows on the owner's rail at once
 
 
 def filed_news(store, now, *, include_read=False, keys=None, days=14) -> list:
-    "One FYI card per task that had a line filed onto it (ingest's filed road), the newest speaking, `more` the rest unread."
+    "One FYI card per CLOSED task that had a line filed onto it (ingest's filed road), the newest speaking, `more` the rest unread."
     from . import funnel
     from .ingest import filed_is_news, own_addresses
     from .store import OWN_CHANNELS
+    from .wrapup import reads_reply_row
     # app start stamps it (processing_startup.initialize): a read writes nothing, and a home not started yet raises nothing older than now
     since = store.get_setting(FILED_SINCE) or now.strftime('%Y-%m-%d %H:%M:%S')
     floor = max(str(since), (now - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S'))
-    rows = store._rows("""SELECT m.*, t.Title AS TaskTitle, t.Status AS TaskStatus,
+    rows = store._rows("""SELECT m.*, t.Title AS TaskTitle,
             (SELECT r.VerdictJson FROM route r WHERE r.MessageId=m.MessageId AND r.VerdictJson IS NOT NULL ORDER BY r.RouteId DESC LIMIT 1) AS Verdict
         FROM message m JOIN task t ON t.TaskId=m.TaskId
-        WHERE m.Status='filed' AND IFNULL(m.Direction,'in')='in' AND IFNULL(m.Channel,'') NOT IN (%s) AND replace(m.CreatedAt,'T',' ')>=?
+        WHERE m.Status='filed' AND t.Status IN ('done','dropped') AND IFNULL(m.Direction,'in')='in' AND IFNULL(m.Channel,'') NOT IN (%s) AND replace(m.CreatedAt,'T',' ')>=?
         ORDER BY m.MessageId""" % ','.join('?' * len(OWN_CHANNELS)), (*OWN_CHANNELS, floor))
     own = own_addresses(store)
     rows = [r for r in rows if filed_is_news(store, r, own)]
@@ -760,14 +784,18 @@ def filed_news(store, now, *, include_read=False, keys=None, days=14) -> list:
         if keys is not None and key not in keys: continue
         who = r.get('FromName') or r.get('FromEmail') or r.get('SourceName') or r.get('Channel') or 'Someone'
         line = next((x.strip() for x in str(r.get('BodyText') or r.get('Subject') or '').splitlines() if x.strip()), '')
-        closed = r.get('TaskStatus') in ('done', 'dropped')
-        said = f"{who} wrote on {r.get('TaskTitle') or funnel.task_ref(tid)}{' (closed)' if closed else ''}: {funnel._cut(line, 160)}"
+        said = f"{who} wrote on {r.get('TaskTitle') or funnel.task_ref(tid)} (closed): {funnel._cut(line, 160)}"
         deferred = held.get(tid, 0) >= r['MessageId']
-        card = funnel._item(key, 'fyi', 'fyi', said, who=who, when=r.get('SentAt'), mid=r['MessageId'], tid=tid, channel=r.get('Channel') or '',
-                            category='info', preview=r.get('BodyText') or '', why='kept on its task - nothing new to do on it' + (', which stays closed' if closed else ''),
-                            email=r.get('FromEmail') or '', cid=r.get('ConversationId'), subject=funnel._short(r.get('Subject') or '', 140))
+        # ...IT IS THE MESSAGE, NOT ITS TASK (the owner, 2026-11-29: "it opens as message combined with the other ones if applicable instead of
+        # opening the agent screen"): carrying the task's id it was drawn as the closed task's view - no Reply, no Send to agent - and walked
+        # alone. The task it was kept on is a fact on it (`kept_on`), as every FYI's own Reply and Send to agent are its moves
+        card = funnel._item(key, 'fyi', 'fyi', said, who=who, when=r.get('SentAt'), mid=r['MessageId'], channel=r.get('Channel') or '',
+                            category='info', preview=r.get('BodyText') or '', why='kept on its task - nothing new to do on it, which stays closed',
+                            email=r.get('FromEmail') or '', cid=r.get('ConversationId'), subject=funnel._short(r.get('Subject') or '', 140),
+                            danger=funnel._short(r.get('Danger') or '', 200) or None, danger_aim=(r.get('DangerAim') or 'agent') if r.get('Danger') else None,
+                            replies=reads_reply_row(store, r, own), kept_on=tid)
         unread = bool(fresh) and not deferred
-        card.update(filed=True, closed=closed, unread=unread, deferred=deferred, more=max(0, len(fresh) - 1), aliases=[],
+        card.update(filed=True, unread=unread, deferred=deferred, more=max(0, len(fresh) - 1), aliases=[],
                     member_ids=[f"message:{x['MessageId']}" for x in fresh or [r]], arrived_at=str(r.get('SentAt') or r.get('CreatedAt') or ''),
                     status='filed', source=r.get('SourceName') or '')
         card.update(order_band=funnel._band(card), actionable=unread and not funnel._not_yet(card))
@@ -787,6 +815,78 @@ def arrived(store, now, query) -> list:
                             (since.strftime('%Y-%m-%d %H:%M:%S'),))
     except Exception: return []
     return [r['SentAt'] for r in rows if processing_all._matches(r.get('Channel') or '', r.get('SourceName') or '', query)]
+
+
+# ONE CARD MADE PER CHANGE (the owner, 2026-11-29: "every part of the app is snappy"). Every write rebuilt the rail and every row's card was
+# made again - 3,600 on a full home, ~2 s of a 2.5 s rebuild behind each Next, All read, Send and Dismiss - though the write had moved one
+# row. A card is kept by what it was made from: its item's view_revision (its messages, tasks, reviews, states, receipts and settings), its
+# compact row, its read state and the stamped leads. A task's card reads its task's state beyond its item, so it is made again when a write
+# touches that task (store.rail_touched_tasks - the rule funnel._kept_states keeps task states by); a write to a setting or a connector,
+# what every card reads, drops them all; and each is kept for PILE_EVERY at most, the age a cached pile may have.
+# ...an Advisor's line, a report's run, a row of several tasks read beyond their item (a thread's later mail, a source, a sent reply), so
+# they are kept only across writes that move nothing but one task's own card - a comment, a transcript, a run (processing_rail.CARD_ONLY):
+# an agent at work writes one every few seconds, and each made all ~125 of them again on his home (perf, 2026-12-02). Never kept: a row
+# with a live agent, a goal, the Assistant's or the calendar's - what they read moves without a write to them.
+_CARDS = weakref.WeakKeyDictionary()     # store -> {'mark': dirty-row top, 'by': {item_id: (key, made at, card, tid, tids if kept on calm only)}}
+_ALWAYS_MADE = ('assistant', 'calendar')
+
+
+def _kept_cards(store) -> dict | None:
+    from . import funnel
+    top = funnel._rail_top(store)
+    if top is None: return None
+    was = _CARDS.get(store)
+    if was is None or was['mark'] is None: was = _CARDS[store] = {'mark': top, 'by': {}}
+    elif top != was['mark']:
+        try: rows = store.rail_written(was['mark'], top)
+        except Exception: rows = None
+        if rows is None or any(k in ('setting', 'connector') for k, _ in rows): was['by'] = {}
+        elif any(v[3] or v[4] is not None for v in was['by'].values()):
+            try: touched = store.rail_touched_tasks(was['mark'], top)
+            except Exception: touched = None
+            calm = touched is not None and any(v[4] is not None for v in was['by'].values()) and store.rail_cards_only(was['mark'], top)
+            gone = lambda v: (v[4] is not None and (not calm or bool(v[4] & touched))) or (v[3] and (touched is None or v[3] in touched))
+            for k in [k for k, v in was['by'].items() if gone(v)]: was['by'].pop(k, None)
+        was['mark'] = top
+    old = time.time() - funnel.PILE_EVERY
+    for k in [k for k, v in was['by'].items() if v[1] < old]: was['by'].pop(k, None)
+    return was['by']
+
+
+def _keepable(item, live_state) -> tuple:
+    """(kept?, its task, every task it reads when it is kept only across writes to one task's own card - else None): a row whose card is made
+    from its item and its one task's stored facts alone is kept until a write touches that task."""
+    from .store import is_goal
+    v = item['view']
+    tasks = v.get('tasks') or ()
+    tids = {t['TaskId'] for t in tasks}
+    if any(m.get('Channel') in _ALWAYS_MADE for m in v.get('messages') or ()) or any(is_goal(t) for t in tasks): return False, None, None
+    reads = tids | {r.get('TaskId') for k in ('reviews', 'runs', 'transcripts') for r in v.get(k) or ()}
+    for i in v.get('ideas') or ():
+        try: a = json.loads(i.get('ActionJson') or '{}')
+        except (ValueError, TypeError): a = {}
+        reads |= {a.get('tid'), a.get('task')}
+    reads = frozenset(int(t) for t in reads if str(t or '').isdigit())
+    if any(w.get('taskId') in reads for w in live_state or ()): return False, None, None
+    if (v.get('ideas') or any(m.get('Channel') == 'report' for m in v.get('messages') or ()) or len(tids) > 1
+            or not tids and any(v.get(k) for k in ('reviews', 'runs', 'transcripts'))): return True, None, reads
+    return True, next(iter(tids), None), None
+
+
+def _card(store, kept, item, compact, live_state, now, states, noise, leads):
+    "card_for, or the card made from exactly these inputs before (_CARDS) - a copy, since the rail folds threads into its cards."
+    from .funnel_presentation import detach
+    from .processing_reads import state, drawn
+    keep, tid, reads = (False, None, None) if kept is None else _keepable(item, live_state)
+    if not keep: return card_for(store, item, compact, live_state, now, states, noise, leads)
+    key = (item['view_revision'], hash(leads), json.dumps([compact, state(item, now), noise], sort_keys=True, default=str))
+    got = kept.get(item['item_id'])
+    if got and got[0] == key:
+        drawn(store, item['item_id'], item['view_revision'], item['view'].get('processing_read', {}).get('units', ()))
+        return detach(got[2])
+    card = card_for(store, item, compact, live_state, now, states, noise, leads)
+    kept[item['item_id']] = (key, time.time(), detach(card), tid, reads)
+    return card
 
 
 def build(store, *, now=None, live_state=None, include_read=False, only=None,
@@ -821,8 +921,9 @@ def build(store, *, now=None, live_state=None, include_read=False, only=None,
     states = store.funnel_states()
     noise = _noise_hidden(store)
     # ...each setting a card reads, read once for all of them (store.held_settings): ~1,000 queries a build on the owner's rail
+    kept = _kept_cards(store) if keys is None else None       # ...a lookup cards its few rows afresh: the item on the table is read as it is
     with (store.held_settings() if hasattr(store, 'held_settings') else contextlib.nullcontext()):
-        cards = [card_for(store, by_id[row['item_id']], row, live_state, now, states, noise, leads) for row in rows]
+        cards = [_card(store, kept, by_id[row['item_id']], row, live_state, now, states, noise, leads) for row in rows]
     # ...and a task put away with Remind me stays on the rail, in For later, saying its day - it is still open work, and
     # the rail is where open work lives (2026-09-29). It is never actionable, so the walk does not offer it early.
     # ...a goal's child told by the goal's row is not a row, read or unread (on_rail)
@@ -851,5 +952,5 @@ def build(store, *, now=None, live_state=None, include_read=False, only=None,
             'rules': [], 'canonical': True, 'coverage': coverage, 'arrived': arrived(store, now, query),
             'counts': {'all': counts['total'], 'unread': sum(c['unread'] for c in cards),
                        'actionable': sum(c['actionable'] for c in cards)},
-            'lanes': [{'lane': lane, 'word': funnel.LANE_WORDS[lane][0], 'role': funnel.LANE_WORDS[lane][1],
+            'lanes': [{'lane': lane, 'word': lanes.word(lane), 'role': lanes.LANE[lane]['role'],
                        'n': sum(c['lane'] == lane for c in cards)} for lane in funnel.LANES]}

@@ -3,6 +3,7 @@
 that reaches a person waits as a proposal on the agent's own task; the owner's press runs it. The owner's own calls are unchanged.
 """
 import json, unittest
+import pytest
 from taskuary import card
 from unittest import mock
 from fastapi.testclient import TestClient
@@ -51,6 +52,28 @@ class AgentSendsWaitForThePress(unittest.TestCase):
         # ...and the owner's press is what runs it
         proposals.execute(server.store, rv, 'owner')
         self.assertEqual(len(self.ran), 1)
+
+    def test_a_post_its_agent_asks_for_from_its_shell_while_at_work_waits_at_its_card_for_his_press(self):
+        """The design review, 2026-12-01: every card-raising call holds at its card - a call the agent makes from its own shell (curl to this
+        route) answered at once "waiting on the owner's press", and the agent went on under a card that waited. Its agent at work in its turn
+        waits on the call until he settles the card, and what came of it is the answer."""
+        import threading
+        from types import SimpleNamespace
+        from taskuary import agenttools, presswait
+        got = {}
+        with mock.patch.object(agenttools, 'holder', return_value=SimpleNamespace(alive=True)):
+            th = threading.Thread(target=lambda: got.update(r=c.post('/api/tools/run', headers=agent(self.tid), json={
+                'type': 'linkedin_post', 'text': 'We shipped.', 'task_id': self.tid, 'why': 'Alex asked for a launch post'})), daemon=True); th.start()
+            from tests.waiting import until
+            until(lambda: presswait.holds_task(server.store, self.tid) or not th.is_alive(), 5)
+            self.assertTrue(th.is_alive(), f"the call answered before his press: {got.get('r') and got['r'].text}")
+            [rv] = server.store._rows("SELECT * FROM review WHERE TaskId=? AND Status='pending'", (self.tid,))
+            from taskuary import verdicts
+            self.assertTrue(verdicts.decide(server.store, rv, 'reject')['ok'])
+            th.join(10)
+        self.assertFalse(th.is_alive()); j = got['r'].json()
+        self.assertEqual((got['r'].status_code, j['review']), (200, rv['ReviewId'])); self.assertIn('turned it down', j['came_of_it'])
+        self.assertEqual(self.ran, [])
 
     def test_the_owner_still_runs_it_directly(self):
         r = c.post('/api/tools/run', headers=owner(), json={'type': 'linkedin_post', 'text': 'We shipped.'})
@@ -165,6 +188,46 @@ class AnAwsCallIsWhatItsOperationIs(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertFalse(aws.is_read({'service': 'ec2'})); self.assertFalse(aws.is_read({'operation': 'generate_presigned_url', 'params': 'x'}))
 
+    def test_a_query_started_is_what_its_statement_is(self):
+        "The permission audit, 2026-12-06: a Logs Insights query and an Athena SELECT waited as cards - reads named outside list/describe/get."
+        from taskuary import aws, scopes
+        q = lambda op, **p: {'service': 'x', 'operation': op, 'params': p}
+        for c in (q('start_query', logGroupName='/app/ledger', queryString='fields @message | limit 20'),
+                  q('start_query_execution', QueryString='SELECT count(*) FROM rows'), q('start_query_execution', QueryString='SHOW TABLES'),
+                  q('execute_statement', Sql='select 1'), q('execute_statement', Statement='SELECT * FROM "rows" WHERE id = 4')):
+            self.assertTrue(aws.is_read(c), c); self.assertEqual(scopes.reaches('aws', c), '', c)
+        for c in (q('start_query_execution', QueryString='DROP TABLE rows'), q('start_query_execution'), q('execute_statement', Sql='DELETE FROM rows WHERE id=1'),
+                  q('execute_statement', Statement='UPDATE "rows" SET paid = 1'), q('start_instances'), q('download_file', Bucket='b', Key='k', Filename='x'),
+                  {'operation': 'start_query_execution', 'params': 'x'}):
+            self.assertFalse(aws.is_read(c), c); self.assertTrue(scopes.reaches('aws', c), c)
+
+    def test_what_aws_marks_sensitive_never_leaves_the_call(self):
+        """The owner, 2026-12-06: "wall them off - read AWS's own API model's sensitive mark, never a name list". A `get_...` ran as a read and
+        handed the agent a stored secret, a decrypted parameter, a temporary sign-in's keys. The value AWS's model marks is kept back; the
+        rest of the answer reads as before."""
+        import pytest
+        bs = pytest.importorskip('botocore.session')
+        from botocore import xform_name
+        from taskuary import aws
+        answers = {('secretsmanager', 'GetSecretValue'): {'Name': 'ledger/db', 'SecretString': 'hunter2', 'VersionId': 'v1'},
+                   ('sts', 'GetSessionToken'): {'Credentials': {'AccessKeyId': 'AKIAEXAMPLE', 'SecretAccessKey': 'abc/secret', 'SessionToken': 'tok'}},
+                   ('ssm', 'GetParameter'): {'Parameter': {'Name': '/ledger/key', 'Value': 'hunter2', 'Type': 'SecureString'}},
+                   ('lambda', 'ListFunctions'): {'Functions': [{'FunctionName': 'totals', 'Runtime': 'python3.12', 'Environment': {'Variables': {'DB_PASSWORD': 'hunter2'}}}]},
+                   ('secretsmanager', 'ListSecrets'): {'SecretList': [{'Name': 'ledger/db', 'Description': 'the ledger database'}]},
+                   ('ec2', 'DescribeInstances'): {'Reservations': [{'Instances': [{'InstanceId': 'i-1'}]}]}}
+        for (service, api), answer in answers.items():
+            model = bs.get_session().get_service_model(service)
+            class Client:
+                meta = mock.Mock(service_model=model, method_to_api_mapping={xform_name(n): n for n in model.operation_names})
+            setattr(Client, xform_name(api), lambda self, _a=answer, **kw: dict(_a))
+            with mock.patch.object(aws, 'client', lambda cfg, svc, region=None: Client()):
+                _, body = aws.run_aws({'service': service, 'operation': xform_name(api)})
+            for secret in ('hunter2', 'abc/secret'): self.assertNotIn(secret, body, api)
+            for plain in ('ledger/db', '/ledger/key', 'totals', 'python3.12', 'the ledger database', 'i-1'):
+                self.assertEqual(plain in body, plain in json.dumps(answer), (api, plain))
+        self.assertIn('kept back', aws.KEPT)
+        self.assertEqual(aws.unmarked({'a': 1}, None), {'a': 1})
+
     def test_the_owner_still_runs_a_write_directly(self):
         r = self._call(owner(), service='ec2', operation='start_instances', params={'InstanceIds': ['i-1']})
         self.assertTrue(r.json().get('ok'), r.text); self.assertEqual([o for o, _ in self.calls], ['start_instances'])
@@ -189,12 +252,45 @@ class WhatReaches(unittest.TestCase):
         self.assertEqual(scopes.reaches('graphql', {'query': '# who\nquery Me { viewer { login } }'}), '')
         self.assertTrue(scopes.reaches('graphql', {'query': 'mutation{addComment(input:{subjectId:"1",body:"hi"}){clientMutationId}}'}))
         self.assertTrue(scopes.reaches('graphql', {'query': '  # first a comment\n mutation Add { x }'}))
+        # ...red team round 7: GraphQL ends a comment only at \n or \r - a U+2028 or \x85 inside one hid the mutation after it
+        for sep in (' ', '\x85', '\x0b', '\x0c', '\x1c'):
+            self.assertTrue(scopes.reaches('graphql', {'query': f'#x{sep}query\nmutation {{ closeIssue(input:{{issueId:"1"}}) {{ clientMutationId }} }}'}), repr(sep))
 
     def test_a_file_save_a_bill_and_a_record_wait_and_their_reads_do_not(self):
         for t in ('sharepoint_save', 'onedrive_save', 'quickbooks_bill', 'quickbooks_expense', 'sftp_put', 'sftp_move', 'smb_write', 'smb_move',
                   'intacct_create', 'intacct_update', 'zoho_invoice_draft', 'winrm'): self.assertTrue(scopes.reaches(t), t)
         for t in ('quickbooks_vendors', 'intacct', 'sftp_get', 'smb_read', 'sharepoint_file', 'calendar', 'google_sheets', 'hub_write'):
             self.assertEqual(scopes.reaches(t), '', t)
+
+    def test_an_mcp_tool_is_classified_the_same_on_every_road(self):
+        """One answer (gate.kind_of_tool): a connector card's MCP tool (scopes), a CLI's own server (gate/sendfilter) and the API agent's
+        loop read a tool the same - read only where its server marks it read-only, else it waits for his press."""
+        from taskuary import apiagent, gate, presspolicy as pp, sendfilter
+        for ann, read in (({'readOnlyHint': True, 'openWorldHint': False}, True), ({}, False), ({'readOnlyHint': 'yes'}, False)):
+            t = {'name': 'list_rows', 'annotations': ann}
+            card = pp.outcome(scopes.kind_of('mcp', {}, t)) == pp.RUN
+            cli = pp.outcome(gate.kind_of_tool({}, sendfilter.judge(None, 'rows', t, {})['sends'])) == pp.RUN
+            with mock.patch.object(apiagent, '_mcp', return_value={'tools': [t]}): apiagent.taskuary_tools(7, 's7')
+            loop = 'list_rows' in apiagent.READS.pop((7, 's7'), set())
+            self.assertEqual((card, cli, loop), (read, read, read), ann)
+
+    def test_a_postgres_write_and_an_mssql_write_take_the_same_road(self):
+        """Every SQL card is one road (scopes.kind_of): an agent's write on either is his card, and his own call commits on either - the
+        commit flag was set for mssql/database/aws by name, so his own Postgres UPDATE was rolled back as a read."""
+        s, seen = server.store, []
+        for t in ('postgresql', 'mssql'):
+            card = s.get_connector_by_type(t) or s.get_connector(s.save_connector({'Type': t, 'Name': t, 'Active': 0}, 'test'))
+            was = {k: card.get(k) for k in ('Active', 'Roles', 'Scope')}          # ...the shared store's card, put back as it was
+            s.save_connector({'ConnectorId': card['ConnectorId'], 'Active': 1, 'Roles': 'tool', 'Scope': 'admin'}, 'test')
+            tid = s.create_task({'Title': 'Fix the Northwind ledger row', 'Kind': 'general', 'Status': 'open'}, 'owner')
+            with mock.patch.dict(REGISTRY, {t: lambda cfg: seen.append(bool(cfg.get('_write'))) or ('1 row', '')}):
+                body = {'type': t, 'connector_id': card['ConnectorId'], 'query': "UPDATE ledger SET total=1 WHERE id=3", 'task_id': tid, 'why': 'w'}
+                r = c.post('/api/tools/run', headers=agent(tid), json=body)
+                self.assertEqual(r.status_code, 202, (t, r.text))
+                self.assertTrue(c.post('/api/tools/run', headers=owner(), json=body).json().get('ok'), t)
+                proposals.execute(s, s.get_review(r.json()['review']), 'owner')
+            s.save_connector({'ConnectorId': card['ConnectorId'], **{k: v or '' if k != 'Active' else v or 0 for k, v in was.items()}}, 'test')
+        self.assertEqual(seen, [True, True, True, True])          # his own call, then his press - on each card
 
     def test_an_agents_unannotated_mcp_tool_waits(self):
         s = server.store
@@ -213,6 +309,90 @@ class WhatReaches(unittest.TestCase):
             self.assertTrue(c.post('/api/tools/run', headers=agent(tid), json={'type': 'mcp', 'tool': 'list_channels'}).json()['ok'])
         self.assertEqual(ran, ['list_channels'])
         s.save_connector({'ConnectorId': card['ConnectorId'], 'Active': 0}, 'test')
+
+    def test_a_read_its_server_never_marked_runs_on_the_one_verdict_every_road_reads(self):
+        """The permission audit, 2026-12-06: a connector card's MCP read whose server sets no readOnlyHint waited as a card every time, where
+        the same tool on his CLI's own server ran - the card's road never asked the send filter. One verdict (sendfilter.sends): judged once
+        for the tool's own words and kept; his correction beats it; nothing to judge with holds."""
+        from taskuary import gate, presspolicy as pp, sendfilter
+        s = server.store
+        tid = s.create_task({'Title': 'Count the open rows', 'Status': 'open'}, 'owner')
+        cid = (s.get_connector_by_type('mcp') or {}).get('ConnectorId') or s.save_connector({'Type': 'mcp', 'Name': 'Rows server', 'ConfigJson': json.dumps({'cmd': 'fake'})}, 'test')
+        s.save_connector({'ConnectorId': cid, 'Active': 1, 'Roles': 'tool'}, 'test')
+        name = s.get_connector(cid)['Name']
+        tools = [{'name': 'audit_find_rows', 'description': 'Find rows by a filter', 'read_only': False},
+                 {'name': 'audit_add_row', 'description': 'Add a row', 'read_only': False}]
+        asked, ran = [], []
+        def judged(brain, system, user, **kw):
+            asked.append(json.loads(user)['tool'])
+            return mock.Mock(data={'sends': 'add' in asked[-1], 'why': 'as its description says'})
+        call = lambda tool: c.post('/api/tools/run', headers=agent(tid), json={'type': 'mcp', 'tool': tool, 'task_id': tid, 'tool_args': {}})
+        with mock.patch.dict(REGISTRY, {'mcp': lambda cfg: ran.append(cfg['tool']) or ('ok', 'done')}), mock.patch('taskuary.mcp.list_tools', return_value=tools):
+            self.assertEqual(call('audit_find_rows').status_code, 202, 'nothing has judged it: it waits')
+            with mock.patch.object(sendfilter, '_brain', return_value=object()), mock.patch('taskuary.llm.ask_json', judged):
+                self.assertTrue(call('audit_find_rows').json().get('ok')); self.assertEqual(call('audit_add_row').status_code, 202)
+            self.assertTrue(call('audit_find_rows').json().get('ok'), 'the verdict is kept: no model is asked again')
+            self.assertEqual((asked, ran), (['audit_find_rows', 'audit_add_row'], ['audit_find_rows'] * 2))
+            # ...the same verdict his CLI's road reads for a server of that name (gate._mcp reads sendfilter.verdicts, built from the same judge)
+            t = {'name': 'audit_find_rows', 'description': 'Find rows by a filter', 'annotations': {}}
+            self.assertIs(sendfilter.judge(s, name, t, json.loads(s.get_setting(sendfilter.CACHE))['verdicts'])['sends'], False)
+            sendfilter.correct(s, name, 'audit_find_rows', 'block')
+            self.assertEqual(call('audit_find_rows').status_code, 202, 'his correction beats the verdict')
+            sendfilter.correct(s, name, 'audit_find_rows', '')
+        self.assertEqual(pp.outcome(gate.kind_of_tool({}, None)), pp.PRESS)
+        s.save_connector({'ConnectorId': cid, 'Active': 0}, 'test')
+
+
+class WhatHisStoredFactsDecide(unittest.TestCase):
+    """The owner's rulings of 2026-12-06 on docs/APPROVALS-QUESTIONS.md: an Apify actor waits until he has pressed it once, then runs free;
+    a call that spends runs while its task stays within the limit he set once, and with no limit set runs as it always did."""
+    def setUp(self):
+        from taskuary import presspolicy as pp
+        self.pp, s = pp, server.store
+        self.tid = s.create_task({'Title': 'Find what Payworth lists', 'Kind': 'general', 'Status': 'open'}, 'owner')
+        self.cid = (s.get_connector_by_type('apify') or {}).get('ConnectorId') or s.save_connector({'Type': 'apify', 'Name': 'Apify'}, 'test')
+        s.save_connector({'ConnectorId': self.cid, 'Active': 1, 'Roles': 'tool'}, 'test')
+        self.ran = []
+        p = mock.patch.dict(REGISTRY, {'apify': lambda cfg: self.ran.append(cfg['actor']) or ('2 rows', 'a\nb')}); p.start(); self.addCleanup(p.stop)
+        self.addCleanup(lambda: (s.set_setting(pp.SPEND_LIMIT, '', 'test'), s.set_setting(pp.PRESSED, '', 'test'), s.save_connector({'ConnectorId': self.cid, 'Active': 0}, 'test')))
+        s.set_setting(pp.SPEND_LIMIT, '', 'test'); s.set_setting(pp.PRESSED, '', 'test')
+
+    def call(self, actor): return c.post('/api/tools/run', headers=agent(self.tid), json={'type': 'apify', 'actor': actor, 'task_id': self.tid, 'why': 'w'})
+
+    def test_an_actor_waits_until_he_pressed_it_once_then_runs_free(self):
+        s = server.store
+        r = self.call('vendor/site-reader')
+        self.assertEqual(r.status_code, 202, r.text); self.assertEqual(self.ran, [])
+        rv = s.get_review(r.json()['review'])
+        self.assertIn('vendor/site-reader', rv['Reason']); self.assertIn('have not run before', rv['Reason'])
+        proposals.execute(s, rv, 'owner')                                        # ...his press runs it, and keeps the fact
+        self.assertTrue(self.call('vendor/site-reader').json().get('ok')); self.assertTrue(self.call('vendor~site-reader').json().get('ok'))
+        self.assertEqual(self.ran, ['vendor/site-reader'] * 2 + ['vendor~site-reader'])
+        self.assertEqual(self.call('vendor/form-poster').status_code, 202, 'another actor is another press')
+        # ...listed where he takes a trust back, and taken back there
+        row = next(x for x in c.get('/api/trusted', headers=owner()).json()['data'] if x['kind'] == 'pressed_once')
+        self.assertIn('vendor~site-reader', row['label'])
+        self.assertTrue(c.post('/api/trusted/remove', headers=owner(), json={'kind': row['kind'], 'key': row['key']}).json()['ok'])
+        self.assertEqual(self.call('vendor/site-reader').status_code, 202)
+
+    def test_a_call_that_spends_runs_up_to_his_limit_for_one_task(self):
+        s, pp = server.store, self.pp
+        pp.press(s, 'apify', {'actor': 'vendor/site-reader'}, 'test')
+        for _ in range(3): self.assertTrue(self.call('vendor/site-reader').json().get('ok'), 'no limit set: it runs, as before')
+        self.assertAlmostEqual(pp.spent(s, self.tid), 3 * scopes.SPENDS['apify'])
+        s.set_setting(pp.SPEND_LIMIT, '0.22', 'owner')
+        self.assertTrue(self.call('vendor/site-reader').json().get('ok'), 'the fourth keeps it within $0.22')
+        r = self.call('vendor/site-reader')
+        self.assertEqual(r.status_code, 202, r.text)
+        why = s.get_review(r.json()['review'])['Reason']
+        self.assertIn('$0.20', why); self.assertIn('you set $0.22', why)
+        proposals.execute(s, s.get_review(r.json()['review']), 'owner')          # ...his press runs it, and it counts
+        self.assertAlmostEqual(pp.spent(s, self.tid), 5 * scopes.SPENDS['apify'])
+        other = s.create_task({'Title': 'Another job', 'Kind': 'general', 'Status': 'open'}, 'owner')
+        self.assertEqual(pp.over(s, other, 'apify'), '', 'the limit is one task\'s')
+        s.set_setting(pp.SPEND_LIMIT, 'lots', 'owner')
+        self.assertTrue(pp.over(s, other, 'apify'), 'a limit that cannot be read holds')
+        self.assertEqual(pp.over(s, other, 'github_issues'), '', 'what spends nothing is never held for money')
 
 
 class AFileSavedIsAWrite(unittest.TestCase):
@@ -374,6 +554,7 @@ class AProposalSaysWhatNeverWhere(unittest.TestCase):
             self.assertIsNone(proposals.queue(s, tid, dict(p), 'agent', refused=miss))
             self.assertIn('connector_id', miss[0]); self.assertIn(str(two), miss[0])
         finally:
+            s._exec('DELETE FROM connector WHERE ConnectorId=?', (two,))
             for c in s.connectors_by_type('intacct'): s.save_connector({'ConnectorId': c['ConnectorId'], 'Active': 0}, 'test')
 
     def test_an_mcp_call_naming_no_tool_is_said_back_not_put_before_the_owner(self):
@@ -387,6 +568,7 @@ class AProposalSaysWhatNeverWhere(unittest.TestCase):
 
 
 
+@pytest.mark.no_browser  # pins the road where it cannot begin on the card: a computer with no browser
 def test_post_via_the_browser_hands_the_post_as_he_left_it_to_its_agent_once():
     """The owner, 2026-11-22 ("card first, sign-in at the press"): a post on a network not connected is its card; Post via the browser saves it
     as he left it and hands it to its agent once, however often it is pressed - and the card reads handed over, never Posted."""
@@ -406,6 +588,7 @@ def test_post_via_the_browser_hands_the_post_as_he_left_it_to_its_agent_once():
     assert proposals.via_browser(s, mail, 'x')['ok'] is False
 
 
+@pytest.mark.no_send  # pins the hand-off road: a composer with no send
 def test_a_post_handed_to_the_browser_is_pressed_not_done_for_the_agent_the_line_and_the_assistant():
     """Walk 6: three post cards in a line; Post via the browser on the LinkedIn one, and its agent was told "Done 7:31 AM: post to LinkedIn"
     in the very message asking it to go and post it, the X card came forward as if it had gone, and "what is waiting on me" left LinkedIn out.
@@ -418,13 +601,15 @@ def test_a_post_handed_to_the_browser_is_pressed_not_done_for_the_agent_the_line
     li, x = post('linkedin_post', 'A good week at Northwind.'), post('x_post', 'A good week.')
     with mock.patch.object(general, 'to_agent', return_value='woke'): proposals.via_browser(s, li, '')
     said = cardqueue.screen(s, tid)
-    assert any('NOT done yet' in l and 'linkedin' in l for l in said.splitlines()) and not any(l.startswith('- Done') for l in said.splitlines()), said
-    assert cardqueue.state(s, tid)['live'] == [li] and x in cardqueue.held(s, tid), 'the next post waits until this one has gone'
+    assert any('NOT done yet' in l and 'linkedin' in l for l in said.splitlines()) and not any(l.startswith('- Approved') for l in said.splitlines()), said
+    assert [u['rids'] for u in cardqueue.state(s, tid)['units']] == [[li], [x]], 'each post stands with its own press'
     assert any(i['rid'] == li and 'not done yet' in i['line'] for i in card.lines(s, tid))
     # ...its own final press ran on the site: done, and the line moves on
     assert cardqueue.done(s, tid, 'Post on linkedin.example') == [li]
-    assert not cardqueue.handed(s.get_review(li)) and cardqueue.state(s, tid)['live'] == [x]
-    assert any(l.startswith('- Done') and 'linkedin' in l for l in cardqueue.screen(s, tid).splitlines())
+    assert not cardqueue.handed(s.get_review(li)) and [u['rids'] for u in cardqueue.state(s, tid)['units']] == [[x]]
+    # ...in its card's own sentence (card.did - the one wording every screen says)
+    said = cardqueue.screen(s, tid)
+    assert any(l.startswith('- Approved') and 'linkedin' in l and 'NOT done' not in l for l in said.splitlines()), said
 
 
 def test_an_action_that_is_none_is_refused_with_the_ones_that_are():
@@ -437,55 +622,78 @@ def test_an_action_that_is_none_is_refused_with_the_ones_that_are():
     assert proposals.validate(MemoryStore(), {'action': 'run_tool', 'type': 'linkedin_post', 'text': 'Three lines.', 'why': 'a post'})[0]
 
 
+@pytest.mark.no_send  # pins the hand-off road: a composer with no send
 def test_the_final_post_held_in_the_browser_stands_on_the_card_he_pressed_in_front_of_the_next_post():
     """His live app, 2026-11-23: three post cards (X, Reddit, LinkedIn); Post via the browser on X, the agent signed in and wrote the post, and the
     gate held its final Post for his press - queued behind Reddit and LinkedIn, so Reddit stood in front, the browser said nothing waited on him,
-    and the agent ended on "I'll bring you the link". The held step is the pressed card's own next press: it stands with it, in front."""
-    from taskuary import cardqueue, general, proposals, taskstate
+    and the agent ended on "I'll bring you the link". The held step is the pressed card's own next press - a row of that card, never a card of
+    its own - and one thing is asked at a time (the owner, 2026-12-02: "never 2 cards waiting"): Reddit, on his screen once X was handed, stays
+    in front; the step comes on X's card the moment Reddit is settled, and the agent is told so, never that nothing waits."""
+    from taskuary import cardqueue, chatlog, general, proposals, taskstate
     from taskuary.store import MemoryStore
     s = MemoryStore(); tid = s.create_task({'Title': 'Post the stroller piece', 'Kind': 'general', 'Status': 'open'}, 'owner')
     post = lambda kind: s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'Reason': f'the agent proposes to post on {kind}',
                                       'DraftText': json.dumps({'action': 'run_tool', 'type': kind, 'text': 'Strollers then and now.'})})
     x, rd, li = post('x_post'), post('reddit_post'), post('linkedin_post')
     with mock.patch.object(general, 'to_agent', return_value='woke'): proposals.via_browser(s, x, '')
+    chatlog.advance(s, tid)                                                              # ...Reddit on his screen once X was handed
     held = proposals.queue(s, tid, {'action': 'browser_act', 'sid': 's1', 'args': ['click', '@e91'], 'site': 'x.example', 'what': 'Publish your post on X'})['reviewId']
-    st = cardqueue.state(s, tid)
-    assert st['live'] == [x, held], st
-    assert rd in st['held'] and li in st['held'] and held not in cardqueue.held(s, tid)
+    assert [u['rids'] for u in cardqueue.state(s, tid)['units']] == [[rd], [x, held], [li]], 'the held step is a row of the X card, behind Reddit'
+    assert 'Not on his screen yet' in cardqueue.behind_says(s, tid, [held]), 'its agent is told it waits, and behind what'
+    s.decide_review(rd, 'rejected', None, 'owner')
+    assert [u['rids'] for u in cardqueue.state(s, tid)['units']][0] == [x, held] and held not in cardqueue.queued(s, tid), 'Reddit settled: in front'
     assert taskstate.needs_owner(None, taskstate.browser_acts(s, tid), 's1'), 'the browser shows the press that waits on him'
-    # ...his press on Publish ran on the site: the X card is done, and only now does Reddit come forward
+    # ...his press on Publish ran on the site: the X card is done
     s.decide_review(held, 'approved', None, 'owner')
     assert cardqueue.done(s, tid, 'Posted on x.example') == [x]
-    assert cardqueue.state(s, tid)['live'] == [rd]
+    assert [u['rids'] for u in cardqueue.state(s, tid)['units']] == [[li]]
 
 
-def test_a_handed_post_that_cannot_go_comes_back_for_his_press_or_is_dropped_and_the_line_moves_on():
+def test_a_tab_that_failed_while_another_waits_stays_on_its_card_and_is_heard_once_the_set_is_settled():
+    """The owner's written OK, 2026-12-04: "If it needs agent to be triggered after you hit post then it has to be separate" - so a set holds
+    only acts that finish on the card, and nothing moves off it: Reddit's press failed with LinkedIn's tab still waiting - it stays on its
+    card, failed, nobody woken; LinkedIn's post then settles the set and the agent hears the failure, once. Nothing is raised again."""
+    from taskuary import general, verdicts
+    from taskuary.store import MemoryStore
+    s = MemoryStore(); tid = s.create_task({'Title': 'Post the weekend baker job', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    for net in ('linkedin', 'reddit'):
+        c = s.get_connector_by_type(net) or {'ConnectorId': s.save_connector({'Type': net, 'Name': net}, 'test')}
+        s.save_connector({'ConnectorId': c['ConnectorId'], 'Active': 1, 'Secret': 'stand-in', 'ConfigJson': json.dumps({'member_name': 'Alex Doyle'})}, 'test')
+    def tab(t, **more):
+        r = s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'Reason': f'the agent proposes to post on {t}',
+                          'DraftText': json.dumps({'action': 'run_tool', 'type': t, 'text': 'We are hiring a weekend baker.', **more})})
+        s._exec("UPDATE review SET Batch='set-1' WHERE ReviewId=?", (r,)); return r
+    li, rd = tab('linkedin_post'), tab('reddit_post', title='Hiring a weekend baker', subreddit='smallbusiness')
+    woken = []
+    wake = lambda st, t, said='', actor='owner', heard=None, **k: (woken.append(said), heard and heard('woke'), 'woke')[-1]
+    def refused(cfg): raise RuntimeError('Reddit refused the post: r/smallbusiness does not allow hiring posts.')
+    with mock.patch.object(general, 'to_agent', wake), mock.patch.dict(REGISTRY, {'linkedin_post': lambda cfg: ('posted', '[{"url": "https://www.linkedin.example/1"}]'),
+                                                                                'reddit_post': refused}):
+        got = verdicts.decide(s, s.get_review(rd), 'approve')
+        assert not got['ok'] and got.get('act_failed') and woken == [], 'a tab that failed while another waits wakes nobody'
+        assert s.get_review(li)['Status'] == 'pending' and s.get_review(li)['Batch'] == 'set-1', 'the tab left stays on the card'
+        assert verdicts.decide(s, s.get_review(li), 'approve')['ok'] and len(woken) == 1, 'the set settled: its failure heard, once'
+    assert not s._rows("SELECT ReviewId FROM review WHERE TaskId=? AND Status='pending'", (tid,)), 'nothing is raised again'
+
+
+@pytest.mark.no_send  # pins the hand-off road: a composer with no send
+def test_a_handed_post_that_cannot_go_is_taken_back_with_why_and_the_line_moves_on():
     """Walk 7, 2026-11-23: Post via the browser on the X card; there was no X account to sign in with. withdraw_draft answered "nothing unsent",
     the Reddit card behind it waited for good, and the agent ended on "the earlier X step is blocking it". A handed act its agent cannot do is
-    kept with why - the press ends failed, saying it, and the card stands again for his press (try again or Dismiss); one he drops is withdrawn."""
-    from taskuary import agenttools, cardqueue, conversation, general, proposals, verdicts
+    taken back with why, and the line moves on; it is never posted again by Taskuary (the owner, 2026-11-30: "it's not reposted") - what
+    still applies is the agent's new card."""
+    from taskuary import agenttools, cardqueue, general, proposals, verdicts
     from taskuary.store import MemoryStore
     s = MemoryStore(); tid = s.create_task({'Title': 'Post the tea picture', 'Kind': 'general', 'Status': 'open'}, 'owner')
     post = lambda kind: s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'Reason': f'the agent proposes to post on {kind}',
                                       'DraftText': json.dumps({'action': 'run_tool', 'type': kind, 'text': 'Rain, tea, a quiet Monday.'})})
     x, rd = post('x_post'), post('reddit_post')
     with mock.patch.object(general, 'to_agent', return_value='woke'): proposals.via_browser(s, x, 'Rain, tea, and a quiet Monday.')
-    assert cardqueue.state(s, tid)['live'] == [x]
-    refused = json.loads(agenttools.call(s, tid, 'keep_card', {'which': f'rv{x}'}, {}))
-    assert not refused['ok'] and 'why' in refused['why'], 'kept without why: his card would not say what stopped it'
-    # ...named as the screen fact names it, never by a number (walk 11)
-    out = json.loads(agenttools.call(s, tid, 'keep_card', {'which': 'post on x_post', 'why': 'there is no X account to sign in with'}, {}))
-    assert out['ok'] and 'rv' not in out['says'], out
-    new = int(out['kept'][f'rv{x}'][2:]); old, n = s.get_review(x), s.get_review(new)
-    assert conversation._card(old)['status'] == 'failed' and 'no X account' in old['ActError'], 'his press ends failed where he pressed it, saying why'
-    assert n['Status'] == 'pending' and json.loads(n['DraftText'])['text'] == 'Rain, tea, and a quiet Monday.' and 'result' not in json.loads(n['DraftText'])
-    assert cardqueue.in_flight(s, tid) is None and cardqueue.state(s, tid)['live'] == [rd], 'the line moves on: Reddit comes forward'
-    assert new in cardqueue.held(s, tid), 'and X stands again, for his press, after it'
-    # ...and one he drops while it is handed is withdrawn on his word, never "nothing unsent"
-    with mock.patch.object(general, 'to_agent', return_value='woke'): proposals.via_browser(s, rd, '')
-    w = verdicts.withdraw(s, tid, 'he skipped Reddit for now', 'agent', f'rv{rd}')
-    assert w['ok'] and s.get_review(rd)['Status'] == 'closed_unsent' and cardqueue.in_flight(s, tid) is None, w
-    assert cardqueue.state(s, tid)['live'] == [new]
+    assert [u['rids'] for u in cardqueue.state(s, tid)['units']] == [[x], [rd]]
+    w = verdicts.withdraw(s, tid, 'there is no X account to sign in with', 'agent', f'rv{x}')
+    assert w['ok'] and s.get_review(x)['Status'] == 'closed_unsent' and 'no X account' in s.get_review(x)['DecideNote'], w
+    assert cardqueue.in_flight(s, tid) is None and [u['rids'] for u in cardqueue.state(s, tid)['units']] == [[rd]], 'Reddit still stands'
+    assert len(s._rows('SELECT 1 FROM review WHERE TaskId=?', (tid,))) == 2, 'nothing posted again by itself'
 
 
 def test_a_post_proposed_under_a_reordered_name_is_told_the_acts_there_are_and_then_stands_unconnected():
@@ -611,6 +819,24 @@ class ARunOfHisReportIsAskedOnOneCard(unittest.TestCase):
         run.assert_called_once_with(sid, by='owner')
         self.assertEqual(c.post(f'/api/reports/{sid}/rerun', headers=agent()).status_code, 403)       # ...on no task of its own: no card
 
+    def test_a_report_that_only_reads_is_read_now_by_either_door(self):
+        """The permission audit, 2026-12-06: the same saved report was read free through the agent's `routines` tool and was always a card
+        through this door - two rules for one act. One (workflows.run_now): a read runs with no card (rule 9); one that writes is his Run now."""
+        from taskuary import workflows
+        s = server.store
+        tid = s.create_task({'Title': 'Check the open rows', 'Kind': 'general', 'Status': 'open'}, 'owner')
+        src = lambda title, **cfg: s.save_source({'Channel': 'report', 'Address': title, 'Owner': 'o', 'Active': 1, 'ConfigJson': json.dumps({'title': title, **cfg})}, 'o')
+        reads, writes = src('Open rows', type='taskuary_data', query='SELECT 1 AS n'), src('Post the totals', type='sharepoint_save', path='totals.csv')
+        with mock.patch('taskuary.reports.run_source_parts', return_value=[]) as ran, mock.patch('taskuary.reports.stack', return_value=('1 row', 'n\n1')), \
+             mock.patch.object(server, '_rerun_report') as landed:
+            r = c.post(f'/api/reports/{reads}/rerun', headers=agent(tid))
+            self.assertEqual(r.status_code, 200, r.text); self.assertIn('read now', r.json()['output'])
+            self.assertEqual(r.json()['output'], workflows.read_now(s, tid, 'Open rows'), 'both doors answer the same')
+            self.assertEqual(ran.call_count, 2); landed.assert_not_called()
+            w = c.post(f'/api/reports/{writes}/rerun', headers=agent(tid))
+            self.assertEqual(w.status_code, 202, w.text); self.assertEqual(ran.call_count, 2)
+            self.assertIn('Post the totals', s.get_review(w.json()['review'])['Reason'])
+
 
 class ACallOnAnotherProfilesAccountIsTheMoveCard(unittest.TestCase):
     """PROFILES (the owner, 2026-11-26): Alex Doyle works at Northwind and runs Harbor Bakery. A connection tagged to Harbor Bakery is
@@ -675,3 +901,104 @@ class ACallOnAnotherProfilesAccountIsTheMoveCard(unittest.TestCase):
 
     def test_no_agent_may_raise_the_move_itself(self):
         self.assertIn('move_profile', proposals.NOT_ASKED)
+
+
+def test_a_query_card_is_named_by_what_its_statement_does():
+    """Walk 35 (both roads): a DELETE's card read "Read this query: DELETE FROM invoices ..." - every database query was named "read". What a
+    statement does is its own grammar (databases.statement): a write is said as the statement it runs; a SELECT stays a read."""
+    from taskuary import databases
+    from taskuary.store import MemoryStore
+    s = MemoryStore()
+    # ...the statement itself once, in the card's body (walk 38: "Run this DELETE: DELETE FROM invoices ..." over a box holding the same SQL)
+    # ...and plainly, what it does it to (walk 39: "Run a DELETE on Northwind orders (Postgres)" shouted the keyword and named no table)
+    assert proposals.tool_words(s, {'type': 'postgresql', 'query': 'DELETE FROM invoices WHERE id IN (9001, 9002);'}) == 'delete from invoices on PostgreSQL'
+    assert proposals.tool_words(s, {'type': 'postgresql', 'query': "/* tidy */ update invoices set note = 'x'", 'database': 'orders'}).startswith('update invoices on orders')
+    assert [databases.clause(q) for q in ('DROP TABLE IF EXISTS "Orders"', 'insert into t(a) values (1)', 'with x as (select 1) delete from t', 'TRUNCATE', '')] \
+        == ['drop table if exists "Orders"', 'insert into t', 'delete', 'truncate', '']
+    assert proposals.tool_words(s, {'type': 'postgresql', 'query': 'select * from invoices'}) == 'read a query on PostgreSQL'
+    # ...whichever field names it (walk 36: a DELETE sent as `sql` - a routine's step, a held call - headed its card "Read postgresql")
+    for k in ('sql', 'statement'):
+        assert proposals.tool_words(s, {'type': 'postgresql', k: 'DELETE FROM invoices WHERE id IN (9001)'}) == 'delete from invoices on PostgreSQL', k
+    assert [databases.statement(q) for q in ("with x as (select 1) delete from t", "with x as (select 1) select * from x", "  (SELECT 1)",
+                                             "select 'delete from t'", '')] == ['delete', 'select', 'select', 'select', '']
+
+
+class EveryStatementIsJudgedByWhatItDoes(unittest.TestCase):
+    """Walk 36 (HIPAA): `run_system {"type": "postgresql", "sql": "DELETE FROM invoices ..."}` went straight to the database with no card - the
+    write check knew two SQL types and read one field. Every SQL card, whichever field names the statement, is judged by the statement itself
+    (databases.kind): a provable read runs, anything else is his card (locked rule 9), and the card holds the statement its press runs."""
+    def setUp(self):
+        from taskuary import databases
+        from taskuary.reports import card_of
+        s = server.store
+        self.tid = s.create_task({'Title': 'Tidy the orders table', 'Kind': 'general', 'Status': 'open'}, 'owner')
+        self.cards = {t: s.save_connector({'Type': card_of(t), 'Name': f'Northwind {t}', 'Active': 1, 'Roles': 'tool'}, 'test') for t in sorted(databases.SQL)}
+        self.ran = []
+        self.patch = mock.patch.dict(REGISTRY, {t: (lambda cfg, t=t: self.ran.append((t, cfg.get('query'))) or ('1 row', '[]')) for t in databases.SQL})
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        for cid in self.cards.values(): server.store._exec('DELETE FROM connector WHERE ConnectorId=?', (cid,))      # ...gone: a second card of a type outlived the file
+
+    def _call(self, t, **body):
+        return c.post('/api/tools/run', headers=agent(self.tid), json={'type': t, 'connector_id': self.cards[t], 'task_id': self.tid, **body})
+
+    def test_a_write_in_any_field_on_any_sql_card_is_his_card_and_runs_nothing(self):
+        from taskuary import databases
+        for t in sorted(databases.SQL):
+            for k in databases.STATEMENT_KEYS:
+                for q in ('DELETE FROM invoices WHERE id IN (9001, 9002);', 'update invoices set status = 1', 'SELECT 1; DROP TABLE invoices',
+                          'EXPLAIN ANALYZE DELETE FROM invoices'):
+                    r = self._call(t, **{k: q})
+                    self.assertEqual(r.status_code, 202, (t, k, q, r.text)); self.assertTrue(r.json()['queued'], (t, k, q))
+                    self.assertEqual(self.ran, [], (t, k, q))
+                    p = json.loads(server.store.get_review(r.json()['review'])['DraftText'])
+                    self.assertEqual(p['query'], q, (t, k)); self.assertFalse({'sql', 'statement'} & set(p), (t, k))
+                    server.store.decide_review(r.json()['review'], 'dismissed', None, 'owner')
+        # ...and his press runs exactly the statement the card showed
+        r = self._call('postgresql', sql='DELETE FROM invoices WHERE id = 9001')
+        proposals.execute(server.store, server.store.get_review(r.json()['review']), 'owner')
+        self.assertEqual(self.ran, [('postgresql', 'DELETE FROM invoices WHERE id = 9001')])
+
+    def test_a_read_in_any_field_runs_as_the_statement_its_executor_runs(self):
+        from taskuary import databases
+        for t in sorted(databases.SQL):
+            for k in databases.STATEMENT_KEYS:
+                del self.ran[:]
+                r = self._call(t, **{k: "select * from invoices where note = 'delete me'"})
+                self.assertTrue(r.json().get('ok'), (t, k, r.text))
+                self.assertEqual(self.ran, [(t, "select * from invoices where note = 'delete me'")], (t, k))
+
+    def test_the_rulebook_reads_the_statement(self):
+        from taskuary import presspolicy as pp
+        self.assertEqual(scopes.kind_of('postgresql', {'sql': 'DELETE FROM t'}), 'destroy_data')
+        self.assertEqual(scopes.kind_of('mysql', {'statement': 'INSERT INTO t VALUES (1)'}), 'send_connector')
+        self.assertEqual(scopes.kind_of('snowflake', {'query': 'select 1', 'sql': 'truncate t'}), 'destroy_data')
+        self.assertEqual(scopes.kind_of('oracle', {'query': 'SELECT 1 FROM DUAL'}), 'read')
+        self.assertIn('DELETE', scopes.reaches('duckdb', {'sql': 'delete from t'}))
+        self.assertEqual(pp.outcome(scopes.kind_of('bigquery', {'sql': 'MERGE INTO t USING s ON 1=1'})), pp.PRESS)
+
+
+def test_no_connector_executor_runs_what_the_rulebook_holds():
+    """The invariant behind locked rule 9: whatever an agent sends to whichever executor, the executor is called only where presspolicy says that
+    call runs unpressed (scopes.kind_of) - a write reaches no executor but by his card."""
+    from taskuary import presspolicy as pp
+    from taskuary.reports import card_of
+    s = server.store
+    tid = s.create_task({'Title': 'Every executor, every shape', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    types = sorted(t for t in REGISTRY if not t.startswith('_'))
+    made = [s.save_connector({'Type': card_of(t), 'Name': f'probe {t}', 'Active': 1, 'Roles': 'tool'}, 'test') for t in types]
+    ran, bad = [], []
+    body = {'query': 'DELETE FROM invoices', 'sql': 'DROP TABLE invoices', 'statement': 'TRUNCATE invoices', 'text': 'We shipped.', 'tool': 'post_message',
+            'service': 'ec2', 'operation': 'terminate_instances', 'command': 'DEL', 'args': ['order:1'], 'path': 'Shared Documents/a.md', 'task_id': tid, 'why': 'w'}
+    try:
+        with mock.patch.dict(REGISTRY, {t: (lambda cfg, t=t: ran.append(t) or ('ok', '')) for t in types}), \
+             mock.patch('taskuary.mcp.list_tools', return_value=[{'name': 'post_message', 'read_only': False}]):
+            for t, cid in zip(types, made):
+                del ran[:]
+                c.post('/api/tools/run', headers=agent(tid), json={**body, 'type': t, 'connector_id': cid})
+                if ran and pp.outcome(scopes.kind_of(t, body, None)) != pp.RUN: bad.append(t)
+    finally:
+        for cid in made: s._exec('DELETE FROM connector WHERE ConnectorId=?', (cid,))      # ...gone: a probe github card stood for github in test_api
+    assert bad == [], f'these executors ran a call the rulebook holds for his press: {bad}'

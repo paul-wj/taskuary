@@ -5,12 +5,13 @@ reads as "waiting on you": the card's chip, the rail row, the Board's column. It
 was "New task to fix this", and the reason reached the screen as "connect a CLI agent or an AI provider before starting general
 work". Now the session ends on a failed turn, its conversation kept, so the run's own last word (failed) is what every surface
 reads: the step says "Failed - <why>", Try again picks it back up, and with no AI connected the fix is Connect an AI."""
-import time, unittest
+import unittest
 from unittest import mock
 
 from taskuary import funnel, general, taskstate, terminal, workerstate as ws, rulebook
 from taskuary.store import MemoryStore
 from taskuary.testing import Factory
+from tests.waiting import stays, until
 
 
 class FailedAgent(unittest.TestCase):
@@ -26,9 +27,7 @@ class FailedAgent(unittest.TestCase):
         terminal.SESSIONS[sess.sid] = sess
         with mock.patch.object(general.llm_mod, 'build_llm', return_value=brain), self.assertRaises(RuntimeError):
             sess.send_prompt('compare them')
-        for _ in range(40):                                  # the session ends off the failing thread
-            if not sess.alive: break
-            time.sleep(0.05)
+        until(lambda: not sess.alive, 2)                     # the session ends off the failing thread
         return sess
 
     def test_no_ai_ends_the_session_and_reads_failed_everywhere(self):
@@ -63,9 +62,7 @@ class FailedAgent(unittest.TestCase):
             sess = general.GeneralSession(self.s, self.tid)
         terminal.SESSIONS[sess.sid] = sess
         with mock.patch.object(general.llm_mod, 'build_llm', return_value=brain), self.assertRaises(requests.ReadTimeout): sess.send_prompt('sum it up')
-        for _ in range(40):
-            if not sess.alive: break
-            time.sleep(0.05)
+        until(lambda: not sess.alive, 2)
         line = funnel.agent_story(self.s, self.tid)['line']
         self.assertTrue(line.startswith("The AI didn't answer - trying again at "), line)
         self.assertNotRegex(line, r'ConnectionPool|northwind|443|\(API\)')
@@ -97,8 +94,7 @@ class FailedAgent(unittest.TestCase):
         def brain(system, user, **kw): raise RuntimeError('cancelled')
         with mock.patch.object(general.llm_mod, 'build_llm', return_value=brain), self.assertRaises(RuntimeError):
             sess.send_prompt('compare them', cancel=stop)
-        time.sleep(0.3)
-        self.assertTrue(sess.alive, 'the owner pressed stop - the conversation stays open')
+        self.assertTrue(stays(lambda: sess.alive, 0.3), 'the owner pressed stop - the conversation stays open')
 
 
 if __name__ == '__main__': unittest.main()
@@ -138,3 +134,85 @@ def test_a_spent_monthly_budget_is_said_as_itself_and_not_tried_again_by_the_clo
     spent = llm.BudgetSpent(llm.BUDGET_LINE.format(name='HIPAA AI'))
     assert general.provider_down(spent) == ''
     assert general.provider_down(agents.RateLimited('slow down')) == general.DOWN[0]      # ...a limit that resets is still waited out
+
+
+class ACardTurnIsSaidFromItsOwnCalls(unittest.TestCase):
+    """Walk 27, road C: an AI card's agent runs on Codex through the relay, and Codex ends a turn in its own words - any 500 as "We're currently
+    experiencing high demand", which the chat showed as the reason. The turn is said from what its card's calls came back as (relay.failure):
+    a gateway that is down is tried again on the one road, a budget used up or a refused request is said once and not tried again."""
+    HIGH = 'We’re currently experiencing high demand, which may cause temporary errors.'
+
+    def turn(self, status, body):
+        import json
+        from taskuary import acp, harness, relay
+        s = MemoryStore(); tid = Factory(s).task(title='Compare three payroll vendors on price', kind='general', status='in_progress')
+        cid = s.save_connector({'Type': 'hipaa_ai', 'Name': 'HIPAA AI', 'Secret': 'sk-card-0001', 'Active': 1,
+                                'ConfigJson': json.dumps({'base_url': 'https://gateway.example/v1', 'model': 'hydrogen'})}, 't')
+        class Said:
+            status_code, headers, content = status, {}, body
+            def close(self): pass
+        def codex(system, user, **kw):
+            "Codex on the card: its call goes through the relay, and the turn ends in Codex's own words for whatever came back."
+            with mock.patch('requests.request', lambda *a, **k: Said()):
+                relay.send(s, cid, 'POST', 'responses', '', {'content-type': 'application/json'}, b'{"model": "hydrogen", "input": "compare"}')
+            raise acp.ACPAgentError(self.HIGH)
+        with mock.patch.object(general, '_selected', return_value=(f'connector:{cid}', 'HIPAA AI (API)', 'hydrogen')):
+            sess = general.GeneralSession(s, tid)
+        terminal.SESSIONS[sess.sid] = sess
+        self.addCleanup(lambda: terminal.SESSIONS.pop(sess.sid, None))
+        # ...its agent on the card's harness CLI (harness.road: `cli:card-<id>`), the CLI itself the brain below
+        from taskuary import cliinstall
+        with mock.patch.object(harness, 'ON', True), mock.patch.object(cliinstall, 'find', lambda n: '/bin/codex'), \
+             mock.patch.object(general.llm_mod, 'build_llm', return_value=codex), self.assertRaises(acp.ACPAgentError):
+            self.assertEqual(sess.road(), f'cli:card-{cid}')
+            sess.send_prompt('compare them')
+        until(lambda: not sess.alive, 2)
+        return s, tid, funnel.agent_story(s, tid)['line']
+
+    def test_a_gateway_that_is_down_is_tried_again_and_never_said_as_high_demand(self):
+        s, tid, line = self.turn(503, b'{"error": {"message": "upstream unavailable"}}')
+        self.assertTrue(line.startswith("The AI didn't answer - trying again at "), line)
+        self.assertTrue(taskstate.retrying(s, tid))
+
+    def test_a_used_up_budget_is_said_as_that_and_not_tried_again(self):
+        s, tid, line = self.turn(422, b'{"error": {"message": "Budget has been exceeded! Current cost: 60.0, Max budget: 60.0", "type": "budget_exceeded"}}')
+        self.assertIn("HIPAA AI's monthly budget is used up", line); self.assertNotIn('demand', line)
+        self.assertFalse(taskstate.retrying(s, tid))
+
+    def test_a_cards_codex_that_will_not_start_names_the_card_and_its_update_and_the_task_waits_for_it(self):
+        """The owner's user, 2026-12-01: after an update every task on HIPAA AI failed in 3 s with "...codex.EXE isn't signed in on this machine
+        (Authentication required). Press Set it up on Connections -> AI CLI agents" - false for a card, whose sign-in is its key, and the wrong
+        place. Its Codex answered session/new before any call reached the relay: the card is named, with its Update, and the task waits."""
+        import json
+        from taskuary import agents, cliinstall, harness
+        s = MemoryStore(); tid = Factory(s).task(title='Compare three payroll vendors on price', kind='general', status='in_progress')
+        cid = s.save_connector({'Type': 'hipaa_ai', 'Name': 'HIPAA AI', 'Secret': 'sk-card-0001', 'Active': 1,
+                                'ConfigJson': json.dumps({'base_url': 'https://gateway.example/v1', 'model': 'hydrogen'})}, 't')
+        def codex(system, user, **kw):
+            with agents.run_context(s, tid):         # ...what _acp_open raises for codex-acp's own answer to session/new
+                raise agents.failure_of('/bin/codex', 'session/new: Authentication required', '/npm/codex-acp.cmd', card=cid)
+        with mock.patch.object(general, '_selected', return_value=(f'connector:{cid}', 'HIPAA AI (API)', 'hydrogen')):
+            sess = general.GeneralSession(s, tid)
+        terminal.SESSIONS[sess.sid] = sess
+        self.addCleanup(lambda: terminal.SESSIONS.pop(sess.sid, None)); self.addCleanup(harness._FAULT.clear); self.addCleanup(harness.WAITING.clear)
+        with mock.patch.object(harness, 'ON', True), mock.patch.object(cliinstall, 'find', lambda n: '/bin/codex'), \
+             mock.patch.object(general.llm_mod, 'build_llm', return_value=codex), self.assertRaises(harness.NotReady):
+            sess.send_prompt('compare them')
+        until(lambda: not sess.alive, 2)
+        line = funnel.agent_story(s, tid)['line']
+        self.assertIn("HIPAA AI's Codex could not start (Authentication required). Open HIPAA AI on Connections and press Update Codex", line)
+        self.assertNotIn('signed in', line); self.assertNotIn('AI CLI agents', line); self.assertNotIn('trying again at', line)
+        self.assertTrue(taskstate.retrying(s, tid)); self.assertEqual(harness.WAITING.get(tid), cid)
+        # ...it never lets go by the clock (rule 4), and his press on the card starts it at once (harness.ready_again)
+        for _ in range(len(general.RETRY_WAITS) + 2): general.queue_retry(s, tid, harness.not_ready(s, cid, 'Authentication required'), 'x')
+        self.assertTrue(taskstate.retrying(s, tid))
+        with mock.patch.object(harness, 'ON', True), mock.patch.object(cliinstall, 'find', lambda n: '/bin/codex'), \
+             mock.patch('taskuary.blackboard.drain_later') as drain:
+            self.assertTrue(harness.why_not(s, cid))                  # ...the start waits on the fault while the same Codex is there
+            harness.ready_again(s, 'codex')
+            self.assertEqual(harness.why_not(s, cid), ''); self.assertNotIn(tid, harness.WAITING); self.assertTrue(drain.called)
+
+    def test_a_refused_request_is_said_in_the_gateways_words_and_not_tried_again(self):
+        s, tid, line = self.turn(400, b'{"error": {"message": "/responses: Invalid model name passed in model=gpt-x", "type": "invalid_request_error"}}')
+        self.assertIn('HIPAA AI refused the request - it said: /responses: Invalid model name passed in model=gpt-x', line)
+        self.assertNotIn('demand', line); self.assertFalse(taskstate.retrying(s, tid))

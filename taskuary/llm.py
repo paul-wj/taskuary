@@ -16,6 +16,7 @@ import base64, contextvars, hashlib, json, mimetypes, re, requests
 from contextlib import contextmanager
 from pathlib import Path
 from time import sleep
+import time
 from typing import NamedTuple
 
 from . import aiusage, redact
@@ -28,33 +29,44 @@ from . import aiusage, redact
 # branches - the tenth is a row here, not a code change. Every one was verified to exist by an
 # unauthenticated POST returning 401/400 (a wrong path returns 404). base_url stays overridable
 # for the same reason ollama's is: a gateway in front of any of them still speaks this surface.
-# The model defaults are a starting point, not a promise - model names churn, the box overrides.
+# No model is named here (the owner, 2026-12-02: "never name models"): he picks one from what his provider lists (NO_MODEL).
+# HIPAA AI's names are the gateway's own aliases, not models (HIPAA_AI_LEVELS).
 HIPAA_AI_URL = ''           # the HIPAA AI gateway's OpenAI-compatible address (https://<gateway>/v1) - blank until it is deployed
 OPENAI_COMPATIBLE = {
-    'groq':       ('https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'),
-    'mistral':    ('https://api.mistral.ai/v1', 'mistral-small-latest'),
-    'together':   ('https://api.together.xyz/v1', 'meta-llama/Llama-3.3-70B-Instruct-Turbo'),
-    'cerebras':   ('https://api.cerebras.ai/v1', 'llama-3.3-70b'),
-    'xai':        ('https://api.x.ai/v1', 'grok-2-latest'),
-    'gemini':     ('https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-3.8-flash'),
-    'cohere':     ('https://api.cohere.ai/compatibility/v1', 'command-r-plus'),
-    'deepseek':   ('https://api.deepseek.com/v1', 'deepseek-chat'),
-    'perplexity': ('https://api.perplexity.ai', 'sonar'),
-    # (the owner, 2026-11-08: "all the ones that say coming soon just add them now") - each base and model read off the vendor's own
+    'groq':       ('https://api.groq.com/openai/v1', ''),
+    'mistral':    ('https://api.mistral.ai/v1', ''),
+    'together':   ('https://api.together.xyz/v1', ''),
+    'cerebras':   ('https://api.cerebras.ai/v1', ''),
+    'xai':        ('https://api.x.ai/v1', ''),
+    'gemini':     ('https://generativelanguage.googleapis.com/v1beta/openai', ''),
+    'cohere':     ('https://api.cohere.ai/compatibility/v1', ''),
+    'deepseek':   ('https://api.deepseek.com/v1', ''),
+    'perplexity': ('https://api.perplexity.ai', ''),
+    # (the owner, 2026-11-08: "all the ones that say coming soon just add them now") - each base read off the vendor's own
     # OpenAI-compatibility page that day, not probed: Fireworks' is /inference/v1 (the /v1 once probed was a 404), Bedrock's
     # is us-east-1's - another region is its base_url - and takes a Bedrock API key as the bearer
-    'fireworks_ai': ('https://api.fireworks.ai/inference/v1', 'accounts/fireworks/models/glm-5p3-flash'),
-    'nvidia_nim': ('https://integrate.api.nvidia.com/v1', 'meta/llama-3.3-70b-instruct'),
-    'sambanova':  ('https://api.sambanova.ai/v1', 'Meta-Llama-3.3-70B-Instruct'),
-    'deepinfra':  ('https://api.deepinfra.com/v1/openai', 'meta-llama/Llama-3.3-70B-Instruct-Turbo'),
-    'novita':     ('https://api.novita.ai/openai', 'meta-llama/llama-3.3-70b-instruct'),
-    'hyperbolic': ('https://api.hyperbolic.ai/inference/v1', 'glm-5.3-flash'),
-    'bedrock':    ('https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1', 'openai.gpt-oss-120b-1:0'),
+    'fireworks_ai': ('https://api.fireworks.ai/inference/v1', ''),
+    'nvidia_nim': ('https://integrate.api.nvidia.com/v1', ''),
+    'sambanova':  ('https://api.sambanova.ai/v1', ''),
+    'deepinfra':  ('https://api.deepinfra.com/v1/openai', ''),
+    # SubQ: its chat model on the OpenAI shape (docs.subq.ai, Chat Completions, preview); the same card also decides (decide.py)
+    'subq':       ('https://api.subq.ai/v1', ''),
+    'novita':     ('https://api.novita.ai/openai', ''),
+    'hyperbolic': ('https://api.hyperbolic.ai/inference/v1', ''),
+    'bedrock':    ('https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1', ''),
     # HIPAA AI: an organisation's own AI (Vertex behind its gateway), switched on with an ACCESS CODE - the person's own gateway
     # key, so usage is metered per person and one code is revoked alone (the owner, 2026-10-16). The app ships no key; the address
     # is the gateway's, filled in here once it is deployed (HIPAA_AI_URL), and `hipaa-ai` is the alias the gateway maps to its model.
     'hipaa_ai':   (HIPAA_AI_URL, 'hipaa-ai'),
 }
+# HIPAA AI HAS DEFAULTS (the owner, 2026-12-02: "hipaa ai should have a default and not claude"): the gateway is ours and serves its users
+# one alias per level - `hipaa-ai` for quick and normal work, `hipaa-ai-hard` for hard - so a blank pick on its card runs these, never a
+# model name. What he picks wins. HIPAA_AI_WORDS is how every surface says them.
+HIPAA_AI_LEVELS = {'quick': 'hipaa-ai', 'normal': 'hipaa-ai', 'hard': 'hipaa-ai-hard'}
+HIPAA_AI_WORDS = {'hipaa-ai': 'HIPAA AI quick', 'hipaa-ai-hard': 'HIPAA AI hard'}
+def level_default(t: str, level: str = 'normal') -> str:
+    "The model a blank pick on a card of type `t` runs at `level`: HIPAA AI's alias for it, else the provider row's (none)."
+    return HIPAA_AI_LEVELS[level] if t == 'hipaa_ai' else (OPENAI_COMPATIBLE.get(t) or ('', ''))[1]
 
 # THE GATEWAY ADDRESS IS THE CARD'S when the build ships none (HIPAA_AI_URL blank, as this public repo is): it comes with the access
 # code, so the card asks for it - the card that only asked for the code could never connect (the owner, 2026-10-20). Pasted as sent,
@@ -118,6 +130,7 @@ class OutOfRoom(NoAnswer): "The model spent its room thinking and wrote nothing:
 
 def words(model: str) -> str:
     "A model id as a person says it: 'vertex_ai/claude-sonnet-5-5@2026' -> 'Claude Sonnet 5.5', 'gemini-2.5-pro' -> 'Gemini 2.5 Pro'."
+    if (h := HIPAA_AI_WORDS.get(str(model or '').split('@')[0])): return h
     out = []
     for w in re.split(r'[-_ ]+', str(model or '').rsplit('/', 1)[-1].split('@')[0]):
         if not w: continue
@@ -126,12 +139,28 @@ def words(model: str) -> str:
     return ' '.join(out) or str(model or '')
 
 
+def _model_id(m: str) -> str:
+    "A model id with its provider, its pinned version and its date stamp off: 'vertex_ai/claude-sonnet-5-5@2026' and 'claude-sonnet-5-5-20261001' are one."
+    return re.sub(r'[-_]?(\d{4}-?\d{2}-?\d{2}|latest)$', '', str(m or '').strip().lower().rsplit('/', 1)[-1].split('@')[0])
+
+
 def fell_back(asked: str, answered: str, headers=None) -> bool:
-    "Did another model answer than the one asked for? LiteLLM's own count where it sent one; else the two ids' families differ."
+    """Did another model answer than the one asked for? LiteLLM's own count where it sent one; else the answer's own `model` names another
+    model than a model asked by its name (the HIPAA walk, 2026-12-04: gemini-4-neon asked, gemini-4-hydrogen answered - one family, another
+    model). An alias the gateway resolves (no family in it) is answered by whichever model it names: only the count says that one fell back."""
     n = str((headers or {}).get('x-litellm-attempted-fallbacks') or '').strip()
     if n.isdigit(): return int(n) > 0
-    a, b = _FAMILY.search(str(asked or '')), _FAMILY.search(str(answered or ''))
-    return bool(a and b and a[0].lower() != b[0].lower())
+    a, b = _model_id(asked), _model_id(answered)
+    return bool(_FAMILY.search(a) and _FAMILY.search(b) and a != b and not a.startswith(b + '-') and not b.startswith(a + '-'))
+
+
+def took_line(usual: str, answered: str) -> str:
+    """The working line's words for a step another model took (aiusage.pace): "Neon did not answer - Hydrogen took this step" - the two models
+    by what tells them apart, the words they share left out."""
+    u, a = words(usual).split(), words(answered).split()
+    n = next((i for i, (x, y) in enumerate(zip(u, a)) if x != y), min(len(u), len(a)))
+    u, a = (u[n:], a[n:]) if u[n:] and a[n:] else (u, a)
+    return f"{' '.join(u)} did not answer - {' '.join(a)} took this step"
 
 
 def fallback_line(asked: str, answered: str) -> str:
@@ -154,6 +183,20 @@ def hearing():
     finally: _FELL.reset(tok)
 
 
+# A QUESTION ASKED ONLY TO SEE WHETHER A MODEL ANSWERS WAITS SO LONG, NO LONGER (walk 36: a connect waited out a strong model's whole 180 s read
+# timeout while the quick one had answered in a second): inside `waiting_at_most`, a call's read gives up after `secs`
+_WAIT = contextvars.ContextVar('tq_llm_wait', default=None)
+@contextmanager
+def waiting_at_most(secs: float):
+    tok = _WAIT.set(secs)
+    try: yield
+    finally: _WAIT.reset(tok)
+def _capped(timeout):
+    "`timeout` with its read cut to the wait `waiting_at_most` set, where one is."
+    if (w := _WAIT.get()) is None: return timeout
+    return (timeout[0], min(timeout[1], w)) if isinstance(timeout, tuple) else min(timeout, w)
+
+
 def refused(t: str, r, url: str, model: str) -> Exception:
     "The error a refused call raises: a quota in plain words with the way on (QuotaSpent), else the provider's own."
     if r.status_code == 429:
@@ -164,6 +207,24 @@ def refused(t: str, r, url: str, model: str) -> Exception:
     # error 401 at https://... {"error": ...}" where "the key was turned down" was meant)
     e.status_code = r.status_code
     return e
+
+
+def refusal(t: str, r, url: str, model: str) -> Exception:
+    "What an endpoint's refused answer (status >= 400) is, typed: a spent budget (BudgetSpent), else refused's - read the same on every road."
+    return BudgetSpent(BUDGET_LINE.format(name=card_name(t))) if budget_spent(r) else refused(t, r, url, model)
+
+
+def rest(store, pick: str, e: Exception = None) -> None:
+    """What one call's outcome means for the card's rest (brainroute), on every road that calls it - a one-shot call (_Cooling) and the
+    harness's own calls through the relay: spent, over a limit with its time, out of reach, or - e None - answered, so any rest is over."""
+    from . import brainroute
+    from datetime import datetime, timedelta
+    if e is None: return brainroute.unspend(store, pick)
+    if isinstance(e, BudgetSpent): brainroute.spend(store, pick, str(e), e.until)
+    elif getattr(e, 'until', None): brainroute.cool(store, pick, e.until)
+    # ...and one whose address did not answer rests a few minutes too: the router hands its calls to the next ready AI meanwhile
+    elif isinstance(e, requests.ConnectionError):
+        brainroute.spend(store, pick, str(e), datetime.now() + timedelta(seconds=brainroute.UNREACHED_REST), brainroute.UNREACHED)
 
 
 def budget_said(text) -> str:
@@ -215,10 +276,20 @@ def gateway_problem(cfg: dict, key: str) -> str:
     if not base: return GATEWAY_MISSING
     try: r = requests.get(f'{base}/models', headers={'Authorization': f'Bearer {key}'}, timeout=GATEWAY_WAIT, allow_redirects=False)
     except requests.RequestException: return GATEWAY_SILENT
+    body = _json(r)
+    # ...ITS OWN ERROR, READ FROM ITS STATUS AND ITS ERROR'S TYPE (walk 36: a 422 budget_exceeded was told to a new owner as "That address answered
+    # with a web page"): only an answer that is no JSON at all is the wrong address
+    err = (body or {}).get('error') if isinstance((body or {}).get('error'), dict) else {}
+    if str(err.get('type') or '') == 'budget_exceeded': return BUDGET_LINE.format(name=card_name('hipaa_ai')) + '.'
     if r.status_code >= 500: return GATEWAY_FAULT
-    if (body := _json(r)) is None: return GATEWAY_NOT_GATEWAY
+    if body is None: return GATEWAY_NOT_GATEWAY
     if r.status_code in (401, 403): return GATEWAY_CODE
-    return '' if r.status_code == 200 and isinstance(body.get('data'), list) else GATEWAY_NOT_GATEWAY
+    if r.status_code == 200: return '' if isinstance(body.get('data'), list) else GATEWAY_NOT_GATEWAY
+    if r.status_code == 429: return 'The gateway asked for fewer requests at once (429) - try again in a minute.'
+    if not err: return GATEWAY_NOT_GATEWAY                  # ...no error object of a gateway's own: some other JSON service at that address
+    said = ' '.join(str(err.get('message') or '').split())[:200]
+    return f"The gateway turned the request down ({r.status_code}{', ' + str(err['type']) if err.get('type') else ''})" + \
+        (f': {said}' if said else '') + ' - ask whoever sent your access code.'
 
 
 def _json(r):
@@ -291,18 +362,16 @@ def readable_images(store, message_ids, cap: int = VISION_MAX) -> list:
 # needs room - and on a reasoning model a small budget is spent thinking and the visible
 # answer comes back EMPTY, which is how reports ended up filing raw data with no summary.
 MAX_TOKENS = 400
-# the newest Flash on Google's Agent Platform: 2.5 Flash retires there on 2026-10-20 (the owner, 2026-10-15: "use the latest flash")
-VERTEX_DEFAULT = 'gemini-3.8-flash'
-# What a blank model box runs per AI connection, read by make_llm and said by the AI cards (aidefaults) - ONE table. The cards
-# kept a copy, and it drifted: it said Vertex ran 'google/gemini-3.8-flash' while it ran this (the router, 2026-10-25).
-PROVIDER_DEFAULT = {'anthropic': 'claude-opus-5', 'openai': 'gpt-4o-mini', 'openrouter': 'openrouter/auto', 'meta': 'muse-spark-1.2',
-                    'vertex_ai': VERTEX_DEFAULT}
-# ...and its QUICK work - triage, ranking, memory, summaries - where the box is blank too, as a CLI's quick work runs on its light model
-# (LIGHT_DEFAULT): a blank Anthropic card read every mail on Opus (the readiness review, 2026-11-14). A provider not here thinks less instead.
-PROVIDER_LIGHT = {'anthropic': 'claude-haiku-5-5'}
-def light_of(kind: str, config: dict) -> str:
-    "The model an AI card's quick work runs on: its own quick box, else its provider's light model while its model box is blank, else ''."
-    return str(config.get('light_model') or '').strip() or ('' if str(config.get('model') or '').strip() else PROVIDER_LIGHT.get(kind, ''))
+# A BLANK MODEL BOX ON A PROVIDER THAT NEEDS ONE IS NO MODEL (the owner, 2026-12-02: "never name models .. just ask user to set it based on
+# what they have available"): setup asks him from his provider's own list, and a call on a card with none says so, never a guessed name.
+NO_MODEL = 'no model is chosen on its card - pick one of the models it lists under Connections'
+def named(cfg: dict, t: str = '') -> str:
+    "The model a card's box names - HIPAA AI's gateway alias where its box is blank - else NO_MODEL is raised."
+    if m := str((cfg or {}).get('model') or '').strip() or level_default(t): return m
+    raise RuntimeError(NO_MODEL)
+def needs_model(t: str) -> bool:
+    "Does an AI card of this type need its model named? Not HIPAA AI (its gateway's alias), ChatGPT (its plan's first), Azure (the deployment)."
+    return t in AI_TYPES and not (OPENAI_COMPATIBLE.get(t) or ('', ''))[1] and t not in ('chatgpt', 'azure_openai', 'typesafe')
 # AN ANSWER CUT OFF BY THE LIMIT IS ASKED AGAIN WITH ROOM. A thinking model (Gemini 2.5+, the reasoning GPTs) spends its token budget
 # thinking before it writes, so a 400-token triage came back with no message at all - read as a refused format, then as an error with
 # no reason, and a connected Vertex AI sorted no mail (2026-10-15). Once more with this much room; empty after that says so.
@@ -310,7 +379,7 @@ ROOM = 8000
 # ...and an answer CUT SHORT by its thinking is no answer either: the HIPAA AI gateway's Gemini spent 360 of the Assistant's 380 tokens
 # reasoning and handed back 16 words with finish_reason 'length' - "Tell me what you'd like the routine to do-what", a CALL cut at
 # `{"params` - and the chat showed the stub (the owner, 2026-11-09). A route seen thinking is asked with ROOM from then on.
-# ...and a card whose own search came back empty or refused is not asked again: a HIPAA AI Hydrogen spent ~35 s on each search that
+# ...and a card whose own search came back empty or refused is not asked again: a HIPAA AI card's model spent ~35 s on each search that
 # returned nothing before the results page was read (the owner, 2026-11-20: "it should be a quick tool call")
 _NO_SEARCH = set()
 _THINKS = set()            # (type, endpoint, model) whose answers were seen cut by reasoning tokens
@@ -346,10 +415,10 @@ class _Empty(Exception):
     """A 200 with no answer in it - why, in the provider's own word (finish_reason)."""
 
 
-# The model a CLI runs its light jobs on when nobody named one - triage, drafts, summaries - and the Assistant's, one
-# tier up: on haiku it broke its own contract in the 2026-09-24 chat audit ("I don't have the lookup tools"), sonnet held.
-LIGHT_DEFAULT = {'claude': 'haiku', 'codex': 'effort:low', 'gemini': VERTEX_DEFAULT}       # the newest Flash, as Vertex's
-ASSISTANT_DEFAULT = {'claude': 'sonnet', 'codex': 'effort:medium', 'gemini': VERTEX_DEFAULT}
+# The EFFORT a CLI runs its light jobs at when nobody named a model - triage, drafts, summaries - and the Assistant's, one step up. No
+# model is named: a blank box is the CLI's own default model (the owner, 2026-12-02: "never name models").
+LIGHT_DEFAULT = {'codex': 'effort:low'}
+ASSISTANT_DEFAULT = {'codex': 'effort:medium'}
 # ...and its EFFORT when the pick names none: a turn is a short answer, and sonnet's own default is high - a plain
 # "next" on the phone waited on a model thinking hard about nothing (the owner, 2026-09-25: "change assistant to
 # effort level of low so it goes faster"). Codex's is already in ASSISTANT_DEFAULT as its gear.
@@ -425,6 +494,8 @@ def make_cli_llm(store, agent_name: str, model: str = None, cwd: str = None, tra
         generation = skillstate.get(store, 'generation', int(extra_env['TASKUARY_SKILL_GENERATION']))
         if not generation or generation.get('task_id') != task_id: raise ValueError('Skill workspace does not belong to this task')
         cwd = str(skillpackages.draft_dir(generation['id']).parent)
+    # An agent's general chat needs its card tool even when it is marked as research/read-only.
+    chat = str(keep or '').startswith('general:') and str(task_id or '').isdigit()
     if not no_hands and cwd: prof['cwd'] = cwd
     elif not no_hands and cli_tools:
         # An owner-requested setup walkthrough needs the CLI's browser tool, but it still has no
@@ -447,6 +518,12 @@ def make_cli_llm(store, agent_name: str, model: str = None, cwd: str = None, tra
         scratch = reads['folder'] if reads else config.home() / 'scratch'
         scratch.mkdir(parents=True, exist_ok=True)
         prof['cwd'] = cwd or str(scratch)
+        # ...and AN AGENT'S CHAT SET TO LOOK THINGS UP ONLY keeps its one card tool (agenttools.card_argv; the owner, 2026-12-03: "All cards
+        # should work the same") on its task's own token - never the classifier, whose message is its prompt
+        if chat:
+            from . import agenttools, terminal
+            prof['args'] = agenttools.card_argv(hub_agents.cli_of(prof, agent_name), task_id, prof['args'])
+            extra_env = terminal.stranger_env({**terminal.session_env(agent_name, task_id), **(extra_env or {})}, task_id)
     # The ACP road is for the general agent's tool-using runs only. `no_hands` is exactly the
     # classifier - triage and the drafter, one verdict with every tool off - and it keeps argv.
     # WHO WROTE THE TASK decides the flags (origin.py), here as in a pane: a stranger's run has the CLI's own reviewer, its
@@ -470,7 +547,10 @@ def make_cli_llm(store, agent_name: str, model: str = None, cwd: str = None, tra
             from . import agenttools                    # ...and the owner's harmless tools, Remind me's among them (agenttools.STRANGER_TOOLS)
             prof['args'] = agenttools.insert(['', *prof['args']], agenttools.stranger_args(hub_agents.cli_of(prof, agent_name), task_id, prof['args']))[1:]
             prof['acp_ok'] = False      # the reviewer rides argv; ACP's own permission answer allows everything
-        elif stranger_mode == 'look': prof['args'], prof['acp_ok'] = clis.readonly_args(c, args), False     # its floor is argv's too
+        elif stranger_mode == 'look':                                  # its floor is argv's too, and its card tool rides it (agenttools.card_argv)
+            from . import agenttools                                   # ...an agent's chat only: a headless research run gets no tools at all
+            floor = clis.readonly_args(c, args)
+            prof['args'], prof['acp_ok'] = (agenttools.card_argv(hub_agents.cli_of(prof, agent_name), task_id, floor) if chat else floor), False
         if stranger_mode in ('auto', 'look'):
             prof['strict_env'], prof['cwd'] = True, sd
             # ...and its token is bound to this task, never the shared one a caller's session env carried (R28)
@@ -484,24 +564,22 @@ def make_cli_llm(store, agent_name: str, model: str = None, cwd: str = None, tra
     # and its only way to act alone is the bypass) works on the held road, its look and its hands alike (the owner, 2026-11-16: Codex quick
     # work listed his Documents folder without asking): over ACP every read outside the task asks and every gated act holds (gate), and
     # where that road cannot start nothing runs on the command line instead (agents.run_cli, `held_only`)
-    from . import clis as clis_mod
-    if task_id and keep and stranger_mode not in ('auto', 'look') and not clis_mod.confines(prof['cmd']) and clis_mod.acp_adapter(prof['cmd']):
-        prof['acp_ok'] = prof['held_only'] = True
+    # ...AND ONE WHOSE TOOLS OF OURS COME ONLY OVER ACP (agenttools.acp_servers): its command line would run it told of tools it does not have
+    from . import clis as clis_mod, agenttools
+    held = not clis_mod.confines(prof['cmd']) and clis_mod.acp_adapter(prof['cmd']) or agenttools.acp_only(hub_agents.cli_of(prof, agent_name))
+    if task_id and keep and stranger_mode not in ('auto', 'look') and held: prof['acp_ok'] = prof['held_only'] = True
     if extra_args:
         from .clis import preset_args
         prof['args'] = list(prof.get('args') or preset_args(prof['cmd']) or ['-p']) + list(extra_args)
-    # a trusted run with hands gets Taskuary's own tools and loses the owner's send tools, as a pane does (agenttools.session_args)
-    if task_id and not no_hands and stranger_mode not in ('auto', 'look'):
-        from .clis import preset_args
-        from . import agenttools
-        args = list(prof.get('args') or preset_args(prof['cmd']) or ['-p'])
-        prof['args'] = agenttools.insert(['', *args], agenttools.session_args(store, hub_agents.cli_of(prof, agent_name), task_id, args))[1:]
     # ...and a general chat with a browser gets the browser hold as its own hook (hooks.browser_settings): only Claude's hook can refuse
     # a call (browsergate.HOLDS), and a stranger's run already carries its one --settings file
     # ...and A GENERAL TASK'S CLAUDE READS NONE OF THE OWNER'S OWN SETUP (hooks.general_settings): no user settings, plugins or MCP
     # servers but Taskuary's, their own CLAUDE.md left out. A coding task keeps it all - it works in their code, as they would
     trusted = task_id and not no_hands and stranger_mode not in ('auto', 'look')
     cli = hub_agents.cli_of(prof, agent_name)
+    if trusted:
+        from .clis import preset_args
+        prof['args'] = list(prof.get('args') or preset_args(prof['cmd']) or ['-p'])
     if trusted and cli == 'claude' and _general(store, task_id) and hub_agents.cli_has_flag(prof['cmd'], '--setting-sources'):
         from . import hooks
         if (f := hooks.general_settings(task_id, hold_sid or '')):
@@ -509,6 +587,16 @@ def make_cli_llm(store, agent_name: str, model: str = None, cwd: str = None, tra
     elif hold_sid and trusted and cli in HOLDS_CLI:
         from . import hooks
         if (f := hooks.browser_settings(hold_sid)): prof['args'] = list(prof.get('args') or []) + ['--settings', f]
+    # a trusted run with hands gets Taskuary's own tools, and the owner's send tools are his cards where its settings above carry the gate - else
+    # they are left out, as a pane's are (agenttools.session_args)
+    if trusted:
+        from . import agenttools
+        args = prof['args']
+        prof['args'] = agenttools.insert(['', *args], agenttools.session_args(store, cli, task_id, args))[1:]
+        # ...and A GENERAL TASK'S AGENT ON A CARD'S CODEX IS NOT CODEX'S CODING PERSONA (harness.general_args)
+        if cli == 'codex' and prof.get('card') and _general(store, task_id):
+            from . import harness
+            prof['args'] = agenttools.insert(['', *prof['args']], harness.general_args())[1:]
     # WHICH GEAR this job rides. Session work - coding and general alike - takes the MAIN model;
     # the light gear is for the one-message jobs (triage, drafts, summaries, the digest). A
     # general worker session used to fall through to light whenever no main model was set, so
@@ -647,8 +735,8 @@ def build_llm(store, pick=None, model=None, trace=None, cancel=None, resume=None
     brain = aiusage.metered(store, rid, brain)       # what each call used - model, tokens, time - on this route row
     # Auto mode: a one-shot job whose answer comes back unreadable or unsure may ask a strong model ONCE (brainroute.step_up)
     if brain and r.escalate:
-        brain = _StepUp(brain, lambda why: brainroute.step_up(store, r, rid, task_id, why, lambda p: _scrub(_build_llm(
-            store, p, None, trace, cancel, None, cli_tools, extra_env, research, fallback_user, 'strong', None, task_id, backups=[]))))
+        brain = _StepUp(brain, lambda why: brainroute.step_up(store, r, rid, task_id, why, lambda p, m: _scrub(_build_llm(
+            store, p, m or None, trace, cancel, None, cli_tools, extra_env, research, fallback_user, 'strong', None, task_id, backups=[]))))
     return _Scrubbed(brain) if brain else brain
 
 
@@ -751,15 +839,8 @@ class _Cooling:
         if (line := brainroute.spent(self._store, self._pick)): raise BudgetSpent(line)
         try:
             with hearing() as box: out = f(*a, **kw)
-        except Exception as e:
-            if isinstance(e, BudgetSpent): brainroute.spend(self._store, self._pick, str(e), e.until)
-            elif getattr(e, 'until', None): brainroute.cool(self._store, self._pick, e.until)
-            # ...and one whose address did not answer rests a few minutes too: the router hands its calls to the next ready AI meanwhile
-            elif isinstance(e, requests.ConnectionError):
-                from datetime import datetime, timedelta
-                brainroute.spend(self._store, self._pick, str(e), datetime.now() + timedelta(seconds=brainroute.UNREACHED_REST), brainroute.UNREACHED)
-            raise
-        brainroute.unspend(self._store, self._pick)
+        except Exception as e: rest(self._store, self._pick, e); raise
+        rest(self._store, self._pick)
         brainroute.heard(self._store, self._pick, box)
         from . import agents
         agents.answered(self._store, self._pick)
@@ -799,9 +880,11 @@ def _build_llm(store, pick=None, model=None, trace=None, cancel=None, resume=Non
     settings = store.get_settings()
     primary = effective_pick(store, pick if pick is not None else settings.get('triage_ai') or '')   # blank = the default brain
     # the route's chain (brainroute.Route.chain) is the one list a failover walks; read here only for a caller that has none
-    if backups is None: backups = [x.strip() for x in str(settings.get('triage_backup_ai') or '').split(',') if x.strip()]
+    if backups is None:
+        from .brainroute import GEAR_LEVEL, backups as level_backups
+        backups = level_backups(store, GEAR_LEVEL.get(gear, 'normal'))
     # This dedupe SURVIVES the role/brain split, unlike its twin in agent_chain. A session's chain
-    # is of brains now, so that one went; but `triage_ai` and `triage_backup_ai` still spell a
+    # is of brains now, so that one went; but `triage_ai` and a level's backups still spell a
     # brain as `cli:<agent>` - the classifier is built from an agent ROW (make_cli_llm) - so two
     # settings can still name two profiles backed by one executable, and trying claude twice is
     # not failover: it repeats the same paid failure. It can go when the brain settings name
@@ -821,11 +904,20 @@ def _build_llm(store, pick=None, model=None, trace=None, cancel=None, resume=Non
             picks.append(candidate); identities.add(identity)
 
     from . import origin as origin_mod, harness
+    # AN AGENT'S TURN - a task's (`general:`) or the Assistant's chat (`dock:`) - on an AI card runs on that card's harness, its backups' too (a
+    # backup starts no conversation of its own, so it carries none of `keep`): never the card's endpoint directly (the owner, 2026-12-01)
+    agent = str(keep or '').startswith(('general:', 'dock:'))
 
     def one(candidate, first=False):
         # the conversation - its resume id and its live process - belongs to the FIRST brain only; a failover
         # brain starts its own
         chosen_model, chosen_resume, chosen_keep = (model, resume, keep) if first else (None, None, None)
+        # ...AN AI CARD'S AGENT RUNS ON ITS HARNESS OR WAITS FOR IT (harness.ensure): never on the card's endpoint directly
+        if candidate.startswith('cli:') or agent:
+            try: harness.ensure(store, candidate)
+            except harness.NotReady:
+                if first: raise
+                return None
         if candidate.startswith('cli:'):
             try:
                 return _Cooling(store, candidate, make_cli_llm(store, candidate[4:], chosen_model, trace=trace, cancel=cancel,
@@ -840,7 +932,7 @@ def _build_llm(store, pick=None, model=None, trace=None, cancel=None, resume=Non
                 if first: raise
                 return None
         # AN API CARD'S AGENT WORK RUNS ON ITS HARNESS CLI (harness.py): the Codex road, pointed at the card - its gear in the card's own models
-        if str(chosen_keep or '').startswith('general:') and (to := harness.road(store, candidate)) != candidate:
+        if agent and (to := harness.road(store, candidate)) != candidate:
             return _Cooling(store, candidate, make_cli_llm(
                 store, to[4:], harness.spell(store, to, chosen_model) or None, trace=trace, cancel=cancel, resume=chosen_resume, cli_tools=cli_tools,
                 extra_env=extra_env, research=research, gear=gear, keep=chosen_keep, task_id=task_id, hold_sid=hold_sid))
@@ -854,11 +946,14 @@ def _build_llm(store, pick=None, model=None, trace=None, cancel=None, resume=Non
             if c['Type'] in AI_TYPES and ready and selected:
                 full = store.get_connector(c['ConnectorId'], with_secret=True)
                 config = {**json.loads(full.get('ConfigJson') or '{}'), '_cid': full['ConnectorId']}   # a rotated sign-in token is saved back to its card
-                # an API key's strong and light gears are the card's own strong_model / light_model, swapped in for the call (blank:
-                # no such tier) - into the box its requests name, Azure's deployment (firstrun.TIER_BOX)
-                box, tier = ('deployment' if full['Type'] == 'azure_openai' else 'model'), {'strong': 'strong_model', 'light': 'light_model'}.get(gear)
-                if tier and not chosen_model and str(config.get(tier) or '').strip(): config = {**config, box: str(config[tier]).strip()}
-                # ...and the light gear THINKS LITTLE where its box names no effort: a gateway's Flash, thinking as it would, took up to 169 s
+                # an API key's light gear is the card's own light_model, swapped in for the call (blank: no such tier) - into the box its
+                # requests name, Azure's deployment (firstrun.TIER_BOX). One the card no longer lists is not asked for: that work runs on
+                # the card's own model, never a failed call (Settings says it is not available). Hard work's model comes named (brainroute)
+                box, tier = ('deployment' if full['Type'] == 'azure_openai' else 'model'), {'light': 'light_model'}.get(gear)
+                if tier and not chosen_model and (want_m := str(config.get(tier) or '').strip()) and listed(store, full['ConnectorId'], want_m):
+                    config = {**config, box: want_m}
+                elif tier and not chosen_model and want_m: config = {k: v for k, v in config.items() if k != tier}
+                # ...and the light gear THINKS LITTLE where its box names no effort: a gateway's quick model, thinking as it would, took up to 169 s
                 # to sort one mail (the owner, 2026-11-20: "it can't be 169 seconds, that's broken")
                 if gear == 'light' and not chosen_model and str(config.get('light_model') or '').strip() and full['Type'] in EFFORT_TAKERS                         and not split_effort(config[box])[1]: config = {**config, box: f"{config[box]}@low"}
                 if chosen_model: config = {**config, 'model': chosen_model}
@@ -1086,7 +1181,7 @@ def post_retrying(url, headers, body, timeout):
     last = None
     for attempt in range(RETRY_TRIES):
         if attempt: sleep(retry_wait(last, attempt))
-        try: r = requests.post(url, headers=headers, json=body, timeout=timeout)
+        try: r = requests.post(url, headers=headers, json=body, timeout=_capped(timeout))
         # an answer that is slow is not a blip: asking again queues the same work, and tripled the wait (2026-10-16)
         except requests.ReadTimeout: raise
         except requests.RequestException as e: last = e; continue
@@ -1151,13 +1246,50 @@ def list_models(t, cfg: dict, key: str) -> list:
 def info_models(t, cfg: dict, key: str, has) -> list:
     """The models an OpenAI-compatible endpoint serves whose own model list says `has(model_info)` (a LiteLLM gateway's /model/info) -
     never read off a model's name. [] for an endpoint that keeps no such list or answers nothing."""
+    return sorted({m['model_name'] for m in _model_rows(t, cfg, key) if m.get('model_name') and has(m.get('model_info') or {})})
+
+
+def _model_rows(t, cfg: dict, key: str) -> list:
+    "What an OpenAI-compatible endpoint's own model list says of each model (a LiteLLM gateway's /model/info) - [] where it keeps none."
     if t not in OPENAI_COMPATIBLE: return []
     try:
         r = requests.get(f'{compat_base(t, cfg)}/model/info', headers={'Authorization': f'Bearer {key}'} if key else {},
                          timeout=GATEWAY_WAIT if t == 'hipaa_ai' else 15, allow_redirects=False)
         rows = (_json(r) or {}).get('data') if r.status_code == 200 else None
     except Exception: return []
-    return sorted({m['model_name'] for m in rows or () if isinstance(m, dict) and m.get('model_name') and has(m.get('model_info') or {})})
+    return [m for m in rows or () if isinstance(m, dict)]
+
+
+# WHAT A MODEL COSTS, AS ITS GATEWAY PUBLISHES IT (walk 29: a streamed answer carries no x-litellm-response-cost, so 73 of a card's calls kept no
+# cost and its line read $0.05): each model's price per token from /model/info, read once per card per MODELS_TTL - never a model call
+_price_cache: dict = {}
+def prices(store, cid: int) -> dict:
+    "{model: (input, cached input, output) dollars per token} card `cid`'s endpoint publishes - {} where it publishes none."
+    import time
+    from .aiusage import _usd
+    hit = _price_cache.get(int(cid))
+    if hit and time.time() - hit[0] < MODELS_TTL: return hit[1]
+    full = store.get_connector(int(cid), with_secret=True) or {}
+    try: conf = json.loads(full.get('ConfigJson') or '{}')
+    except ValueError: conf = {}
+    out = {}
+    for m in _model_rows(full.get('Type'), conf, full.get('Secret') or '') if full else ():
+        i = m.get('model_info') or {}
+        p_in, p_out = _usd(i.get('input_cost_per_token')), _usd(i.get('output_cost_per_token'))
+        if m.get('model_name') and p_in is not None and p_out is not None:
+            out[m['model_name']] = (p_in, _usd(i.get('cache_read_input_token_cost')) or p_in, p_out)
+    _price_cache[int(cid)] = (time.time(), out)
+    return out
+
+
+def priced(store, cid: int, model: str, usage: dict):
+    """What one call of card `cid` cost, from its own token counts (a Responses or chat answer's `usage`) and its model's published price -
+    None where either is missing."""
+    if not isinstance(usage, dict) or not (p := prices(store, cid).get(str(model or ''))): return None
+    n = lambda *ks: next((int(v) for k in ks if isinstance(v := usage.get(k), (int, float))), 0)
+    det = usage.get('input_tokens_details') or usage.get('prompt_tokens_details') or {}
+    i, o, c = n('input_tokens', 'prompt_tokens'), n('output_tokens', 'completion_tokens'), int((det if isinstance(det, dict) else {}).get('cached_tokens') or 0)
+    return max(i - c, 0) * p[0] + min(c, i) * p[1] + o * p[2]
 
 
 def image_models(t, cfg: dict, key: str) -> list: return info_models(t, cfg, key, lambda i: i.get('mode') == 'image_generation')
@@ -1167,23 +1299,90 @@ def audio_models(t, cfg: dict, key: str) -> list: return info_models(t, cfg, key
 MODELS_TTL, _models_cache = 600, {}      # a provider's list, per connector, for ten minutes - a cache, not a setting
 
 
+# WHAT THE CARD'S OWN ACCESS CODE HAS SPENT, ON ITS CARD (the owner, 2026-11-29: "yes show spend on the card" - a walk's code ran into its cap
+# and nothing on the card had said it was near): what a LiteLLM gateway's /key/info says of the key the card holds. Never read on a request
+# that waits: the card list reads what is kept, and a stale entry is read again behind it, at most once per MODELS_TTL
+_spend_cache: dict = {}
+
+
+def _cash(v) -> str: return f'${float(v):,.2f}'
+
+
+def spend_said(info: dict) -> str:
+    "One line for the card from a /key/info `info` - '' where it states no spend."
+    if not isinstance(info, dict) or info.get('spend') is None: return ''
+    cap, at = info.get('max_budget'), str(info.get('budget_reset_at') or '')[:10]
+    return f"Spent {_cash(info['spend'])}" + (f" of {_cash(cap)}" if cap else '') + (f" - resets {at}" if cap and at else '')
+
+
+def _read_spend(cid: int, t: str, cfg: dict, key: str, store=None):
+    try:
+        r = requests.get(f'{compat_base(t, cfg)}/key/info', headers={'Authorization': f'Bearer {key}'}, timeout=15, allow_redirects=False)
+        said = spend_said((_json(r) or {}).get('info')) if r.status_code == 200 else ''
+    except Exception: said = ''
+    # ...A GATEWAY THAT KEEPS ITS KEY'S TOTAL FROM IT (walk 28: /key/info is 403 to a virtual key, so the card said nothing and a cap could
+    # still surprise him): what its own answers said each call cost, as Taskuary kept it - the relay's calls and the card's one-shot ones
+    if not said and store is not None:
+        try: said = counted(store, cid)
+        except Exception: said = ''
+    _spend_cache[cid] = (time.time(), said)
+
+
+SPENT = 'relay_spend:{}'                # setting: {"usd": what card N's relay calls cost, "since": the first one's day, "unpriced": calls with no price}
+def counted(store, cid: int) -> str:
+    """'Spent $x here since <day>' - what card `cid`'s calls cost, by Taskuary's own records - '' where none said a cost. Calls nothing could
+    price are said as such, never left out of a total that then reads as all of it."""
+    try: kept = json.loads(store.get_setting(SPENT.format(int(cid))) or '{}') or {}
+    except ValueError: kept = {}
+    row = store._one("SELECT SUM(Cost) AS usd, MIN(At) AS since FROM brainroute WHERE Cost IS NOT NULL AND Pick IN (?, ?)",
+                     (f'connector:{int(cid)}', f'cli:card-{int(cid)}')) or {}
+    usd, blind = float(kept.get('usd') or 0) + float(row.get('usd') or 0), int(kept.get('unpriced') or 0)
+    since = min(filter(None, (str(kept.get('since') or ''), str(row.get('since') or '')[:10])), default='')
+    from .timewords import plural; calls = plural(blind, 'call')
+    if blind and usd > 0: return f'Spent over {_cash(usd)} here since {since} - {calls} came with no price'
+    if blind: return f'{calls} here since {since} - the AI gives no price for them'
+    return f'Spent {_cash(usd)} here since {since}' if usd > 0 else ''
+
+
+def spend_line(store, c: dict) -> str:
+    "The kept line for AI card `c` ('' until read, or where its endpoint keeps no spend); a stale one is read again on its own thread."
+    import threading
+    cid, hit = int(c['ConnectorId']), _spend_cache.get(int(c['ConnectorId']))
+    if c.get('Type') in OPENAI_COMPATIBLE and c.get('Active') and (hit is None or time.time() - hit[0] >= MODELS_TTL):
+        _spend_cache[cid] = (time.time(), hit[1] if hit else '')            # ...one read in flight at a time
+        full = store.get_connector(cid, with_secret=True) or {}
+        try: conf = json.loads(full.get('ConfigJson') or '{}')
+        except ValueError: conf = {}
+        if full.get('Secret'): threading.Thread(target=_read_spend, args=(cid, full['Type'], conf, full['Secret'], store), daemon=True).start()
+    return hit[1] if hit else ''
+
+
 def connector_models(store, cid: int) -> dict | None:
     """{'models': [...]} this connector's own key can call, cached; a failed read is {'models': [], 'error': ...} so every picker
     falls back to its typed box. None for no such AI connector. The one list the AI cards, the workflow editor and the strong
     box offer - no model id is typed into the app for them (the router, 2026-10-25)."""
     import time
-    hit = _models_cache.get(cid)
-    if hit and time.time() - hit[0] < MODELS_TTL: return hit[1]
     c = store.get_connector(int(cid), with_secret=True)
     if not c or c['Type'] not in AI_TYPES: return None
     try: conf = json.loads(c.get('ConfigJson') or '{}')
     except ValueError: conf = {}
-    try: out = {'models': list_models(c['Type'], conf, c.get('Secret') or '')}
-    except Exception as e: return {'models': [], 'error': str(e)[:200]}
-    # ...and what it can DRAW with, beside what it can chat with: images.pick draws through an AI card whose list has an image model
-    if ims := image_models(c['Type'], conf, c.get('Secret') or ''): out['images'] = ims
-    _models_cache[cid] = (time.time(), out)
-    return out
+    if not ((hit := _models_cache.get(cid)) and time.time() - hit[0] < MODELS_TTL):
+        try: out = {'models': list_models(c['Type'], conf, c.get('Secret') or '')}
+        except Exception as e: return {'models': [], 'error': str(e)[:200]}
+        # ...and what it can DRAW with, beside what it can chat with: images.pick draws through an AI card whose list has an image model
+        if ims := image_models(c['Type'], conf, c.get('Secret') or ''): out['images'] = ims
+        _models_cache[cid] = hit = (time.time(), out)
+    # ...THE CARD'S OWN MODELS LEAD (walk 32: the chooser showed the gateway's claude and deepseek first, and the card's own strong model under
+    # "More (5)"): the ones its boxes name - its model, strong and quick tiers, as setup filled them or he chose - then the rest, as listed
+    ms = hit[1]['models']
+    own = [m for m in dict.fromkeys(str(conf.get(k) or '').strip() for k in ('model', 'deployment', 'light_model')) if m in ms]
+    return {**hit[1], 'models': [*own, *(m for m in ms if m not in own)]}
+
+
+def listed(store, cid: int, model: str) -> bool:
+    "Does card `cid` still list `model` (its effort aside)? True where no list could be read: a provider with no list is taken at its word."
+    ms = (connector_models(store, cid) or {}).get('models') or []
+    return not ms or split_effort(model)[0] in ms
 
 
 def _list_models(t, cfg: dict, key: str) -> list:
@@ -1363,24 +1562,21 @@ def endpoint(t, cfg: dict, key: str) -> tuple:
     ANSWER for make_llm's own calls and for the CLI harness its agent runs on (harness.py), so the two never reach different hosts."""
     if t == 'openai':
         urls = ['https://api.openai.com/v1/chat/completions']
-        headers, model = {'Authorization': f'Bearer {key}'}, cfg.get('model') or PROVIDER_DEFAULT['openai']
+        headers, model = {'Authorization': f'Bearer {key}'}, named(cfg)
     elif t == 'openrouter':
         # one key, the whole catalog behind the OpenAI schema - open-weights models included.
-        # Model strings are OpenRouter's names ('meta-llama/llama-3.3-70b-instruct', ...);
-        # 'openrouter/auto' lets their router pick, so an empty model box still works.
+        # its model is one of OpenRouter's own names, picked from what it lists
         urls = ['https://openrouter.ai/api/v1/chat/completions']
-        headers, model = {'Authorization': f'Bearer {key}', 'X-Title': 'Taskuary'}, cfg.get('model') or PROVIDER_DEFAULT['openrouter']
+        headers, model = {'Authorization': f'Bearer {key}', 'X-Title': 'Taskuary'}, named(cfg)
     elif t == 'meta':
         # Meta Model API - Muse Spark behind the OpenAI chat-completions schema, so it needs no
         # branch of its own beyond the base url. This is the road to Muse Spark on a machine that
         # cannot run the muse CLI at all (its installer is posix-only), and it is a triage brain
         # only: the CODING side is the CLI. base_url is overridable for the same reason ollama's
         # is - the surface is standard, so a gateway or proxy in front of it still speaks it.
-        # muse-spark-1.2-contributor is ~12x cheaper AND trains Meta's products on what you send;
-        # the default stays on the private tier, and the card says so rather than deciding for you.
         base = (cfg.get('base_url') or 'https://api.meta.ai/v1').rstrip('/')
         urls = [f'{base}/chat/completions']
-        headers, model = {'Authorization': f'Bearer {key}'}, cfg.get('model') or PROVIDER_DEFAULT['meta']
+        headers, model = {'Authorization': f'Bearer {key}'}, named(cfg)
     elif t == 'ollama':
         # a LOCAL server speaking the OpenAI surface. Ollama's port out of the box, but base_url
         # reaches LM Studio (:1234), llama.cpp, vLLM - anything /v1-compatible - so open-source
@@ -1391,10 +1587,10 @@ def endpoint(t, cfg: dict, key: str) -> tuple:
         urls, model = [f'{base}/v1/chat/completions'], cfg['model']
         headers = {'Authorization': f'Bearer {key}'} if key else {}
     elif t in OPENAI_COMPATIBLE:
-        base, default_model = compat_base(t, cfg), OPENAI_COMPATIBLE[t][1]
+        base = compat_base(t, cfg)
         if not base: raise RuntimeError('no gateway address on its card - add the one you were sent with your access code')
         urls = [f'{base}/chat/completions']
-        headers, model = {'Authorization': f'Bearer {key}'}, cfg.get('model') or default_model
+        headers, model = {'Authorization': f'Bearer {key}'}, named(cfg, t)
     elif t == 'vertex_ai':
         # Google's Agent Platform (Vertex AI): the same chat completions, under a project and a location. Its API key rides
         # x-goog-api-key - Bearer there wants an OAuth token - and its models are named by publisher (google/, meta/ ...)
@@ -1402,7 +1598,7 @@ def endpoint(t, cfg: dict, key: str) -> tuple:
         loc = (cfg.get('location') or 'global').strip()
         host = 'aiplatform.googleapis.com' if loc == 'global' else f'{loc}-aiplatform.googleapis.com'
         urls = [f"https://{host}/v1/projects/{cfg['project'].strip()}/locations/{loc}/endpoints/openapi/chat/completions"]
-        model = (cfg.get('model') or VERTEX_DEFAULT).strip()
+        model = named(cfg)
         headers, model = {'x-goog-api-key': key}, model if '/' in model else f'google/{model}'
     elif t == 'azure_openai':
         ep = (cfg.get('endpoint') or '').rstrip('/')
@@ -1427,7 +1623,7 @@ def make_llm(t, cfg: dict, key: str):
     if t == 'anthropic':
         import anthropic
         cli = anthropic.Anthropic(api_key=key)
-        model = cfg.get('model') or PROVIDER_DEFAULT['anthropic']
+        model = named(cfg)
         ek = ('anthropic', '', model)
         def asked(**kw):
             if effort and ek not in _NO_EFFORT:
@@ -1576,7 +1772,7 @@ def make_llm(t, cfg: dict, key: str):
             raise refused(t, last, urls[-1], model)
         # ...and an empty 'stop' is asked once more as it was: Gemini behind the HIPAA AI gateway now and then thinks and writes nothing
         # ...and a model that spends even ROOM thinking is asked once more told to think less, before anyone is asked to change its card: a
-        # HIPAA AI Flash ran out of room on a one-shot job and the owner was told to pick another model (2026-11-20)
+        # HIPAA AI quick model ran out of room on a one-shot job and the owner was told to pick another model (2026-11-20)
         spent, thin = 0, ''
         while True:
             try: return ask()
@@ -1630,7 +1826,7 @@ def make_llm(t, cfg: dict, key: str):
         if g := _google_url(t, cfg, model): return _google_search(g, headers, question)
         if ek in _NO_SEARCH: raise RuntimeError('this card answered no search before')
         body = {'messages': [{'role': 'user', 'content': f'{SEARCH_ASK} {question}'}],
-                # ...with room and told to think little: Hydrogen given 2,000 tokens thought 3,000 and came back empty after 35 s; at low it
+                # ...with room and told to think little: a gateway model given 2,000 tokens thought 3,000 and came back empty after 35 s; at low it
                 # answers with sources in ~5 s (the HIPAA AI gateway, 2026-11-20)
                 'max_tokens': max(max_tokens, ROOM), 'web_search_options': {'search_context_size': 'low'}, **({'model': model} if model else {}),
                 **({'reasoning_effort': 'low'} if t in EFFORT_TAKERS and ek not in _NO_EFFORT else {})}
@@ -1856,6 +2052,8 @@ def test_ai(store, cid: int) -> str:
     # the organisation's gateway says first whether its address and the code are right, in words a person can act on
     if c['Type'] == 'hipaa_ai' and (why := gateway_problem(json.loads(c.get('ConfigJson') or '{}'), c.get('Secret') or '')):
         raise RuntimeError(why)
-    out = make_llm(c['Type'], json.loads(c.get('ConfigJson') or '{}'), c.get('Secret'))(
-        'Reply with exactly: ok', 'ping')
-    return 'The AI answered - it is ready to use.' if (out or '').strip() else 'The AI was reached but answered nothing - try Test again in a minute.'
+    # ...and it works once ONE of its models answers (walk 36: a strong model slower than its read timeout failed the whole connect while the
+    # quick one had answered in a second) - each asked once, at once (firstrun.first_answer)
+    from . import firstrun
+    firstrun.first_answer(c, json.loads(c.get('ConfigJson') or '{}'), (OPENAI_COMPATIBLE.get(c['Type']) or ('', ''))[1])
+    return 'The AI answered - it is ready to use.'

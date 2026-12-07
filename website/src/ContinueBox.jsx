@@ -45,7 +45,7 @@ export default function ContinueBox({ task, anchor, onClose, onDone, inline = fa
       {asked && <Typography data-tq-left-asking sx={{ fontSize: 12.5, color: "var(--tq-link, #2b3a45)", overflowWrap: "anywhere" }}>{asked}</Typography>}
       {/* THE ONE BOX (AgentSummary.PromptBox, the owner 2026-11-06: "it should be shared"): paperclip, pictures, words, mic, and its Send is
           Continue - empty is allowed, the agent carries on as it was */}
-      <PromptBox text={note} setText={setText} pics={pics} busy={busy} onSend={go} emptyOk autoFocus label={word} title={word}
+      <PromptBox text={note} setText={setText} pics={pics} busy={busy} onSend={go} emptyOk autoFocus label={word} title={word} where="task" taskId={task.TaskId}
         placeholder={asked ? t("Your answer - it goes to the agent as it picks up") : t("Anything to tell it as it picks up? (optional) - paste or drop a picture too")} />
       <Box sx={{ display: "flex", gap: 0.75 }}>
         <Button size="small" disabled={busy} onClick={onClose}>{t("Cancel")}</Button>

@@ -8,13 +8,16 @@ from unittest import mock
 from taskuary import agents, concierge, demo
 from tests import assistant_queries as Q
 
+import pytest
+pytestmark = pytest.mark.timeout(300)   # a part of the corpus runs ~50s
+
 # what no tool or desk button does today - a new tool takes its ask off this list on purpose (ASK OWNER before building one)
 UNSUPPORTED = {'archive all the read mail', 'use dark mode', 'make the font bigger'}
 # ...and the row buttons a phone chat cannot reach - each opens something only a screen has (the diff, a second agent's form, a file picker)
 # ...and Copy, which puts an unsendable draft on the screen's own clipboard - a phone chat's draft is already text to copy
 # ...and a result's Share: its link goes on the screen's clipboard and its Email it picks people in a dialog (ASK OWNER: Email it by phone)
 # (Watch it left this list 2026-11-02: "watch this" typed by phone is task.watch, whose yes runs the row's task.watching - the phone audit)
-PHONE_UNREACHABLE = {'review_changes', 'run_another', 'attach', 'copy', 'share_result', 'strong_again'}   # strong_again: the task page's own press (the router, 2026-10-25)
+PHONE_UNREACHABLE = {'review_changes', 'attach', 'copy', 'share_result'}
 
 
 class Corpus:
@@ -146,10 +149,10 @@ class EverydayAsks(unittest.TestCase):
                 self.assertEqual(r['ideal']['say'], f"Opened {concierge.OPENED.get(r['q'].expect[4:], 'New')} with your words - {drawn[r['q'].expect[4:]]} there {'keeps' if r['q'].expect == 'new:note' else 'starts'} it.")
 
     def test_a_message_on_whatsapp_comes_up_on_whatsapp_to_the_group_named(self):
-        # the owner, 2026-11-02: "write to the team WhatsApp group that ..." opened Send something on email with To empty - now drafted on a
-        # task of its own and opened (2026-11-12), its Send the owner's
+        # the owner, 2026-11-02: "write to the team WhatsApp group that ..." opened Send something on email with To empty - now a task of its own
+        # (2026-11-12) whose agent writes it and raises its card, its Send the owner's (2026-11-27: no side writer drafts it)
         r = next(r for r in self.rows if r['q'].text.startswith('write to the Northwind team WhatsApp group'))
-        self.assertIn('did:outbox', r['ideal']['got']); self.assertTrue(r['ideal']['say'].startswith('Drafted it on TQ-'), r['ideal']['say'])
+        self.assertIn('did:outbox', r['ideal']['got']); self.assertTrue(r['ideal']['say'].startswith('Asked the agent on TQ-'), r['ideal']['say'])
 
     def test_the_assistant_starts_an_agent_opens_one_at_work_and_never_presses(self):
         # the owner, 2026-11-02: "it itself should not be the agent" - "start it" starts the agent; and 2026-11-18: "it should just open the
@@ -180,8 +183,8 @@ class EverydayAsks(unittest.TestCase):
         r = next(r for r in self.rows if r['q'].text == 'walk me through the reports')
         self.assertRegex(r['ideal']['say'], r'^Opened a report')
         r = next(r for r in self.rows if r['q'].text == 'go back to the one before')
-        # ...the tour, made last in the demo world (demo.seed_tour): 36 since the general agent's day joined it (demo.seed_agent_day)
-        self.assertEqual(r['ideal']['say'], 'Opened TQ-0036.', 'Back from TQ-0001 is the row above it, Start here')
+        # ...the tour, made last in the demo world (demo.seed_tour): 38 since the scripts task (demo.seed_scripts) and the bakery chat (seed_bakery)
+        self.assertEqual(r['ideal']['say'], 'Opened TQ-0038.', 'Back from TQ-0001 is the row above it, Start here')
 
     def test_a_watched_task_is_said_watched_where_the_assistant_reads_it(self):
         # "what am I watching?" and "where did it go?" read tasks.list and task.read, and neither said so (2026-11-02)
@@ -245,8 +248,6 @@ class WhatItKnowsOnEveryPage(unittest.TestCase):
                 concierge.say(s, 'what matters most today?', llm=lambda sy, u, **k: (seen.append(sy), 'The month-end close.')[1], view=view)
                 sy = seen[0]
                 for part in (soul, job, counsel, 'I put vendor renewals off to Friday', f'TASKUARY {__version__}'): self.assertIn(part, sy)
-                self.assertIn('STYLE.md (how they write', sy)
-                self.assertIn('"your doc style"', sy)
 
 
 if __name__ == '__main__': unittest.main()

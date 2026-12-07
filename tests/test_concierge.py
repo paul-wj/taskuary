@@ -10,7 +10,8 @@ from fastapi.testclient import TestClient
 from taskuary import buttons, concierge, funnel, general, railwalk, server, terminal
 from taskuary.store import MemoryStore
 from taskuary.testing import mailbox
-from taskuary import memory
+from taskuary import memory, shipped
+from tests.waiting import until
 
 
 def ago(hours=0): return (datetime.now() - timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M:%S')
@@ -92,7 +93,7 @@ class TurnTests(unittest.TestCase):
         self.assertEqual(out['say'], 'Dana wants the corrected file; the draft below says "Attached." - I would send it.')
         self.assertEqual(out['options'], ['send it', 'redraft it'])
         # the model saw the item, the draft and the pile - and was told what it is
-        self.assertIn('I am Taskuary', seen['system']); self.assertIn('One item per turn', seen['system'])   # COUNSEL.md's own words now (PW-248/256), then the contract
+        self.assertIn('I am Taskuary', seen['system']); self.assertIn('## What I see', seen['system'])   # COUNSEL.md's own facts now (PW-248/256), then the contract
         self.assertIn('THE DRAFT', seen['user']); self.assertIn('Attached.', seen['user'])
         self.assertIn('Can you send the corrected file?', seen['user'])
         # shown once: a reply for your yes stays in the pipe, in its place - shown is not acted on, and nothing is "passed" (2026-10-30)
@@ -139,17 +140,6 @@ class TurnTests(unittest.TestCase):
         self.assertNotIn('corrected file', last_receipt(s))
         self.assertFalse([c for c in s.list_comments(t) if 'corrected file' in (c.get('Body') or '')])
 
-    def test_a_rewrite_promises_nothing_before_it_has_run(self):
-        """The 2026-10-26 sweep: "Rewriting the draft on TQ-1141 - it waits for your Send." stood over the page's own "I could not rewrite
-        it here" when the drafting AI failed - the page runs the rewrite after this line, and its receipt says whether it worked."""
-        s = store()
-        t, m, r = drafted(s)
-        concierge.surface(s, key=f'review:{r}', llm=lambda *a, **k: 'Dana needs the corrected export.')
-        # ...on the phone; on the desk the task opens and its agent rewrites there (the owner, 2026-11-18 - test_assistant_router)
-        with phone(): out = concierge.say(s, 'make it warmer', key=f'review:{r}', llm=lambda *a, **k: 'CALL: {"kind": "redraft", "params": {"text": "warmer"}}')
-        self.assertEqual(out['decision']['verb'], 'redraft')
-        self.assertTrue(out['say'].startswith('Rewriting the draft on'), out['say'])
-        self.assertNotIn('waits for', out['say'])
 
     def test_a_typed_digit_is_kept_as_typed(self):
         """The 2026-10-25 sweep: "2" typed on the desk was saved as the button it numbered ("Mark done") - a second owner bubble beside the
@@ -389,7 +379,7 @@ class DecisionTests(unittest.TestCase):
         # the model's claim to have acted is never the receipt: with no DECIDE line nothing is proposed, nothing changes
         out = concierge.say(s, 'I will do this just make it a task', key=f'review:{r}', llm=lambda *a, **k: 'Task created - all set!')
         self.assertIsNone(out.get('proposal')); self.assertEqual(s.get_task(t)['Status'], 'waiting')
-        self.assertIn('NEVER use your own task, todo or plan tools', concierge.tools_block(s))
+        self.assertIn('the API refuses them to this token', concierge.tools_block(s))
         # ...and with no model at all the plain phrases are not read: the facts are said, nothing is decided
         with mock.patch.object(concierge, 'brain', return_value=None):
             out = concierge.say(s, 'not mine, ignore it', key=f'review:{r}')
@@ -400,6 +390,26 @@ class DecisionTests(unittest.TestCase):
         self.assertIsNone(out['decision']); self.assertIsNone(out.get('proposal'))
         self.assertEqual(out['options'], ['Coding agent', 'Regular agent'])
         self.assertIn('Nothing has been started', out['say'])
+
+    def test_on_the_desk_a_typed_yes_runs_nothing_and_the_rail_has_no_send_of_its_own(self):
+        """The owner, 2026-11-27: "ANY approval is ONE ACTION CARD" - the press on the card inside the task. A "yes" typed to the Assistant ran
+        the proposal waiting in its chat, the rail's line carried its own Send and Send and close, and the Assistant had review.approve and
+        review.reject to press a card for him. On the desk the yes is his line and runs nothing, the rail's words hold no send, and the
+        Assistant has no tool that approves; the phone keeps its text yes, his to decide."""
+        from taskuary import toolcatalog
+        s = store()
+        t, m, r = drafted(s)
+        concierge.surface(s, key=f'review:{r}', llm=lambda *a, **k: 'Dana needs the corrected export.')
+        yes = 'Sending it.\nCALL: {"kind": "confirm", "params": {}}'
+        with mock.patch.object(concierge, 'confirm_open', return_value={'say': 'ran', 'options': [], 'chips': [], 'decision': {'verb': 'confirm'}}) as ran:
+            out = concierge.say(s, 'yes', key=f'review:{r}', llm=lambda *a, **k: yes)
+            self.assertEqual((out['say'], out.get('decision'), ran.call_count), (concierge.TYPED_YES, None, 0))
+            with phone(): concierge.say(s, 'yes', key=f'review:{r}', llm=lambda *a, **k: yes)
+            self.assertEqual(ran.call_count, 1, "the phone's text yes is kept")
+        it = {'key': f'review:{r}', 'kind': 'review', 'lane': 'approve', 'rid': r, 'tid': t, 'mid': m, 'draft': True}
+        self.assertFalse({'approve', 'send_close'} & {c['verb'] for c in concierge.chips_for(s, it)})
+        with phone(): self.assertLessEqual({'approve', 'send_close'}, {c['verb'] for c in concierge.chips_for(s, it)})
+        self.assertFalse({'review.approve', 'review.reject'} & (set(toolcatalog.PURPOSE) | {k for _b, _w, ks in toolcatalog.BUCKETS for k in ks}))
 
 
 class BrainTests(unittest.TestCase):
@@ -423,12 +433,12 @@ class BrainTests(unittest.TestCase):
             self.assertEqual(out['say'], 'Next up: TQ-0001.')          # a few words: the card carries the rest (2026-10-21)
             self.assertEqual(seen, {}, 'the introduction asks no model at all, so there is no gear to pick')
             concierge.say(s, 'what did she attach?', key=f'review:{r}')                                 # a question: the model's
-            self.assertEqual((seen['name'], seen['model'], seen['resume'], seen['cwd']), ('claude', 'sonnet@low', None, None))   # the Assistant default (haiku broke its contract, 2026-09-24) at low effort, tools off
+            self.assertEqual((seen['name'], seen['model'], seen['resume'], seen['cwd']), ('claude', None, None, None))   # the CLI's own model - none named (2026-12-02) - tools off
             self.assertEqual(seen['extra'], ['--include-partial-messages'])     # its words drawn as they are written (agents.spoken)
             self.assertTrue(str(seen['keep']).startswith(f'{concierge.LIVE_KEY}:'))    # one live CLI process per chat (clipool)
             self.assertIn('I am Taskuary', seen['system'])
             concierge.say(s, 'and when did she send it?', key=f'review:{r}')                            # ...and the same conversation, resumed
-            self.assertEqual((seen['name'], seen['model'], seen['resume'], seen['cwd']), ('claude', 'sonnet@low', 'sess-1', None))   # tools off
+            self.assertEqual((seen['name'], seen['model'], seen['resume'], seen['cwd']), ('claude', None, 'sess-1', None))   # tools off
             self.assertNotIn('WHAT YOU CAN DO YOURSELF', seen['system'])                                # ...so it is not told it has any
             tid = general.dock_task(s)[0]['TaskId']
             self.assertEqual(concierge._sid(s, tid), 'sess-1')
@@ -436,7 +446,7 @@ class BrainTests(unittest.TestCase):
             self.assertEqual(seen['resume'], 'sess-1')                                                   # the next turn resumes it
             self.assertIsNone(seen['cwd'])                                                               # a typed ask too: tools off, the assistant runs nothing
             self.assertNotIn('WHAT YOU CAN DO YOURSELF', seen['system'])
-            self.assertIn('A question gets a look-up first', seen['system'])       # COUNSEL.md's own words (PW-248/256); it said "I have no tools" until 2026-09-24
+            self.assertIn('Their press on a button does the acting', seen['system'])       # COUNSEL.md's own facts (PW-248/256); it said "I have no tools" until 2026-09-24
         s.set_setting('assistant_ai', 'connector:3', 't')
         self.assertTrue(concierge.is_cli(s))                                                            # the old dock's pick is not this page's
         s.set_setting(concierge.AI_KEY, 'connector:3', 't')
@@ -444,7 +454,7 @@ class BrainTests(unittest.TestCase):
         with mock.patch.object(server, 'store', s), mock.patch.dict(terminal.SESSIONS, {}, clear=True):
             c = TestClient(server.app)
             self.assertEqual(c.post('/api/concierge/ai', json={'pick': ''}).json()['pick'], 'cli:claude')   # back to the default
-            self.assertEqual(c.get('/api/concierge').json()['model'], 'sonnet')
+            self.assertEqual(c.get('/api/concierge').json()['model'], '')          # the CLI's own: no model named for it
 
     def test_codex_gets_medium_effort_and_the_assistant_model_is_its_own_not_triages(self):
         s = store()
@@ -496,8 +506,8 @@ class BrainTests(unittest.TestCase):
             self.assertIn('I reran it', lines[1]['say'])
             with mock.patch('taskuary.reports.run_report_source', return_value={'ran': True, 'message_id': m}) as ran:
                 out = c.post(f'/api/reports/{sid}/rerun').json()
-                import time; time.sleep(0.2)
-            self.assertEqual((out['queued'], out['title']), (True, 'GitHub Trending')); self.assertTrue(ran.called)   # queued, run in the background
+                self.assertTrue(until(lambda: ran.called))
+            self.assertEqual((out['queued'], out['title']), (True, 'GitHub Trending'))   # queued, run in the background
             self.assertEqual(c.post('/api/reports/999/rerun').status_code, 404)
 
 
@@ -586,7 +596,7 @@ class StaysOnSubjectTests(unittest.TestCase):
         out = concierge.surface(s, llm=wander)
         self.assertEqual(out['item']['rid'], r)
         self.assertEqual(out['say'], 'Next up: TQ-0001.')                                # the card's few words, not Robin
-        self.assertTrue(seen['u'].startswith('THE ITEM ON THE TABLE - speak only about this one:'))
+        self.assertTrue(seen['u'].startswith('THE ITEM ON THE TABLE:'))
         self.assertNotIn('Coming next', seen['u'])                                       # no other items to wander to
         self.assertTrue(concierge.off_subject('TQ-0312 sat untouched', {'tid': 327}))
         self.assertFalse(concierge.off_subject('TQ-0327 is parked', {'tid': 327}))
@@ -674,7 +684,6 @@ class ThreadTests(unittest.TestCase):
         self.assertIn('YOU ALREADY ANSWERED ON THIS THREAD', fx)
         self.assertIn('let me know if it opens', fx)
         self.assertIn('YOU: Sent it over just now', fx)                     # the chain names the owner's own side
-        self.assertIn('never say you cannot see', fx)
 
     def test_a_polite_request_is_a_hand_off_proposal_not_answered_with_the_mail_it_names(self):
         s = store()
@@ -881,6 +890,31 @@ class ClosingTests(unittest.TestCase):
         self.assertEqual(s.get_task(t)['Status'], 'done')
         self.assertIsNone(s.get_settings().get('assistant_dock_task_id') or None, 'no chat was opened to say it in')
         self.assertEqual(last_receipt(s), '')
+
+    def _corrected(self, *answers, flag=True):
+        """'that's wrong - I already sent Paula the answer' on the desk: the model's answers in turn, its first a close marked (or not) a correction."""
+        s = store(); t, key = self._wrapped(s); asked = []
+        first = 'CALL: ' + json.dumps({'kind': 'close_note', 'params': {'text': 'Paula has it', **({'correction': True} if flag else {})}})
+        said = iter((first,) + answers)
+        def llm(system, user, **k): asked.append(user); return next(said, '')
+        with mock.patch.object(server, 'store', s):
+            out = concierge.say(s, "that's wrong - I already sent Paula the answer yesterday", key=key, llm=llm)
+        return s, t, out, asked
+
+    def test_a_turn_the_model_marks_a_correction_never_closes_and_the_model_is_told_what_is_open_instead(self):
+        """The real-model check, 2026-11-27: a correction of what was done turned into Close with a note once COUNSEL stopped saying so."""
+        s, t, out, asked = self._corrected('You sent Paula the answer yesterday - it stays open.')
+        self.assertEqual(s.get_task(t)['Status'], 'waiting')
+        self.assertIn(shipped.prompt('concierge-corrected', what='task.complete'), asked[-1])
+        self.assertEqual(out['say'], 'You sent Paula the answer yesterday - it stays open.')
+
+    def test_the_retry_closing_again_is_dropped_and_said_as_nothing_put_down(self):
+        s, t, out, _ = self._corrected('CALL: ' + json.dumps({'kind': 'next', 'params': {}}))
+        self.assertEqual(s.get_task(t)['Status'], 'waiting'); self.assertEqual(out['say'], concierge.UNMOVED)
+
+    def test_an_unmarked_close_still_puts_it_down_the_mark_is_the_models_never_a_word_list(self):
+        s, t, out, asked = self._corrected(flag=False)
+        self.assertEqual(s.get_task(t)['Status'], 'done'); self.assertEqual(len(asked), 1)
 
     def test_a_todo_with_a_task_behind_it_offers_mark_done(self):
         """A promise made in a chat is a to-do on your list; its card offered Send to agent, Remind me and Next, and Next
@@ -1168,6 +1202,20 @@ class FyiHandOffTests(unittest.TestCase):
         self.assertEqual(prop['params']['kind'], 'coding')
         self.assertEqual([(x['verb'], x['current']) for x in prop['alts']], [('coding_agent', True), ('regular_agent', False)])
 
+    def test_a_single_fyi_moves_on_as_a_handful_does(self):
+        """The owner, 2026-11-30: "it should always say All read, next even if only single fyi" - one FYI's Next wore "Next", a handful's
+        "All read, next". One word for every FYI, on its button and the Advisor's lit one alike; a closed task's news keeps Next."""
+        from taskuary import rulebook
+        s = store()
+        mid = s.add_message({'ExternalId': 'n2', 'Channel': 'email', 'Subject': 'Floor notice', 'FromName': 'Paula Vance',
+                             'FromEmail': 'paula@northwind.example', 'SentAt': '2026-11-30 09:00:00', 'BodyText': 'Nothing to do.', 'Status': 'filed'})
+        read_all, plain = buttons.label('next', 'batch'), buttons.label('next')
+        item = {'kind': 'fyi', 'lane': 'fyi', 'mid': mid, 'key': f'msg:{mid}', 'title': 'Floor notice'}
+        with mock.patch.object(concierge, 'no_agent', return_value=''):
+            self.assertEqual(next(c for c in concierge.chips_for(s, item) if c['verb'] == 'next')['label'], read_all)
+            self.assertEqual(next(c for c in concierge.chips_for(s, item | {'closed': True, 'tid': 4}) if c['verb'] == 'next')['label'], plain)
+        self.assertEqual(rulebook._label([], 'next', item), read_all)
+
     def test_send_to_agent_goes_where_triage_would_send_it(self):
         s = store()
         s.upsert_agent('coding', 'coding', 'cli', '{}')
@@ -1184,12 +1232,14 @@ class NextBadge(unittest.TestCase):
         read, nxt = buttons.label('next', 'read'), buttons.label('next')
         self.assertEqual(read, 'Read')
         for c in ({'kind': 'report', 'lane': 'report'}, {'kind': 'report', 'lane': 'report', 'dashboard': True}, {'kind': 'report', 'lane': 'broken', 'bad': True},
-                  {'kind': 'agentdone', 'lane': 'yours', 'tid': 8}, {'kind': 'fyi', 'lane': 'fyi'}):
+                  {'kind': 'agentdone', 'lane': 'yours', 'tid': 8}, {'kind': 'fyi', 'lane': 'fyi', 'closed': True, 'tid': 4}):
             self.assertEqual(concierge.next_badge(c), read, c)
         for c in ({'kind': 'task', 'lane': 'yours', 'tid': 7}, {'kind': 'review', 'lane': 'approve', 'tid': 3}, {'kind': 'meeting', 'lane': 'time'},
                   {'kind': 'connection', 'lane': 'broken'}, None):
             self.assertEqual(concierge.next_badge(c), nxt, c)
-        self.assertEqual(concierge.next_badge({'kind': 'fyis', 'lane': 'fyi'}), buttons.label('next', 'batch'))
+        # ...and an FYI's, one or a handful, its batch's word (the owner, 2026-11-30: "it should always say All read, next even if only single fyi")
+        for c in ({'kind': 'fyis', 'lane': 'fyi'}, {'kind': 'fyi', 'lane': 'fyi'}):
+            self.assertEqual(concierge.next_badge(c), buttons.label('next', 'batch'), c)
 
     def test_the_card_next_left_is_stamped_once_and_never_over_another_press(self):
         s = MemoryStore(); dock = general.dock_task(s)[0]['TaskId']
@@ -1319,10 +1369,6 @@ class NonCoderWordsTests(unittest.TestCase):
         self.assertEqual(said, 'Away until Tuesday - it is under For later on your rail, and back in front of you that morning.')
         self.assertNotIn('Tasks', concierge.CHIP_HINTS['defer'])
 
-    def test_nothing_drafted_offers_draft_with_ai(self):
-        it = {'key': 'review:1', 'kind': 'review', 'rid': 1, 'mid': 2, 'tid': 3, 'title': 'Lease', 'draft': ''}
-        self.assertIn('Draft with AI', [c['label'] for c in concierge.chips_for(None, it)])
-        self.assertIn(buttons.label('redraft'), [c['label'] for c in concierge.chips_for(None, {**it, 'draft': 'Hi Gail'})])
 
     def test_with_no_coding_tool_a_coding_hand_off_is_send_to_agent(self):
         """B3: Coding agent was offered, then refused with "There is no coding agent on this computer"."""

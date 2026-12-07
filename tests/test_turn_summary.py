@@ -242,7 +242,7 @@ def test_the_rows_recommended_move_reads_the_agents_own_word():
     turn(s, tid, f'Done.\n{block(on_you=[], nothing_left=True)}')
     assert rulebook.agent_word(s, tid) == 'nothing_left' and rulebook.recommended_task(s, tid)['verb'] == 'close'
     turn(s, tid, f'Still Friday.\n{block()}')
-    assert rulebook.agent_word(s, tid) == '', 'a step of its list with no card and no question waits on nobody (the owner, 2026-11-25)'
+    assert rulebook.agent_word(s, tid) == 'on_you', 'a turn that left its job unmet with steps on him waits on him (contract: nothing owed left unsaid)'
 
 
 def test_a_pending_draft_is_not_nothing_left():
@@ -265,7 +265,7 @@ def test_a_turns_draft_keeps_its_own_words_after_a_later_redraft():
     _, sess = turn(s, tid, f'Drafted it.\n{block()}', draft='Hi Gail, the run is Friday.')
     turn(s, tid, f'Redrafted it.\n{block()}', sess, draft='Hi Gail, the run moved to Thursday.')
     turn(s, tid, f'Nothing new on the draft.\n{block()}', sess)
-    # ...the third turn left the second draft as it was: it stands again as a fresh card under his line (cardqueue.keep), never a turn's draft
+    # ...the third turn left the second draft as it was: greyed for good by his line, never a turn's draft
     rid, rid2 = [r['ReviewId'] for r in s._rows('SELECT ReviewId FROM review WHERE TaskId=? ORDER BY ReviewId', (tid,))][:2]
     answers = [m for m in general.shown_history(s, tid) if m.get('summary')]
     assert [[d['text'] for d in m.get('drafts_then', [])] for m in answers] == [['Hi Gail, the run is Friday.'], ['Hi Gail, the run moved to Thursday.'], []]

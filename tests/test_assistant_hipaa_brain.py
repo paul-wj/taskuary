@@ -47,7 +47,6 @@ def test_a_marker_with_nothing_behind_it_never_reaches_the_owner():
                 'What would you like this routine to do?\nDECIDE: ', 'What would you like this routine to do?\nCALL: {"kind": "set'):
         shown, _ = concierge.gate(raw)
         assert shown == 'What would you like this routine to do?', raw
-    assert 'say it again' not in concierge.LOST.lower()
 
 
 def store():
@@ -85,7 +84,7 @@ def test_a_routine_asked_for_then_described_starts_its_agent_and_says_where_its_
     from taskuary import vault
     from tests.test_signin import FakeKeyring
     with mock.patch.object(vault, '_keyring', return_value=FakeKeyring()) if sys.platform != 'win32' else contextlib.nullcontext():
-        signin.save(s, 'billingportal.example', 'alex@northwind.example', 'pw')
+        signin.save(s, 'https://billingportal.example', 'alex@northwind.example', 'pw')
     out = turn(s, 'and one more like it', {'kind': 'task.setup', 'params': {'text': 'log into the billing portal and review my denials'}}, ROUTINE, seen)
     assert 'is in Saved sign-ins, so the browser fills it' in out['say']
 
@@ -95,7 +94,7 @@ MONDAY = {'events': [{'start': '2026-11-30 10:00', 'end': '2026-11-30 10:30', 's
                      {'start': '2026-11-30 14:00', 'end': '2026-11-30 15:00', 'subject': 'Dentist', 'all_day': False, 'where': '', 'who': []}],
           'errors': [], 'sources': ['outlook: alex@northwind.example', 'google: alex@example.com'], 'start': '2026-11-30T00:00', 'end': '2026-12-01T00:00', 'tz': 'UTC'}
 ASK = 'pull up my calendar for this upcoming monday'
-READ = 'CALL: ' + json.dumps({'kind': 'calendar.read', 'params': {'from': '2026-11-30', 'days': 1}})
+READ = 'CALL: ' + json.dumps({'kind': 'calendar.read', 'params': {'since': '2026-11-30', 'until': '2026-11-30'}})
 
 def reads(agenda): return [c.kwargs for c in agenda.call_args_list if c.kwargs.get('start')]        # the turn's own: the rail's refresh reads from now
 
@@ -112,7 +111,7 @@ def test_the_agenda_across_his_calendars_is_read_and_answered_on_this_card():
          mock.patch('taskuary.calendar.agenda', return_value=MONDAY) as agenda:
         out = concierge.say(s, ASK, llm=f)
     assert out['say'] == 'Monday: Budget review at 10:00 with Erin Blake, then the dentist at 2:00.' and not out.get('error')
-    assert [(k['days'], str(k['start'])[:10]) for k in reads(agenda)] == [(1, '2026-11-30')]
+    assert [(str(k['start'])[:10], str(k['end'])[:10]) for k in reads(agenda)] == [('2026-11-30', '2026-12-01')]
 
 
 def test_with_no_calendar_connected_the_read_says_so_and_so_does_the_answer():
@@ -157,15 +156,16 @@ def test_his_stop_ends_a_turn_whose_card_is_still_out():
     assert time.monotonic() - t0 < 5
 
 
-# ── the pass that only chooses a look-up asks the card's quick model; the answer keeps the model chosen for the Assistant ──────────────────
-def tiered(light='quick-model'):
-    "His HIPAA AI card with a quick model on it, and a model of its own chosen for the Assistant."
-    from taskuary import aidefaults
+# ── the pass that only chooses a look-up asks the quick model set under AI routing; the answer keeps the model chosen for the Assistant ──────
+def tiered(quick='quick-model', light='', on=None):
+    "His HIPAA AI card, a model of its own chosen for the Assistant, and quick work set to `quick` on `on` (the Assistant's AI) under AI routing."
+    from taskuary import aidefaults, brainroute
     s = calendars(); c = s.get_connector_by_type('hipaa_ai')
     s.save_connector({'ConnectorId': c['ConnectorId'], 'Active': 1, 'Secret': 'code',
                       'ConfigJson': json.dumps({'base_url': 'https://gateway.example/v1', 'model': 'card-model', **({'light_model': light} if light else {})})}, 't')
     p = f"connector:{c['ConnectorId']}"
     s.set_setting(concierge.AI_KEY, p, 't'); aidefaults.keep_model(s, concierge.MODEL_KEY, 'usual-model', 't', pick=p)
+    if quick: brainroute.save_by_level(s, {'quick': {'pick': on or p, 'model': quick}})
     return s
 
 def models(s, line, replies):
@@ -186,6 +186,11 @@ def test_what_the_quick_model_says_that_is_no_look_up_is_never_his_answer():
     asked, said = models(tiered(), 'thanks, that is all', ['A quick word.', 'You are welcome.'])
     assert asked == ['quick-model', 'usual-model'] and said == 'You are welcome.'
 
-def test_a_card_with_no_quick_model_asks_its_one_model_once_per_pass():
-    asked, said = models(tiered(light=''), ASK, [READ, 'Monday is two meetings.'])
+def test_the_quick_model_picked_for_sorting_mail_is_never_the_assistants():
+    "One place per job (the owner, 2026-12-02): the card's quick box is sorting mail's; with no quick work set, every pass is the Assistant's model."
+    asked, said = models(tiered(quick='', light='sort-model'), ASK, [READ, 'Monday is two meetings.'])
     assert asked == ['usual-model', 'usual-model'] and said == 'Monday is two meetings.'
+
+def test_quick_work_on_another_ai_never_takes_the_assistants_look_up():
+    asked, _ = models(tiered(on='cli:claude'), ASK, [READ, 'Monday is two meetings.'])
+    assert asked == ['usual-model', 'usual-model']

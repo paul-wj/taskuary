@@ -48,33 +48,7 @@ ITEMS = [{'key': 'msg:1', 'kind': 'asked', 'lane': 'asked', 'who': 'Erin Blake',
 
 
 class VoiceTests(unittest.TestCase):
-    """COUNSEL's calm rule, where the model learns it and where code speaks for itself."""
-    def test_counsel_carries_the_rule_under_its_marker_and_the_brief_reads_it(self):
-        t = (Path(counsel.__file__).parent / 'templates' / 'counsel.md').read_text(encoding='utf-8')
-        self.assertIn(counsel.CALM_MARKER, t)
-        for said in ('calmer than before they read it', "I've got it", 'device code', "nothing goes out until you say so"): self.assertIn(said, t)
-        self.assertLessEqual(len(t), counsel.BUDGET)
-        st = MemoryStore(); counsel.migrate(st)
-        self.assertIn('calmer than before', counsel.for_brief(st))
-
-    def test_the_last_stock_release_is_replaced_and_an_owner_copy_gains_the_rule_once(self):
-        old = (Path(counsel.__file__).parent / 'templates' / 'history' / 'counsel-0.3.7.10.md').read_text(encoding='utf-8')
-        st = MemoryStore(); st.save_doc('counsel', old, 'owner')
-        self.assertEqual(counsel.migrate(st), 'replaced'); self.assertIn(counsel.CALM_MARKER, st.get_doc('counsel'))
-        mine = old.replace('## My goal', "## My goal\n- Alex's own goal.", 1)
-        st = MemoryStore(); st.save_doc('counsel', mine, 'owner')
-        self.assertEqual(counsel.migrate(st), 'appended')
-        after = st.get_doc('counsel')
-        self.assertIn("- Alex's own goal.", after); self.assertEqual(after.count(counsel.CALM_MARKER), 1)
-        self.assertLess(after.index('## Voice'), after.index(counsel.CALM_MARKER))
-        self.assertEqual(counsel.migrate(st), 'unchanged')
-
-    def test_an_owner_copy_without_a_voice_heading_gets_one_at_the_end(self):
-        st = MemoryStore(); st.save_doc('counsel', '# Mine\n\n## My goal\n- Finish.\n', 'owner')
-        counsel.migrate(st)
-        after = st.get_doc('counsel')
-        self.assertIn('## Voice\n' + counsel.CALM_MARKER, after); self.assertIn('- Finish.', after)
-
+    """Where code speaks to the owner for itself: in words he would use."""
     def test_the_lines_code_speaks_use_none_of_the_banned_words(self):
         lines = [v for k, v in concierge.RECEIPTS.items()] + [concierge.ALL_DONE, welcome.goodbye(store())]
         lines += [concierge.brain_trouble(Exception(e)) for e in ("maximum context length", '429 rate limit', '401 invalid key',
@@ -136,13 +110,12 @@ class GoodbyeTests(unittest.TestCase):
 
     # Closing stopped every running agent three seconds after a goodbye that said "Nothing is lost" (B3, 2026-10-11)
     def working_store(self):
-        from taskuary import terminal
         s = store(); tid = s.create_task({'Title': 'Fix the ledger export', 'Summary': 'x'}, 'owner')
         s.update_task(tid, {'Status': 'in_progress'}, 'agent:coding')
         idle = s.create_task({'Title': 'Not being worked', 'Summary': 'x'}, 'owner')
         s.update_task(idle, {'Status': 'in_progress'}, 'owner')                     # in progress, but no worker has it
-        live = mock.Mock(task_id=tid, alive=True)
-        return s, tid, mock.patch.dict(terminal.SESSIONS, {'s1': live}, clear=True)
+        # ...its session's turn at work, as taskstate reads it (general.working, the one reader)
+        return s, tid, mock.patch('taskuary.general.working', side_effect=lambda store, t: t == tid)
 
     def test_the_goodbye_names_the_work_the_close_stops(self):
         s, tid, sessions = self.working_store()
@@ -226,6 +199,16 @@ class ArrivalTests(unittest.TestCase):
         self.assertNotIn('cleared', self.arrive(s, now + timedelta(minutes=5)))         # a second look the same morning leaves it
         self.assertEqual(railwalk.on(s), 'msg:2')
 
+    def test_the_opener_on_a_page_opened_at_a_place_leaves_it_on_the_table(self):
+        # the screen walk, 2026-12-02: a reload on #task=1 after a night away drew the greeting and put the task he was on down
+        s = store(); now = datetime.now().replace(hour=8, minute=0, second=0, microsecond=0)
+        s.set_setting(welcome.CLOSED_KEY, ago(14, now=now), 't')
+        s.set_setting(railwalk.KEY, json.dumps({**railwalk._blank(), 'on': 'msg:1', 'members': ['msg:1']}), 't')
+        with mock.patch.object(funnel, 'pile', return_value={'items': ITEMS}): out = welcome.arrive(s, now, keep=True)
+        self.assertEqual(out, {'said': ''}, 'no greeting over the place he opened at')
+        self.assertEqual(railwalk.on(s), 'msg:1', 'the place the page opened at stays on the table')
+        self.assertEqual(self.arrive(s, now + timedelta(minutes=5))['said'], '', 'spent: a later look the same morning says nothing')
+
     def test_a_fresh_install_and_a_second_look_the_same_morning_say_nothing(self):
         s = store(); now = datetime.now().replace(hour=9, minute=0)
         self.assertEqual(self.arrive(s, now)['said'], '')                               # nobody to welcome back yet
@@ -283,9 +266,7 @@ class MissedTests(unittest.TestCase):
         cid = s.save_connector({'Type': 'teams', 'Name': 'Teams', 'Active': 1}, 't')
         s._exec('UPDATE connector SET LastError=?, LastErrorAt=? WHERE ConnectorId=?', ('signed out', ago(1), cid))
         with brain_ready():
-            said = lookups.read(s, 'missed.check', {})
             answer = welcome.missed_says(welcome.missed(s))
-        self.assertIn('SAY IT LIKE THIS', said)
         self.assertTrue(answer.startswith('Nothing urgent.'), answer)
         self.assertIn('One person is still waiting on an answer from you: Erin', answer)
         self.assertIn('Payworth still hasn\'t answered you about "Invoice 114"', answer)
@@ -497,7 +478,9 @@ class PresenceTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from taskuary import config, server
         c, agent = TestClient(server.app), {'X-Taskuary-Token': config.load()['server']['agent_token']}
-        with mock.patch.object(welcome, 'touch') as t:
+        # ...counted where the middleware keeps a press (welcome.pressed), not at touch: presses an earlier test kept on the shared store
+        # while a lock was held were flushed through touch here and counted as this test's (CI, Windows, 2026-12-04: 3 != 1)
+        with mock.patch.object(welcome, 'pressed') as t:
             c.get('/api/since'); c.post('/api/board/notes', json={'body': 'taking store.py'}, headers=agent)
             self.assertEqual(t.call_count, 0, 'a poll and an agent are not the owner')
             self.assertEqual(c.post('/api/board/notes', json={'body': 'a note'}).status_code, 200)

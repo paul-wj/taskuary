@@ -1,10 +1,8 @@
 """A Claude question held for the owner, and an answer to a chooser, as the owner actually sends them (B11, B12).
 
-B11: while hooks.ask HOLDS an AskUserQuestion, Claude keeps its spinner up - so the waiting room read the screen,
-said `working`, and queued the owner's typed answer until the 540 s hold ran out. A held ask is asking, whatever the
-screen says: the words go straight to the hook.
+B11: a held ask is asking, whatever the screen says (AskUserQuestion is his questions card now: test_owner_asks_in_terminal).
 
-B12: after the hold times out Claude draws its own form, and the request keeps source='hook'. One answer was typed as
+B12: a chooser on the screen. One answer was typed as
 WORDS + Enter, so Enter submitted whichever option was highlighted (option 1) while the log said "delivered"; a
 permission prompt answered "no, don't delete that" got Enter on its default Yes. A pick is the option's NUMBER; words
 that name no option are never typed into a chooser.
@@ -14,11 +12,11 @@ after them piled up behind the chooser. They are the owner's next line: a termin
 typed as any line; under a held request's buttons they wait as a line does and the request stays lit; over ACP there is no screen to
 read a chooser off at all - the agent's own numbered list a turn back was read as one.
 """
-import threading, time, unittest
+import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from taskuary import hooks, server, terminal as term, waitroom, workerstate as ws
+from taskuary import server, terminal as term, waitroom, workerstate as ws
 from taskuary.store import MemoryStore
 from taskuary.testing import Factory
 
@@ -31,7 +29,6 @@ PERMISSION = ['Bash command', '  rm -rf build/', 'Do you want to proceed?',
 
 
 def pane(tid, store, working=True, mode='auto'):
-    # a stranger's session: the owner's own task is never held, its question is asked in the terminal (hooks.ask)
     t = SimpleNamespace(sid='run1', mode=mode, alive=True, task_id=tid, cwd=CWD, agent='coding', label='coding', argv=['claude'], last=1.0,
                         ext_id='sess-1', resumed_from='', store=store, witness=SimpleNamespace(note=lambda n: None), written=[],
                         n=0, tail=lambda n=3: ['✻ Pondering… (esc to interrupt)'], status_tail=lambda n=6: ['✻ Pondering… (esc to interrupt)'])
@@ -48,35 +45,8 @@ class Base(unittest.TestCase):
 
     def tearDown(self): term.SESSIONS.clear(); term.SESSIONS.update(self._sessions); ws.HELD.clear()
 
-    def hold(self, tool_input=ONE, wait=5.0):
-        got = {}
-        th = threading.Thread(target=lambda: got.update(out=hooks.ask({'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion',
-                                                                         'session_id': 'sess-1', 'cwd': CWD, 'tool_input': tool_input}, wait=wait)))
-        th.start()
-        for _ in range(250):
-            if ws.HELD or not th.is_alive(): break
-            time.sleep(0.02)
-        return th, got
-
 
 class HeldAskIsAsking(Base):
-    def test_a_note_typed_while_the_ask_is_held_goes_straight_to_the_hook(self):
-        th, got = self.hold()
-        self.assertEqual(waitroom.state(self.s, self.tid)[0], 'asking', 'held = asking, whatever the spinner says')
-        out = waitroom.add(self.s, self.tid, 'release/2026-10', 'owner')
-        th.join(2)
-        self.assertFalse(th.is_alive(), 'the hook let go at once - not after ASK_WAIT')
-        self.assertEqual((out['delivered'], out['state']), (1, 'answered'))
-        self.assertEqual(got['out']['hookSpecificOutput']['updatedInput']['answers'], {'Which branch should I base this on?': 'release/2026-10'})
-        self.assertEqual(self.t.written, [], 'nothing typed into the pane')
-        self.assertEqual(self.s.waiting_notes(self.tid), [])
-
-    def test_own_words_are_an_answer_to_a_held_ask_too(self):
-        th, got = self.hold()
-        waitroom.add(self.s, self.tid, 'base it on the tag v4.2 instead', 'owner')
-        th.join(2)
-        self.assertEqual(list(got['out']['hookSpecificOutput']['updatedInput']['answers'].values()), ['base it on the tag v4.2 instead'])
-
     def test_with_nothing_held_a_working_screen_still_queues(self):
         ws.record(self.s, self.tid, 'run1', 'input_needed', request_id='q1', text='Which branch?', choices=['main', 'dev'], source='hook')
         self.assertEqual(waitroom.state(self.s, self.tid)[0], 'working')
@@ -172,19 +142,6 @@ class WordsUnderButtonsAreALine(Base):
         out = waitroom.add(self.s, self.tid, 'what does it push?', 'owner')
         self.assertEqual((out['delivered'], out['state']), (0, 'held_ask')); self.assertNotIn('why', out)
         self.assertEqual(len(self.s.waiting_notes(self.tid)), 1, 'kept as his line, waiting for the agent')
-
-    def test_over_acp_a_line_typed_while_a_step_waits_on_his_allow_keeps_its_place_and_the_step_stays_lit(self):
-        """The recorded hold, 2026-11-11: a coding agent over ACP waited on Allow once / Reject for a delete, he typed "is that the only file
-        it removes?", and the line was written down as the answer and sent at the stopped turn - dots under it while nothing ran, then
-        handed over a second time when the turn moved (told twice, drawn twice). It waits as a line does; the request stays open."""
-        from taskuary import permissions
-        g, rid = self.held()
-        sent = []; self.t.prompt = lambda *a, **k: sent.append(a); self.t.steerable = lambda: True
-        with mock.patch.object(term, 'is_acp', return_value=True), mock.patch.object(permissions, 'pending', return_value=[{'id': 'p1'}]):
-            out = waitroom.add(self.s, self.tid, 'is that the only file it removes?', 'owner')
-        self.assertEqual((out['delivered'], out['state']), (0, 'held_ask'))
-        self.assertEqual(sent, []); self.assertIn(g, ws.HELD); self.assertEqual(len(ws.status(self.s, self.tid)['requests']), 1)
-        self.assertEqual(len(self.s.waiting_notes(self.tid)), 1)
 
     def test_a_button_named_in_words_still_presses_it(self):
         g, rid = self.held()

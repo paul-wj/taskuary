@@ -54,7 +54,6 @@ test("a card without the server's words falls back to its plain fields", () => {
   assert.equal(stateOf(it("asked"), "asked you"), "asked you");
 });
 
-
 test("a row reads cleanly: its task number, the agent on an agent row, an address's name, one line for a repeat", () => {
   // the owner, 2026-09-30: "let's clean this table up per row - it looks messy and maybe include task numbers?"
   assert.equal(refOf({ tid: 887 }), "TQ-0887");

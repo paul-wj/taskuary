@@ -7,11 +7,10 @@ takes on its own, and this is the agent's call. The call is a route row like any
 task's "AI used" fold shows it. The strong model gets no tools: it thinks, the agent acts.
 """
 from loguru import logger
+from . import shipped
 
 RULE = 'agent asked'
-SYSTEM = ("An agent working on a task for its owner is stuck on a hard judgement or reasoning step and asks you, a stronger model. Think "
-          "it through carefully. Answer the question directly: your answer first, then the reasoning that decides it, briefly. You have "
-          "no tools and cannot look anything up - when the context given is not enough to decide, say exactly what is missing.")
+SYSTEM = shipped.prompt('askstronger')
 
 
 def ask(store, task_id: int, question: str, context: str = '') -> dict:
@@ -24,8 +23,7 @@ def ask(store, task_id: int, question: str, context: str = '') -> dict:
     task = store.get_task(int(task_id))
     if not task: raise ValueError(f'no task {task_id}')
     pick, model = brainroute.strong_for(store, 'general', task)
-    if not pick: return {'ok': False, 'says': 'no brain here has a stronger model or a higher effort to ask - decide with what you have, '
-                                              'and say in your answer which judgement you were unsure of'}
+    if not pick: return {'ok': False, 'says': 'no brain here has a stronger model or a higher effort to ask: the judgement stays yours'}
     said = f"The agent asked {brainroute._said(store, pick)}'s strong gear{f', {brainroute.spell(model)}' if model else ''}, as it was stuck"
     rid = brainroute.log(store, brainroute.Route('general', 'strong', pick, model or '', 'strong', [], RULE, said), task_id)
     try:

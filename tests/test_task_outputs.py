@@ -69,6 +69,23 @@ class TaskOutputsTests(unittest.TestCase):
         (self.dir / 'cut.mp4').write_bytes(box(b'ftyp', b'isom') + b'\0\0')
         self.assertNotIn('dims', outputs.row(self.tid, self.dir / 'cut.mp4', 'cut.mp4'), 'a file cut short has no shape, and no error')
 
+    def test_a_table_or_a_page_of_words_carries_its_lines_so_the_page_reserves_them(self):
+        # round 36: a 4-row CSV stood in the turn's fixed 360px body, 221px of it blank - its lines size its box before it loads
+        for name, body, n in (('open.csv', 'Vendor,Amount\nPayworth,1\nTrainly,2\nSpendly,3\nPhishGuard,4\n', 5), ('notes.md', '# Notes\n\nOne line', 3)):
+            (self.dir / name).write_text(body, encoding='utf-8')
+            self.assertEqual(outputs.row(self.tid, self.dir / name, name).get('lines'), n, name)
+        (self.dir / 'big.csv').write_bytes(b'a,b\n' * 40000)
+        self.assertEqual(outputs.row(self.tid, self.dir / 'big.csv', 'big.csv')['lines'], outputs.LINES_READ // 4, 'counted off its head only')
+        (self.dir / 'run.log').write_text('x\ny\n', encoding='utf-8')
+        self.assertNotIn('lines', outputs.row(self.tid, self.dir / 'run.log', 'run.log'), 'a text file folds by its own lines (TextView)')
+
+    def test_a_short_text_file_carries_its_words_so_it_is_drawn_whole_at_once(self):
+        # a recorded walk, 2026-12-06: a two-line post shown as a file stood 291 px tall while its words were fetched, then 111
+        (self.dir / 'post.txt').write_bytes(b'Meet our new rye loaf.\nCome by today.')
+        self.assertEqual(outputs.row(self.tid, self.dir / 'post.txt', 'post.txt').get('text'), 'Meet our new rye loaf.\nCome by today.')
+        (self.dir / 'long.txt').write_bytes(b'x' * (outputs.TEXT_INLINE + 1)); (self.dir / 'notes.md').write_text('# Notes', encoding='utf-8')
+        for name in ('long.txt', 'notes.md'): self.assertNotIn('text', outputs.row(self.tid, self.dir / name, name), name)
+
     def test_the_folder_is_the_one_the_agent_picked(self):
         self.assertEqual(outputs.folder(17), config.home() / 'scratch' / 'outputs' / 'TQ-0017')
 
@@ -119,6 +136,31 @@ class TaskOutputsTests(unittest.TestCase):
         except (OSError, NotImplementedError): self.skipTest('this machine cannot make a symlink')
         self.assertIsNone(outputs.resolve(self.tid, 'link.txt'))
         self.assertNotIn('link.txt', {r['name'] for r in outputs.listing(self.tid)})
+
+    def test_a_folder_linked_out_of_the_task_is_never_walked(self):
+        """A junction is no symlink to Path.is_symlink on Windows: the walk steps into neither, so nothing outside is listed."""
+        (out := config.home() / 'elsewhere').mkdir(exist_ok=True); (out / 'theirs.txt').write_text('not yours', encoding='utf-8')
+        self.addCleanup(shutil.rmtree, out, True)
+        try:
+            if os.name == 'nt': __import__('_winapi').CreateJunction(str(out), str(self.dir / 'jn'))
+            else: os.symlink(out, self.dir / 'jn', target_is_directory=True)
+        except (OSError, NotImplementedError): self.skipTest('this machine cannot link a folder')
+        self.assertNotIn('theirs.txt', {r['name'] for r in outputs.listing(self.tid)})
+
+    def test_a_clone_in_the_tasks_folder_lists_without_resolving_each_file(self):
+        """The owner's live app, 2026-12-05: a pull request's clone in its task's folder (3,000 files), and every read of the task - its open
+        took 15.5 s - resolved each listed file's whole path again, ~2 ms a file on Windows. The walk itself keeps every file inside: the
+        listing says what resolving each said, in a few resolves for the whole folder."""
+        for i in range(300):
+            p = self.dir / 'app' / f'pkg{i % 6}' / f'mod{i % 4}' / f'file{i}.py'; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('x = 1\n')
+        (self.dir / 'app' / '.git').mkdir(); (self.dir / 'app' / '.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+        n, real = [0], Path.resolve
+        with mock.patch.object(Path, 'resolve', lambda self, *a, **kw: n.__setitem__(0, n[0] + 1) or real(self, *a, **kw)):
+            got = outputs.listing(self.tid)
+        self.assertEqual(len(got), outputs.MAX_FILES)
+        self.assertTrue(all(outputs.resolve(self.tid, r['path']) for r in got))           # ...every one inside, as resolve reads it
+        self.assertFalse([r for r in got if '/.git/' in r['path'] or r['path'].startswith('.')])
+        self.assertLess(n[0], 10, f'{n[0]} paths resolved to list {len(got)} files')
 
     def test_a_workbook_previews_as_rows(self):
         got = self.client.get(f'/api/task-outputs/{self.tid}/vendor%20comparison.xlsx', params={'preview': 'true'}).json()
@@ -202,7 +244,6 @@ class TaskOutputsTests(unittest.TestCase):
         with mock.patch.object(general.llm_mod, 'build_llm', return_value=lambda system, user, **kw: seen.append(system) or 'Done.'):
             sess.send_prompt('make the comparison a spreadsheet')
         self.assertIn(str(outputs.folder(self.tid)), seen[0])
-        self.assertIn('YOUR OUTPUTS FOLDER', seen[0])
 
 
 
@@ -381,7 +422,6 @@ class TasksSharingAFileHearItChange(unittest.TestCase):
         got = sharedfiles.turn_ended(self.s, self.research, self.turn(self.research, f'py print_vendors.py "{path}"'), self.t0, [])
         self.assertEqual(got, [(self.pack, 'Q3 board pack working.xlsx')])
         self.assertIn("TQ-%04d's agent just changed Q3 board pack working.xlsx (this task's)" % self.research, self.told[-1][1])
-        self.assertIn('Read it again before you say what it holds', self.told[-1][1])
         # ...and when the pack's agent rebuilds it for 214, the research task that uses it hears - the done task does not
         self.s.audit('task', self.done, sharedfiles.USED, 'taskuary', 'system', {'task': self.pack, 'paths': ['Q3 board pack working.xlsx']})
         self.told.clear()

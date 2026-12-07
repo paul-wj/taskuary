@@ -2,16 +2,15 @@
 // drafts waiting on Send, the steps only the owner can take ("On you: …"), or "Nothing left to do here". Where the chat is the task's home the
 // drafts are their cards, inside Next steps (`next`, TaskPage's chat cards, so each draft is drawn once); elsewhere a
 // line each. An On you step's mark says whose it is, never a press.
+import { fate } from "./cardView.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Box, CircularProgress, IconButton, Tooltip, Typography } from "@mui/material";
 import AttachFileIcon from "@mui/icons-material/AttachFile";
 import SendIcon from "@mui/icons-material/ArrowUpward";
-import api from "./api.js";
 import { hasReply, nextSteps, oneLine } from "./agentSummary.js";
 import { isCardReview } from "./actionCard.js";
 import { Md } from "./md.jsx";
 import { MicButton } from "./ui.jsx";
-import { MESSAGE } from "./kinds.js";
 import { senderName } from "./personName.js";
 import { keepUnsent, unsent } from "./unsent.js";
 import { AttachChip, AttachRow, IMAGE_ACCEPT, INLINE_CHIPS, fileChips, fileState, usePromptImages, useSendWhenUp } from "./promptImages.jsx";
@@ -19,6 +18,9 @@ import { ALERT_INK, BORDER, DIM, FAINT, INK } from "./theme.jsx";
 import { label as btn } from "./buttons.js";
 import { t } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
+import api from "./api.js";
+import { MESSAGE } from "./kinds.js";
+import { SuggestChips, useSuggest } from "./SuggestChips.jsx";
 
 // ...a chatbot's answer, split into sections to read (the owner, 2026-11-05): a short bold heading over each, no rules, no boxes but the email's
 const HEAD = { display: "block", color: INK, fontSize: 13.5, fontWeight: 700, mt: 1.5, mb: 0.25 };
@@ -55,7 +57,6 @@ export default function AgentSummary({ summary, reviews = [], checklist = [], ac
     const r = (reviews || []).find((x) => x.ReviewId === id), k = (kept || []).filter((x) => x?.review === id).at(-1);
     return k ? { ...(r || {}), ReviewId: id, DraftText: k.text, FromName: k.to || r?.FromName, FromEmail: r?.FromEmail } : r;
   }).filter((r) => r && String(r.DraftText || "").trim());
-  const fate = (r) => r.Status === "sent" || r.DeliveryState === "sent" ? "sent" : r.Status === "pending" ? "" : "not sent";
   const Drafted = () => drafted.map((r) => <Box key={r.ReviewId} data-tq-drafted-then="" sx={{ mt: 1, px: 1.5, py: 1, borderLeft: "3px solid var(--tq-border, #dcd6ca)", color: DIM, fontSize: 13, lineHeight: 1.5 }}>
     <Typography component="span" sx={{ display: "block", fontSize: 11.5, fontWeight: 700, color: FAINT, mb: 0.25 }}>
       {["Drafted", who(r) && `to ${who(r)}`, fate(r)].filter(Boolean).join(" · ")}</Typography>
@@ -151,11 +152,16 @@ export function NoAgentChat({ task, reviews = [], cards = null, closed = "", han
 // from, the files), the words, the mic, the box's own buttons (`extra`: a Terminal toggle, a stop), Send. The paperclip and the mic are not
 // props to leave out. `root`: the form element (assistant-ui's Composer root in the general chat), `input` and `send` the box's own; `onFiles`
 // takes what the paperclip picked, `accept` narrows it, `onMic` the words dictated
+// `suggest`: { text, put, where, taskId, picks } - the words in the box and how to set them: a list under his caret of things he can pick
+// (SuggestChips) - Tab or a click puts one in as a token, Esc hides it. Picking only edits his words; Enter sends the box, its tokens in
+// `picks.list` for the door that sends it (usePicks; a door without it is offered words alone)
 export function OneBox({ root = "form", rootProps = {}, onFiles, accept, attachBusy = false, attachTitle = "Attach a file - or paste or drop one here",
-  chips = null, input, onMic, extra = null, send }) {
+  chips = null, input, onMic, extra = null, send, suggest = null }) {
   useLocale();
-  const Root = root, pick = useRef(null);
-  return <Root className="tq-aui-composer" data-tq-one-box="" {...rootProps}>
+  const Root = root, pick = useRef(null), sg = useSuggest(suggest || undefined);
+  return <Root className="tq-aui-composer" data-tq-one-box="" {...rootProps} onKeyDownCapture={(e) => { if (!sg.onKeyDownCapture(e)) rootProps.onKeyDownCapture?.(e); }}
+    onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) sg.hide(); rootProps.onBlurCapture?.(e); }}>
+    <SuggestChips sg={sg} />
     <Tooltip title={attachBusy ? t("Uploading…") : attachTitle}><span>
       <IconButton size="small" className="tq-aui-attach" data-tq-box-attach="" aria-label={attachTitle.replace(/ - .*/, "")} disabled={attachBusy} onClick={() => pick.current?.click()}
         sx={{ width: 30, height: 30, p: 0, color: "var(--tq-secondary, #6e685f)" }}><AttachFileIcon sx={{ fontSize: 18 }} /></IconButton></span></Tooltip>
@@ -173,8 +179,10 @@ export const micInto = (put) => (t) => put((w) => (w.trim() ? `${w.trimEnd()} ${
 // ...a task's chat before its first agent, an item's Agent tab, the coding chat: words in a textarea, files through usePromptImages
 // (`chips`: what it goes with; `cannot`: why a file cannot go; `extra`: the box's own buttons; `emptyOk`: Send with nothing typed - the item alone
 // is the job; `onSend` null: a box whose press is the form's own (RunForm's Start), so Enter adds nothing and no Send is drawn)
+// `where`/`taskId`: what the box's suggestions are for (OneBox.suggest) - every box that sends has them; `picks` (usePicks) where its door
+// carries the things he picks to the agent
 export function PromptBox({ text, setText, pics, busy = false, onSend = null, placeholder, label = "", title, chips = null, inputRef = null, cannot = null,
-  boxAttrs = {}, sendAttrs = {}, extra = null, sendOff = false, emptyOk = false, autoFocus = false }) {
+  boxAttrs = {}, sendAttrs = {}, extra = null, sendOff = false, emptyOk = false, autoFocus = false, where = "box", taskId = null, picks = null }) {
   useLocale();
   const empty = !emptyOk && !(text.trim() || pics.imgs.length || pics.busy), any = !!(chips || pics.imgs.length || pics.busy || pics.err);
   const { go, waiting } = useSendWhenUp(pics, () => onSend?.()), spin = busy || waiting;
@@ -184,7 +192,7 @@ export function PromptBox({ text, setText, pics, busy = false, onSend = null, pl
     input={<Box component="textarea" className="tq-aui-input" ref={inputRef} {...boxAttrs} rows={1} value={text} disabled={busy} autoFocus={autoFocus} onChange={(e) => setText(e.target.value)}
       onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent?.isComposing) { e.preventDefault(); go(); } }}
       placeholder={placeholder} aria-label={label} />}
-    onMic={micInto(setText)} extra={extra}
+    onMic={micInto(setText)} extra={extra} suggest={onSend && !busy ? { text, put: setText, where, taskId, picks } : null}
     send={onSend && <button type="submit" className="tq-aui-send" {...sendAttrs} aria-label={label} title={title} disabled={spin || empty || sendOff}>
       {spin ? <CircularProgress size={14} sx={{ color: "#fff" }} /> : <SendIcon fontSize="small" />}</button>} />;
 }

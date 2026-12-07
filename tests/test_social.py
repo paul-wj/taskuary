@@ -124,6 +124,24 @@ class BlueskyReadsAndPosts(unittest.TestCase):
         self.assertTrue(sent['record']['createdAt'].endswith('Z'))
         self.assertEqual(out['rows'][0]['url'], 'https://bsky.app/profile/alex.bsky.social/post/k1')
 
+    def test_a_post_carries_its_picture_and_its_manual_says_it_takes_one(self):
+        """Walk 42: the Bluesky post tool said it took words alone, and an agent with a picture for it raised a separate card and went to the
+        site. Its picture goes up with it, as the post's embedded image, and what it takes is read from the one catalogue."""
+        import tempfile
+        from pathlib import Path
+        from taskuary import docsync, proposals
+        pic = Path(tempfile.mkdtemp()) / 'portal.png'; pic.write_bytes(b'\x89PNG stand-in')
+        blob = {'$type': 'blob', 'ref': {'$link': 'bafk1'}, 'mimeType': 'image/png', 'size': 14}
+        answers = [_Resp({'blob': blob}), _Resp({'uri': 'at://did:plc:abc/app.bsky.feed.post/k2'})]
+        with mock.patch.object(social.requests, 'post', return_value=_Resp(SESSION)), \
+             mock.patch.object(social.requests, 'request', side_effect=answers) as req:
+            social.run_bluesky_post(_bsky_cfg(text='The portal is live.', image_path=str(pic), alt='The portal'))
+        up, made = req.call_args_list
+        self.assertIn('com.atproto.repo.uploadBlob', up[0][1]); self.assertEqual(up.kwargs['headers']['Content-Type'], 'image/png')
+        self.assertEqual(made.kwargs['json']['record']['embed'], {'$type': 'app.bsky.embed.images', 'images': [{'alt': 'The portal', 'image': blob}]})
+        self.assertIn('bluesky_post', proposals.MEDIA)
+        self.assertEqual([f for f, _, _ in docsync.tool_fields('bluesky_post')[1]], ['text', 'media'])
+
     def test_an_over_long_post_is_refused_before_the_call(self):
         """A post refused for length is one the owner already approved, so the refusal has to
         happen here rather than as a 400 nobody sees."""
@@ -452,13 +470,12 @@ class RedditAndXAreWired(unittest.TestCase):
         self.assertIn('developer app', cat.by_type('x')['desc'])
 
     def test_a_post_card_is_named_by_its_own_press_never_its_tool(self):
-        # "1 of 3 · next: write x post on X (Twitter)" (design round 6, D3): the next card's line is the card's own words
+        # "1 of 3 · next: write x post on X (Twitter)" (design round 6, D3): a card is named by its own words
         from taskuary import cardqueue, proposals
         s = MemoryStore(); tid = Factory(s).task(title='Post the Q3 headline')
         self.assertEqual(proposals.tool_words(s, {'action': 'run_tool', 'type': 'x_post', 'text': 'Q3 is in.'}), 'post to X')
         for t in ('linkedin_post', 'x_post'): proposals.queue(s, tid, {'action': 'run_tool', 'type': t, 'text': 'Q3 is in.'})
-        q = cardqueue.state(s, tid)
-        self.assertEqual(cardqueue.line(q), '1 of 2 · next: post to X')
+        self.assertEqual(cardqueue.what(s, cardqueue.state(s, tid)['units'][1]), 'post to X')
 
     def test_a_post_he_dismissed_raised_again_is_his_no_not_a_second_card(self):
         # the roads audit, 2026-11-19 (#7): a post, a payment, an email stay cards, but they ask the one rule the shell's, the browser's and

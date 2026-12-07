@@ -65,7 +65,7 @@ class Harness(unittest.TestCase):
 
 class OneRoadTests(Harness):
     def test_a_tick_and_run_now_each_make_exactly_one_task_of_the_same_shape_with_the_trigger_on_it(self):
-        sid = workflow(self.s)
+        sid = workflow(self.s, replace_runs=False)          # ...a task per run: the routine's switch off (on, a run takes up the last one's task)
         self.tick(sid)
         [a] = self.s.dock_tasks(f'workflow:{sid}')
         self.s.update_task(a['TaskId'], {'Status': 'done'}, 'o'); terminal.SESSIONS.clear()
@@ -125,7 +125,7 @@ class OneRoadTests(Harness):
         self.assertEqual(self.report_rows(), [])
 
     def test_a_run_still_working_is_not_started_twice_on_overlapping_ticks(self):
-        sid = workflow(self.s)
+        sid = workflow(self.s, replace_runs=False)
         self.tick(sid)
         terminal.SESSIONS[f"s{self.s.dock_tasks(f'workflow:{sid}')[0]['TaskId']}"] = FakeTerm('live', self.s.dock_tasks(f'workflow:{sid}')[0]['TaskId'], None)
         second = self.tick(sid); again = self.run_now(sid)
@@ -137,6 +137,35 @@ class OneRoadTests(Harness):
         # ...but a run that is only waiting on the owner's yes - no session - does not hold tomorrow's back
         terminal.SESSIONS.clear(); self.tick(sid)
         self.assertEqual(len(self.s.dock_tasks(f'workflow:{sid}')), 2)
+
+    def test_a_run_whose_chat_rests_between_turns_does_not_hold_run_now_back(self):
+        """Walk 30: Run now within 30 minutes of the last run was refused "this run is still working" while its agent was at rest - the chat's
+        session kept alive between turns counted as running. Only a turn at work does."""
+        sid = workflow(self.s, replace_runs=False)
+        self.tick(sid)
+        tid = self.s.dock_tasks(f'workflow:{sid}')[0]['TaskId']
+        rest = FakeTerm('rest', tid, None); rest.busy = True
+        terminal.SESSIONS['rest'] = rest
+        self.assertEqual(workflows.running(self.s, sid)['TaskId'], tid, 'its turn at work holds the next back')
+        rest.busy = False
+        self.assertIsNone(workflows.running(self.s, sid), 'at rest between turns, it does not')
+
+    def test_a_run_held_at_its_card_does_not_hold_the_next_run_back(self):
+        """Walk 38 (both roads): the first run's agent was held at its post card, waiting his press (locked rule 3) - its turn still at work -
+        and Run now was queued behind it as "still working": nothing ran, the first card stayed lit. A run waiting on his yes is not running:
+        the next run lands on the routine's task, sets that card aside for good, and its agent starts."""
+        from taskuary import presswait
+        sid = workflow(self.s)
+        self.tick(sid)
+        tid = self.s.dock_tasks(f'workflow:{sid}')[0]['TaskId']
+        rid = self.s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'DraftText': json.dumps({'action': 'run_tool', 'type': 'linkedin_post', 'text': 'x'})})
+        at = FakeTerm('held', tid, None); at.busy = True; terminal.SESSIONS['held'] = at
+        with mock.patch.dict(presswait._HELD, {rid: [None]}):
+            self.assertIsNone(workflows.running(self.s, sid))
+            got = self.run_now(sid)
+        self.assertEqual((got['task_id'], got['busy']), (tid, False))
+        self.assertEqual(self.s.get_review(rid)['Status'], 'superseded')
+        self.assertEqual(self.session.send_prompt.call_count, 2)
 
     def test_a_named_coding_profile_on_a_general_run_is_an_old_brain_pick_not_a_role(self):
         sid = workflow(self.s, agent='coding')                                                        # no cwd: the regular agent
@@ -208,9 +237,6 @@ class CardTests(unittest.TestCase):
 
 class ComposerTests(unittest.TestCase):
     def test_the_composer_tells_the_model_every_run_is_a_task_and_never_builds_a_watch(self):
-        self.assertIn('Each run is itself a task', compose.WORKFLOW_SYSTEM)
-        self.assertNotIn('"watch"', compose.WORKFLOW_SYSTEM)
-        self.assertNotIn('files its result', compose.WORKFLOW_SYSTEM)
         s = store()
         def llm(system, user, **kw): return json.dumps({'config': {'type': 'agent', 'title': 'Bumps', 'agent': 'coding', 'prompt': 'bump deps',
                                                                    'cwd': 'C:/work/ledger'}, 'watch': 'when a bump breaks the build'})

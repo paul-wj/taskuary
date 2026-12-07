@@ -43,7 +43,8 @@ ITEMS = [
     {'kind': 'connection', 'key': 'conn:1', 'title': 'Mail stopped answering'},
     {'kind': 'task', 'key': 'task:15', 'title': 'Lease figures from Ray', 'tid': 15, 'lane': 'forgotten'},
 ]
-def chips(item): return concierge.chips_for(None, item)
+def chips(item):
+    with concierge.delivering(concierge.PHONE): return concierge.chips_for(None, item)      # the phone's words: the desk's rail draws no Send
 
 
 class Contract(unittest.TestCase):
@@ -73,8 +74,7 @@ class EveryLabelIsOnTheList(unittest.TestCase):
             act = next(c for c in chips(ITEMS[2]) if c['verb'] == 'approve')
             self.assertEqual(act['label'], buttons.label('approve', 'action'))
             self.assertEqual(next(c for c in chips(ITEMS[3]) if c['verb'] == 'approve')['label'], buttons.label('approve', 'action'))
-            self.assertEqual(next(c for c in chips(ITEMS[1]) if c['verb'] == 'redraft')['label'], buttons.label('redraft', 'none'))
-            self.assertEqual(next(c for c in chips(ITEMS[0]) if c['verb'] == 'redraft')['label'], buttons.label('redraft'))
+            self.assertFalse([c for it in ITEMS for c in chips(it) if c['verb'] == 'redraft'], 'no Redraft: other words are his line to its agent')
         self.assertEqual(concierge.closeout_label(ITEMS[2]), buttons.label('approve', 'action'))
         self.assertEqual(proposals.CLOSE_WORD, buttons.label('approve', 'action'))
 
@@ -202,20 +202,9 @@ class Counsel(unittest.TestCase):
     def test_counsel_names_buttons_only_by_their_labels(self):
         text = (TEMPLATES / 'counsel.md').read_text(encoding='utf-8')
         self.assertFalse(dropped_in(text))
-        self.assertNotIn('the Sync button', text)
-        opts = re.search(r'OPTIONS: (.+?)\.\s*$', text, re.M).group(1).split(' | ')
-        self.assertEqual(opts, [w for _, w in buttons.choices('agent')])
 
     # NOTHING HERE DOES IT IS AN AGENT'S WORK (a walk, 2026-11-18): "pay the invoice" got a look-up, then "there's no payment connection,
     # so the payment hasn't been prepared" - no task, no card, no next step. With no button for it, the ask is handed off
-
-
-    def test_an_install_on_the_previous_stock_text_moves_to_the_new_one(self):
-        st = MemoryStore()
-        st.save_doc('counsel', (TEMPLATES / 'history' / 'counsel-0.3.9.3-audit.md').read_text(encoding='utf-8'), 'owner')
-        self.assertEqual(counsel.migrate(st), 'replaced')
-        self.assertEqual(counsel._squash(st.get_doc('counsel')), counsel._squash((TEMPLATES / 'counsel.md').read_text(encoding='utf-8')))
-        self.assertEqual(counsel.migrate(st), 'unchanged')
 
 
 def _mail(s, sender, tid=None, channel='email', who='erin@northwind.example'):

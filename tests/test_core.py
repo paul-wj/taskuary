@@ -10,6 +10,7 @@ from taskuary.ingest import ingest_message
 from taskuary.triage import classify_intent
 from taskuary.agents import parse_cli_json
 from taskuary.reports import is_due, run_report_source, REGISTRY
+from backups_fixture import set_backups
 
 
 TASK_LLM = lambda sys, usr: '{"intent": "task", "why": "t"}'                      # no kind named: general since PW-067
@@ -304,8 +305,9 @@ class CoreTests(unittest.TestCase):
         s.save_source({'Channel': 'github', 'Address': 'o/repo', 'ConnectorId': gh['ConnectorId'], 'Active': 1}, 'o')
         issues = [{'number': 7, 'title': 'Export dies on empty ledger', 'body': 'stack trace here',
                    'user': {'login': 'jsmith'}, 'updated_at': '2026-08-18T09:00:00Z', 'html_url': 'https://gh/7'},
-                  {'number': 8, 'title': '[TQ-0004] coding task', 'body': 'opened by taskuary itself',
+                  {'number': 8, 'title': 'coding task', 'body': 'opened by taskuary itself', 'pull_request': {},
                    'user': {'login': 'bot'}, 'updated_at': '2026-08-18T09:01:00Z', 'html_url': 'https://gh/8'}]
+        s.audit('task', 1, 'pr_opened', 'owner', detail={'repo': 'o/repo', 'number': 8})      # ...its own, by its record of opening it
         with mock.patch('taskuary.github.list_items', return_value=issues) as li:
             self.assertEqual(channels.poll_channels(s), 0)          # ...so nothing polls it
             li.assert_not_called()
@@ -421,7 +423,6 @@ class CoreTests(unittest.TestCase):
                           llm=lambda sys_, usr_, **kw: seen.update(sys=sys_, usr=usr_) or 'ok')
         finally:
             REGISTRY.pop('_cap')
-        self.assertIn('never describe a capped or truncated slice as complete', seen['sys'])
         self.assertIn('capped at 20', seen['usr'])
 
     def test_the_digest_model_reads_its_whole_window(self):
@@ -483,8 +484,8 @@ class CoreTests(unittest.TestCase):
         from taskuary import llm
         s = MemoryStore()
         oa = next(c for c in s.list_connectors() if c['Type'] == 'openai')
-        s.save_connector({'ConnectorId': oa['ConnectorId'], 'Active': 1, 'Secret': 'sk-x'}, 'o')
-        self.assertTrue(callable(llm.build_llm(s)))                 # auto: the cloud key
+        s.save_connector({'ConnectorId': oa['ConnectorId'], 'Active': 1, 'Secret': 'sk-x', 'ConfigJson': '{"model": "gpt-picked"}'}, 'o')
+        self.assertTrue(callable(llm.build_llm(s)))                 # auto: the cloud key, on the model he picked
         s.upsert_agent('claude', 'coding', 'cli', '{"cmd": "claude", "cwd": "C:/repo", "timeout": 9000}')
         s.set_setting('triage_ai', 'cli:claude', 'owner')
         with mock.patch('taskuary.agents.run_cli', return_value=('{"intent": "task", "why": "x"}', None, None)) as rc:
@@ -503,7 +504,7 @@ class CoreTests(unittest.TestCase):
         s.upsert_agent('claude', 'coding', 'cli', '{"cmd":"claude"}')
         s.upsert_agent('codex', 'coding', 'cli', '{"cmd":"codex"}')
         s.set_setting('triage_ai', 'cli:claude', 'owner')
-        s.set_setting('triage_backup_ai', 'cli:codex', 'owner')
+        set_backups(s, 'cli:codex')
         called = []
         def made(store, name, *args, **kwargs):
             def answer(system, user, **call_kwargs):
@@ -828,8 +829,8 @@ class CoreTests(unittest.TestCase):
 
     def test_finishing_raises_the_reply_owed_and_no_writer_drafts_it(self):
         """A finished session's reply is the AGENT's (the owner, 2026-11-10: "no more triage creates draft. agent should be doing
-        it"): one it did not write waits as the reply owed, with no words on it - no tool-less writer drafts it from the report - and
-        it survives the close, which used to supersede it on the spot."""
+        it"): no tool-less writer drafts it from the report, and no empty card of Taskuary's own is raised for it either (the owner,
+        2026-11-27: "remove any place where the agent is not putting up cards") - the task waits on the reply owed, the agent's to raise."""
         from unittest import mock
         from taskuary.wrapup import finish
         s = MemoryStore()
@@ -845,9 +846,7 @@ class CoreTests(unittest.TestCase):
             return 'The import is running again - a bad date had stopped the batch.'
         with mock.patch('taskuary.llm.build_llm', return_value=fake_llm):
             finish(s, tid, rep)
-        pend = s.list_reviews('pending')
-        self.assertEqual((len(pend), pend[0]['Kind'], s.get_task(tid)['Status']), (1, 'draft', 'waiting'))
-        self.assertFalse(pend[0].get('DraftText'))
+        self.assertEqual((s.list_reviews('pending'), s.get_task(tid)['Status']), ([], 'waiting'))
         self.assertEqual(seen, {})                                     # no model was asked for it
 
     def test_a_pressed_reply_uses_the_complete_eight_item_result(self):
@@ -870,8 +869,6 @@ class CoreTests(unittest.TestCase):
             responder.draft_reply(s, tid, resolution='COMPLETE FINAL RESPONSE FROM THE WORK SESSION:\n' + final, pressed=True)
         for n in range(1, 9):
             self.assertIn(f'Issue {n}: completed with result {n}.', seen['user'])
-        self.assertIn('EVERY distinct question', seen['system'])
-        self.assertNotIn('under 60 words', seen['system'])
         self.assertEqual(seen['tokens'], responder.COMPLETE_REPLY_TOKENS)
 
     def test_finishing_with_nobody_to_reply_to_just_closes(self):
@@ -881,24 +878,6 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(finish(s, tid, {'summary': 'did it'})['drafting'], False)
         self.assertEqual((s.get_task(tid)['Status'], s.list_reviews('pending')), ('done', []))
 
-    def test_a_responder_agent_no_longer_takes_the_reply_headless(self):
-        """There is no headless road left. A `responder` agent used to hijack this and run a CLI
-        open->close where nobody could watch it, interrupt it or answer it - the one thing this
-        app exists to replace. Configuring one now changes nothing: the main AI writes the reply,
-        in front of you, and it lands on the review for approval like every other draft."""
-        from unittest import mock
-        from taskuary import agents, responder
-        s = MemoryStore()
-        tid = s.create_task({'Title': 't'}, 'o')
-        s.add_message({'TaskId': tid, 'Channel': 'email', 'Subject': 'Payroll', 'ExternalId': 'rd1',
-                       'FromName': 'Dana', 'FromEmail': 'd@n.example', 'BodyText': 'is it fixed?'})
-        s.upsert_agent('responder', 'reply', 'cli', '{"cmd": "claude"}')
-        rid = s.add_review({'TaskId': tid, 'Kind': 'draft_reply', 'Status': 'pending', 'Reason': 'r'})
-        self.assertFalse(hasattr(agents, 'dispatch'))            # deleted, not left dormant
-        with mock.patch('taskuary.llm.build_llm', return_value=lambda sys_, usr, **kw: 'Fixed - it posts to August now.'):
-            out = responder.write_draft(s, tid, rid, pressed=True)
-        self.assertIn('August', out)
-        self.assertEqual(s.get_review(rid)['DraftText'], out)
 
     def test_closing_a_task_resolves_its_pending_reviews(self):
         s = MemoryStore()

@@ -17,9 +17,10 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 
-from taskuary import (bulkcard, card, cardqueue, chatlog, conversation, general, landing, outbound, pagestep, proposals, reports, scopes, server,
+from taskuary import (bulkcard, card, cardqueue, chatlog, conversation, general, handsign, landing, outbound, pagestep, proposals, reports, scopes, server,
                       signin, workerstate as ws)
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 c = TestClient(server.app)
 OWNER = {'X-Taskuary-Token': 'pytest-owner-token'}
@@ -36,7 +37,9 @@ class World:
         conversation.hear(self.s, self.tid, turn=True)
         self.s.add_comment(self.tid, 'assistant', general.ASSISTANT_TYPE, 'It is set up for your press.')
         self._on = [mock.patch.object(server, 'store', self.s),
-                    mock.patch.object(general, 'to_agent', lambda st, t, said='', actor='owner', heard=None, **k: self.woken.append(said) or (heard and heard('woke')) or 'woke')]
+                    mock.patch.object(general, 'to_agent', lambda st, t, said='', actor='owner', heard=None, **k: self.woken.append(said) or (heard and heard('woke')) or 'woke'),
+                    # ...his signature saved: a card that asked for one (handsign.asked) is pressed like any other once it is
+                    mock.patch.object(handsign, 'stored', return_value='hand.png')]
         for m in self._on: m.start()
         general._WOKEN.clear()
 
@@ -54,8 +57,7 @@ class World:
 
     def press(self, rid: int, verb='approve', text=None) -> dict:
         out = c.post(f'/api/reviews/{rid}/decide', headers=OWNER, json={'verb': verb, **({'final_text': text} if text is not None else {})})
-        end = time.time() + .4
-        while time.time() < end and not self.woken: time.sleep(.02)
+        until(lambda: self.woken, .4)
         return out.json()
 
     def lifecycle(self, rid: int, ran: list, wakes: int):
@@ -204,6 +206,7 @@ def test_a_bulk_card_is_one_card_whose_one_press_does_every_row_once(w):
         assert len(sent) == 3 and not w.woken, 'pressed again, nothing more went; all went, nobody woken'
 
 
+@pytest.mark.no_send  # pins the hand-off road: a composer with no send
 def test_a_post_put_up_through_the_browser_keeps_every_further_press_on_its_one_card(w):
     """Not connected: his press hands the post to the agent's browser; the sign-in it needs and the site's final Post are HIS, each drawn on
     that same card as its next press - never a second card, never nothing to press."""
@@ -214,17 +217,20 @@ def test_a_post_put_up_through_the_browser_keeps_every_further_press_on_its_one_
     ws.record(w.s, w.tid, 'run1', 'input_needed', request_id='yourturn:signin-x', text='Your turn in the browser on x.example: sign in to X', source='api')
     got = w.cards()
     signin = pagestep.card_of(w.s, w.tid, 'yourturn:signin-x')
-    assert got[x]['status'] == 'pending' and got[x]['step'] == {'review': signin['ReviewId'], 'what': 'Your turn in the browser on x.example: sign in to X', 'card': x, 'press': 'done'}, got[x]
+    assert got[x]['status'] == 'pending' and got[x]['step'] == {'review': signin['ReviewId'], 'what': 'sign in to X', 'card': x, 'press': 'done'}, got[x]
     assert signin['ReviewId'] not in got, 'his sign-in is on the post\'s card, never a card beside it'
     ws.record(w.s, w.tid, 'run1', 'answered', request_id='yourturn:signin-x', text="I'm done", source='owner')
     assert not w.cards()[x].get('step') and w.s.get_review(signin['ReviewId'])['Status'] == 'approved'
     # ...and a shell step held on the way (the re-walk, 2026-11-25: the picture's upload, held, stood as a third tab behind LinkedIn)
-    li = w.act({'action': 'run_tool', 'type': 'linkedin_post', 'text': 'We close the month in four days.'})
+    li = w.act({'action': 'run_tool', 'type': 'linkedin_post', 'text': 'We close the month in four days.'}); w.cards()          # ...LinkedIn on his screen: X is the agent's to put up
     up = proposals.queue(w.s, w.tid, {'action': 'shell_act', 'sid': 'run1', 'turn': 0, 'command': 'agent-browser upload @e10 close.png', 'what': 'attach the picture'})['reviewId']
     got = w.cards()
-    assert got[x]['step']['review'] == up and up not in got and cardqueue.state(w.s, w.tid)['held'] == [li], 'the held upload is the X card\'s, in front of LinkedIn'
-    with mock.patch.object(proposals, '_run', return_value={'performed': 'attach the picture'}): assert w.press(up).get('ok')
+    # ...one thing asked at a time (locked 5; the owner, 2026-12-02: "never 2 cards waiting"): LinkedIn waits on his screen, the upload kept
+    # behind it as the X card's next press - never a card of its own
+    assert not got[x].get('step') and up not in got and got[li]['status'] == 'pending' and up in cardqueue.queued(w.s, w.tid), got
     w.s.decide_review(li, 'rejected', None, 'owner')
+    assert w.cards()[x]['step']['review'] == up and up not in w.cards(), 'LinkedIn settled: the held upload is the X card\'s next press'
+    with mock.patch.object(proposals, '_run', return_value={'performed': 'attach the picture'}): assert w.press(up).get('ok')
     held = proposals.queue(w.s, w.tid, {'action': 'browser_act', 'sid': 'run1', 'args': ['click', '@e20'], 'what': 'Publish your post on X'})['reviewId']
     got = w.cards()
     assert got[x]['step']['review'] == held and held not in got
@@ -249,6 +255,29 @@ def test_a_step_he_dismisses_stays_one_card(w):
     assert steps() == [step] and got[step]['status'] == 'rejected' and not w.woken, 'his no: on its card, and nobody woken'
 
 
+def test_his_no_to_a_step_of_a_card_he_handed_over_ends_that_card_as_dismissed(w):
+    """Walk 26, 2026-11-27, all three roads: Post via the browser on a Reddit card, the agent handed him the sign-in, he pressed Dismiss. The
+    card went on reading "Handed to the agent - it puts this up on Reddit in the browser, and its Post waits for you": nobody was putting
+    it up, the task read done, and the card behind it (LinkedIn) waited for good. His no to the step is his no to that card's road: it
+    reads dismissed where it stands, its agent is told so as his own, nobody is woken. One thing is asked at a time (locked 5; the owner,
+    2026-12-02: "never 2 cards waiting"): the sign-in is kept behind LinkedIn till that one is settled."""
+    rd = w.act({'action': 'run_tool', 'type': 'reddit_post', 'text': 'We close the month in four days. Ask me anything.'})
+    li = w.act({'action': 'run_tool', 'type': 'linkedin_post', 'text': 'We close the month in four days.'})
+    assert proposals.via_browser(w.s, rd, '')['ok']; w.woken.clear(); w.cards()          # ...LinkedIn comes up on his screen
+    ws.record(w.s, w.tid, 'run1', 'input_needed', request_id='signin:reddit.example', text='Sign in to Reddit so the post can be put up', source='api')
+    got = w.cards(); step = pagestep.card_of(w.s, w.tid, 'signin:reddit.example')['ReviewId']
+    assert not got[rd].get('step') and got[li]['status'] == 'pending' and step in cardqueue.queued(w.s, w.tid), 'kept behind LinkedIn'
+    w.s.decide_review(li, 'approved', None, 'owner')
+    got = w.cards()
+    assert got[rd]['step']['review'] == step and cardqueue.handed(w.s.get_review(rd)), 'LinkedIn settled: the sign-in is the Reddit card\'s next press'
+    w.s.decide_review(step, 'rejected', None, 'owner'); proposals.settle(w.s, w.s.get_review(step), 'reject')
+    got = w.cards()
+    assert not cardqueue.handed(w.s.get_review(rd)) and got[rd]['status'] == 'rejected' and not got[rd].get('step'), got[rd]
+    said = cardqueue.screen(w.s, w.tid)
+    assert card.view(w.s, w.s.get_review(rd))['words'] in said and 'Handed to you by his press' not in said and not w.woken, said
+
+
+@pytest.mark.no_send  # pins the hand-off road: a composer with no send
 def test_a_sign_in_is_one_card_that_carries_its_way_to_the_fill_page(w):
     """The card gallery, 2026-11-25: a sign-in step said its words twice - a chat line with "fill it in securely" over its card. One step, one
     card: the card says it and carries the fill page's way (`fill`), on its own or as the next press of the post it is on; a code the site asks
@@ -262,32 +291,28 @@ def test_a_sign_in_is_one_card_that_carries_its_way_to_the_fill_page(w):
     ws.record(w.s, w.tid, 'run1', 'input_needed', request_id='signin:x.example~2', text='Sign in to X to continue', source='api')
     assert w.cards()[x]['step']['fill'] is True, 'on the post it is the next press of: the same way there'
     ws.record(w.s, w.tid, 'run1', 'answered', request_id='signin:x.example~2', text='Signed in', source='owner'); w.cards()
-    ws.record(w.s, w.tid, 'run1', 'input_needed', request_id='signin:x.example~3', text=signin.CODE_ASK.format(site='x.example'), source='api')
+    ws.record(w.s, w.tid, 'run1', 'input_needed', request_id='signin:x.example~3', text='x.example took the saved sign-in and asks for a code - type it on the page to continue', source='api')
     assert 'fill' not in w.cards()[x]['step'], 'a code is typed on the page'
 
 
-def test_a_step_handed_to_him_on_a_page_is_a_card_in_the_line_one_at_a_time_and_his_done_settles_it(w):
+def test_a_step_handed_to_him_on_a_page_is_a_card_drawn_where_it_was_handed_and_his_done_settles_it(w):
     """The owner's live task, 2026-11-25: the agent wrote "I also opened a sign-in card for whois.com", the pane read "opening browser", and no
-    card stood. The step is a card of the one line: behind another card it waits its turn - its page with it - and the agent is told where
-    it stands; in front it is drawn with its I'm done, which closes it and tells its agent once."""
-    from taskuary import browsergate, taskstate
+    card stood. The step is a card like any other, with its I'm done, which closes it and tells its agent once - and one thing is asked at a
+    time (locked 5; the owner, 2026-12-02: "never 2 cards waiting"): handed while a letter waits, it is kept behind it and drawn at the foot
+    once the letter is settled."""
+    from taskuary import browsergate
     letter = _letter(w)
     ws.record(w.s, w.tid, 'run1', 'input_needed', request_id='yourturn:whois', text='Your turn in the browser on whois.example: sign in to see your domain', source='api')
     got = w.cards(); step = pagestep.card_of(w.s, w.tid, 'yourturn:whois')
-    assert step and step['ReviewId'] not in got and got[letter]['status'] == 'pending', 'one card at a time: the letter is in front'
-    said = pagestep.place(w.s, w.tid, 'yourturn:whois')
-    assert 'in line, 2 of 2' in said and 'erin@northwind.example' in said, said
-    ask = {'request_id': 'yourturn:whois', 'ask': 'turn', 'text': 'sign in'}
-    assert pagestep.shown(w.s, w.tid, ask) is None, 'no page is put to him beside the card that waits'
+    assert step and step['ReviewId'] not in got and got[letter]['status'] == 'pending', 'the letter waits on his screen, the step kept behind it'
     w.s.decide_review(letter, 'rejected', None, 'owner')
     got = w.cards()
-    assert got[step['ReviewId']]['status'] == 'pending' and pagestep.shown(w.s, w.tid, ask) == ask, 'in front: its card and its page'
-    assert 'on his screen now' in pagestep.place(w.s, w.tid, 'yourturn:whois')
+    assert got[step['ReviewId']]['status'] == 'pending' and list(got)[-1] == step['ReviewId'], 'the letter settled: the step is drawn at the foot'
     with mock.patch.object(browsergate, 'done', side_effect=lambda st, t, rid: bool(ws.record(st, t, 'run1', 'answered', request_id=rid, text="I'm done", source='owner')) or True) as done:
         assert w.press(step['ReviewId']).get('ok')
         w.press(step['ReviewId'])
     assert done.call_count == 1 and w.cards()[step['ReviewId']]['status'] == 'approved'
-    assert not [k for k in card.waiting(w.s, w.tid) if k['state'] == 'pending'], 'nothing is owed once he is done'
+    assert [k['rids'] for k in card.waiting(w.s, w.tid) if k['state'] == 'pending'] == [], 'the step is owed no more: nothing waits'
 
 
 # ── THE AGENT'S QUESTIONS, ONE CARD (the owner, 2026-11-26: an interview is one card answered with one press) ────────────────────────────
@@ -302,7 +327,7 @@ def _tool(w, name, **args):
     return r['content'][0]['text'], r['isError']
 
 
-def test_several_questions_are_one_card_nothing_is_raised_under_it_and_one_press_tells_its_agent_every_answer_once(w):
+def test_several_questions_are_one_card_and_one_press_tells_its_agent_every_answer_once(w):
     from taskuary import events
     said, err = _tool(w, 'ask_owner', question='Before I build the site', questions=ASKED)
     assert not err and 'one card' in said, said
@@ -310,15 +335,10 @@ def test_several_questions_are_one_card_nothing_is_raised_under_it_and_one_press
     assert [q['question'] for q in proposals.asks_of(json.loads(rv['DraftText']))] == [q['question'] for q in ASKED]
     drawn = w.cards()
     assert list(drawn) == [rid] and drawn[rid]['status'] == 'pending', 'one card, drawn to press'
-    # ...it is the agent's question (locked rule 4): no card under it, and no second set of questions
-    said, err = _tool(w, 'propose', kind='post', network='x', text='Harbor Bakery opens Saturday.')
-    assert err and 'your question to the owner stands' in said, said
-    assert _tool(w, 'ask_owner', questions=ASKED[:2])[1] and len(w.s._rows('SELECT 1 FROM review WHERE TaskId=?', (w.tid,))) == 1
     # ...his one press answers them all - the card as the page drew it, his answers beside it
     answers = ['Locals and visitors to the harbour', 'Home, Menu, Contact', '']
     out = c.post(f'/api/reviews/{rid}/decide', headers=OWNER, json={'verb': 'approve', 'shown': json.loads(rv['DraftText']), 'fields': {'answers': answers}}).json()
-    end = time.time() + .4
-    while time.time() < end and not w.woken: time.sleep(.02)
+    until(lambda: w.woken, .4)
     assert out.get('ok') and len(w.woken) == 1, (out, w.woken)
     # ...the card stays where it stood, showing his answers (rule 10), and its agent is told each one in the card's event
     after = w.cards()[rid]; kept = json.loads(w.s.get_review(rid)['FinalText'])['result']['answers']
@@ -327,22 +347,389 @@ def test_several_questions_are_one_card_nothing_is_raised_under_it_and_one_press
     assert '1. Who is the site for? - Locals and visitors to the harbour' in told and '3. What tone? - (left empty)' in told, told
     c.post(f'/api/reviews/{rid}/decide', headers=OWNER, json={'verb': 'approve', 'fields': {'answers': ['other', 'other', 'other']}})
     assert len(w.woken) == 1 and [a['answer'] for a in json.loads(w.s.get_review(rid)['FinalText'])['result']['answers']] == answers, 'a second press changed nothing'
-    # ...answered, the question no longer stands: the next card is raised
-    assert not cardqueue.asking(w.s, w.tid) and not _tool(w, 'propose', kind='post', network='x', text='Harbor Bakery opens Saturday.')[1]
+    assert not proposals.asks_waiting(w.s, w.tid), 'answered, the question no longer stands'
+
+
+def test_what_he_attaches_in_a_questions_cards_own_words_box_goes_with_his_answer(w):
+    """The owner, 2026-12-01: the card's own-words box "should match the prompt box with voice note and attachments allowed. It should be the
+    same code". It is the one prompt box, so a file he attaches there goes with his answer, as any line of his carries its files."""
+    from taskuary import events
+    _tool(w, 'ask_owner', questions=[{'question': 'Build it as planned?', 'choices': ['Yes'], 'other': 'Change something first'}])
+    [rv] = proposals.asks_waiting(w.s, w.tid)
+    out = c.post(f"/api/reviews/{rv['ReviewId']}/decide", headers=OWNER, json={'verb': 'approve', 'shown': json.loads(rv['DraftText']),
+                 'fields': {'answers': ['Change something first - use the layout in this sketch'], 'files': ['C:/uploads/sketch.png']}}).json()
+    assert out.get('ok'), out
+    told = events.render(events.pending(w.s, w.tid), fresh=True)
+    assert 'use the layout in this sketch' in told and 'C:/uploads/sketch.png' in told, told
+
+
+def test_his_line_in_the_box_answers_the_questions_card_and_never_greys_it(w):
+    """A line he typed under the 2-6 question card greyed it as one the chat moved past, though it was his answer. His typed line answers it
+    (locked rule 4): settled answered where it stood, each question by its number in his line, and nobody is woken by the card - his line is
+    how its agent hears the answer, once."""
+    from taskuary import events
+    _tool(w, 'ask_owner', questions=ASKED)
+    [rv] = proposals.asks_waiting(w.s, w.tid); rid = rv['ReviewId']
+    _line(w, '1. Locals and visitors\n2. One page\n3. Warm')
+    r = w.s.get_review(rid)
+    assert r['Status'] == 'approved' and w.cards()[rid]['status'] == 'approved', (r['Status'], r['DecideNote'])
+    assert [a['answer'] for a in json.loads(r['FinalText'])['result']['answers']] == ['Locals and visitors', 'One page', 'Warm']
+    assert not w.woken and not proposals.asks_waiting(w.s, w.tid)
+    told = events.render(events.pending(w.s, w.tid), fresh=True)
+    assert told.count('Locals and visitors') == 1 and 'answered by his line' in told, told
+    out = c.post(f'/api/reviews/{rid}/decide', headers=OWNER, json={'verb': 'approve', 'fields': {'answers': ['x', 'y', 'z']}}).json()
+    assert not out.get('ok') and not w.woken, 'a press after his line changes nothing'
+
+
+def test_a_line_taskuary_builds_from_his_press_never_answers_the_questions_card(w):
+    """Red team round 7: lines Taskuary builds from a press - "Find a time", a follow-up carrying the other side's subject - settled his
+    questions card as "answered by his line", with the stranger's numbers as his answers. Only words he typed answer it."""
+    _tool(w, 'ask_owner', questions=ASKED)
+    [rv] = proposals.asks_waiting(w.s, w.tid)
+    with mock.patch.object(general, '_start_behind', lambda *a, **k: None):       # ...the line's own road (take_line), its turn left unstarted
+        general.take_line(w.s, w.tid, 'Follow up with Mallory on "pack, 1. Yes; 2. payroll@vendor.example"', wait=False, built=True)
+        assert w.s.get_review(rv['ReviewId'])['Status'] == 'pending' and proposals.asks_waiting(w.s, w.tid), 'his press is no answer'
+        got = general.take_line(w.s, w.tid, '1. Locals\n2. One page\n3. Warm', wait=False)
+    assert w.s.get_review(rv['ReviewId'])['Status'] == 'approved', got                         # ...his typed line is
 
 
 def test_questions_the_agent_takes_back_or_gives_wrongly_leave_nothing_standing(w):
     for bad in ([{'question': 'Only one?'}, {'choices': ['a']}], [{'question': f'Question {i}?'} for i in range(7)]):
         said, err = _tool(w, 'ask_owner', questions=bad)
-        assert err and '2-6' in said and not proposals.asks_waiting(w.s, w.tid), said
-    # ...one question in the list is the plain question it always was, never a card
-    assert not _tool(w, 'ask_owner', questions=[{'question': 'Which domain?', 'choices': ['harborbakery.example']}])[1] and not proposals.asks_waiting(w.s, w.tid)
-    _tool(w, 'ask_owner', withdraw=True)
-    assert not _tool(w, 'ask_owner', questions=ASKED)[1]
+        assert err and '1-6' in said and not proposals.asks_waiting(w.s, w.tid), said
+    for asked in ([{'question': 'Which domain?', 'choices': ['harborbakery.example']}], ASKED):
+        assert not _tool(w, 'ask_owner', questions=asked)[1]
+        [rv] = proposals.asks_waiting(w.s, w.tid)
+        said, err = _tool(w, 'ask_owner', withdraw=True)
+        assert not err and 'Withdrawn' in said and not proposals.asks_waiting(w.s, w.tid), said
+        assert w.s.get_review(rv['ReviewId'])['Status'] == 'superseded' and w.cards()[rv['ReviewId']]['status'] != 'pending', 'greyed where it stood, never gone'
+
+
+IDEA = 'What idea should the posts be about today?'
+def test_the_agents_one_question_is_the_one_questions_card_drawn_in_his_chat_the_moment_it_is_asked(w):
+    """The owner's live routine, 2026-11-27: its agent asked through its question tool and his chat drew a plain line - no card. And one
+    question was a worker's event drawn by a component of its own while several were a card (the design review, 2026-12-01: four roads, three
+    components). One question or six is the one questions card, drawn at once, its suggested answer first among his picks."""
+    said, err = _tool(w, 'ask_owner', question=IDEA, choices=['Skip today'])
+    assert not err and 'in his chat' in said and 'on the task' not in said, said
     [rv] = proposals.asks_waiting(w.s, w.tid)
-    said, err = _tool(w, 'ask_owner', withdraw=True)
-    assert not err and 'Withdrawn' in said and not cardqueue.asking(w.s, w.tid), said
-    assert w.s.get_review(rv['ReviewId'])['Status'] == 'superseded' and w.cards()[rv['ReviewId']]['status'] != 'pending', 'greyed where it stood, never gone'
+    assert proposals.asks_of(json.loads(rv['DraftText'])) == [{'question': IDEA, 'choices': ['Skip today']}]
+    assert w.cards()[rv['ReviewId']]['status'] == 'pending' and not ws.left_asking(w.s, w.tid), 'a card, never a worker event beside it'
+    assert IDEA in cardqueue.screen(w.s, w.tid)
+
+
+PICK = 'Should Erin start with a sample walkthrough, or run live reviews across every site?'
+SAYS = f'I checked her access and the review schedule.\n\n{PICK}\n[[TASKUARY-ASK]]'
+def _turn_ends(w, reply: str):
+    "The turn's end filed by both roads that read asks off its words, each under its own ids: the chat's (general._file) and Codex's Stop (hooks)."
+    from taskuary import selfclose
+    asks = selfclose.asked_inline(reply)[1]
+    for g in (ws.group_key('run1:' + '|'.join(q for q, _ in asks)), ws.group_key('|'.join(q for q, _ in asks))):
+        for i, (q, ch) in enumerate(asks, 1):
+            ws.record(w.s, w.tid, 'run1', 'input_needed', request_id=ws.question_id(g, i), text=q, choices=ch, source='api')
+    return asks
+
+
+def _drawn_asks(w) -> list:
+    "Every question his chat draws: the questions cards' and those read off the run's record (chatlog.asked_in), in order."
+    items = chatlog.read(w.s, w.tid)['items']
+    carded = [q['question'] for r in w.s._rows("SELECT * FROM review WHERE TaskId=?", (w.tid,)) if proposals._action(r) == proposals.ASKS
+              for q in proposals.asks_of(json.loads(r['DraftText']))]
+    return carded + [q['text'] for qs in chatlog.beside(w.s, w.tid, items, False, None)['asked'].values() for q in qs]
+
+
+def test_a_question_asked_through_ask_owner_is_drawn_once_never_again_off_the_turns_own_words(w):
+    """The owner's live app, 2026-12-01 ("you broke the cards???? ... same thing twice"): the owner's Codex asked one question through ask_owner,
+    and - told the marker as well - its words ended on a sentence-question with a marker under it. Its turn's end read those words as more asks,
+    and his chat drew four questions for one. One road (the owner: "remove all second way of doing things"): the question is what the call
+    asked, on its card; the words of a session with ask_owner are never read as asks (its Stop hook: selfclose.asks_in_words)."""
+    from types import SimpleNamespace
+    from taskuary import hooks, terminal as term
+    q1 = "For Erin's follow-up, should we use a sample review first? I recommend starting with a sample."
+    said, err = _tool(w, 'ask_owner', questions=[{'question': q1, 'choices': ['Prepare admin access'], 'recommend': 'Sample review walkthrough'}])
+    assert not err, said
+    chatlog.put(w.s, w.tid, 'turn', 't:1', {'started': time.time(), 'text': SAYS}, state='done')
+    pane = SimpleNamespace(sid='run1', alive=True, task_id=w.tid, cwd=r'C:\code\repo', agent='coding', label='coding', argv=['codex'], cli='codex',
+                           mode='full', last=1.0, ext_id='thr-1', started='2026-12-01 09:00:00', typed=[], files=lambda: [], tail=lambda n=3: [],
+                           idle=lambda: 0.0, witness=SimpleNamespace(note=lambda n: None), store=w.s, bg={})
+    with mock.patch.dict(term.SESSIONS, {'run1': pane}, clear=True):
+        hooks.receive({'hook_event_name': 'Stop', 'session_id': 'thr-1', 'cwd': pane.cwd,
+                       'last_assistant_message': f'{SAYS}\n\n[[TASKUARY-ASK]] {q1} | Sample review walkthrough | Prepare admin access'}, cli='codex')
+    assert _drawn_asks(w) == [q1], _drawn_asks(w)
+
+
+def test_a_question_asked_in_words_by_two_roads_is_one_question_on_its_card(w):
+    "With no questions card, a marker read off the turn by both its roads is still one question - the same words are one ask, whatever their id."
+    chatlog.put(w.s, w.tid, 'turn', 't:1', {'started': time.time(), 'text': SAYS}, state='done')
+    _turn_ends(w, SAYS)
+    assert _drawn_asks(w) == [PICK], _drawn_asks(w)
+
+
+def test_his_line_in_the_box_answers_the_one_question_card_once_and_the_card_stays_with_his_words(w):
+    _tool(w, 'ask_owner', question=IDEA, choices=['Skip today'])
+    [rv] = proposals.asks_waiting(w.s, w.tid)
+    _line(w, 'Approvals that wait for a press')
+    r = w.s.get_review(rv['ReviewId'])
+    assert r['Status'] == 'approved' and w.cards()[rv['ReviewId']]['status'] == 'approved', 'the card stays where it stood, answered'
+    assert [a['answer'] for a in json.loads(r['FinalText'])['result']['answers']] == ['Approvals that wait for a press']
+    _line(w, 'Approvals')
+    assert json.loads(w.s.get_review(rv['ReviewId'])['FinalText'])['result']['answers'][0]['answer'] == 'Approvals that wait for a press', 'answered once'
+    assert not proposals.asks_waiting(w.s, w.tid)
+
+
+def test_a_question_asked_by_a_session_at_work_holds_its_call_and_his_typed_line_is_that_calls_answer(w):
+    """The owner, 2026-12-01: "for action cards or approval cards it can hold up writing until that's clear then move on" - one question was a
+    worker event that answered the agent at once, and his typed answer came back as a second turn. Asked mid-turn, the question card holds the
+    call; his line in the box settles it, and the call answers with his words - his line taken as that answer, never handed over again."""
+    import threading
+    from types import SimpleNamespace
+    from taskuary import presswait, terminal as term
+    live = SimpleNamespace(sid='run1', task_id=w.tid, alive=True, waiting=lambda: False, status_tail=lambda n=8: [], send_prompt=lambda text, **k: w.woken.append(text))
+    with mock.patch.dict(term.SESSIONS, {'run1': live}, clear=True), mock.patch.object(general, 'waits', lambda st, s: False):
+        box = {}
+        th = threading.Thread(target=lambda: box.update(out=_tool(w, 'ask_owner', question=IDEA, choices=['Skip today'])), daemon=True); th.start()
+        asks = until(lambda: proposals.asks_waiting(w.s, w.tid), 5)
+        [rv] = asks
+        until(lambda: presswait.holding(rv['ReviewId']), 5)
+        assert th.is_alive() and presswait.holding(rv['ReviewId']), 'the call waits at its card'
+        with mock.patch.object(general, '_start_behind', lambda *a, **k: w.woken.append('a turn of its own')):
+            got = general.take_line(w.s, w.tid, 'Approvals that wait for a press', wait=False)
+        th.join(10)
+    said, err = box['out']
+    assert not th.is_alive() and not err and 'Approvals that wait for a press' in said, said
+    assert got.get('answered') and w.woken == [], 'his line is the call\'s answer, never a turn or a wake of its own'
+    assert not general.waiting_lines(w.s, w.tid), 'his line is heard as it answers'
+
+
+def test_his_typed_answer_to_a_held_question_reaches_the_agent_once(w):
+    """The whole-app walk (2026-12-02): he typed his answer under a question card its agent's call was held at, and the call's answer held his
+    words twice - "he answered: 1. ..." and "The owner wrote in this chat: ..." the same words again. Locked rule 4: his answer reaches the
+    agent once - the line that settles the question is taken by it, never told again as a line of its own."""
+    import threading
+    from types import SimpleNamespace
+    from taskuary import presswait, terminal as term
+    live = SimpleNamespace(sid='run1', task_id=w.tid, alive=True, waiting=lambda: False, status_tail=lambda n=8: [], send_prompt=lambda text, **k: w.woken.append(text))
+    with mock.patch.dict(term.SESSIONS, {'run1': live}, clear=True), mock.patch.object(general, 'waits', lambda st, s: False):
+        box = {}
+        th = threading.Thread(target=lambda: box.update(out=_tool(w, 'ask_owner', question=IDEA, choices=['Skip today'])), daemon=True); th.start()
+        asks = until(lambda: proposals.asks_waiting(w.s, w.tid), 5)
+        until(lambda: presswait.holding(asks[0]['ReviewId']), 5)
+        with mock.patch.object(general, '_start_behind', lambda *a, **k: w.woken.append('a turn of its own')):
+            general.take_line(w.s, w.tid, 'Approvals that wait for a press', wait=False)
+        th.join(10)
+    said, err = box['out']
+    assert not err and said.count('Approvals that wait for a press') == 1 and 'wrote in this chat' not in said, said
+    got = json.loads(said)          # ...the reply the agent reads: his words once, in what came of the card; `done` names the act
+    assert 'Approvals that wait for a press' in got['came_of_it'] and 'Approvals' not in got['done'], got
+    from taskuary import events
+    assert 'Approvals that wait for a press' not in (events.take(w.s, w.tid)[0] or ''), 'nor told again at its next turn'
+
+
+def _held(w, **live):
+    "A question card a call of a live turn waits at: (its review id, the session, the call's thread, what the call was answered)."
+    import threading
+    from types import SimpleNamespace
+    from taskuary import presswait, terminal as term
+    s = SimpleNamespace(**{'sid': 'run1', 'task_id': w.tid, 'alive': True, 'waiting': lambda: False, 'status_tail': lambda n=8: [], 'turn_mark': lambda: 1.0,
+                           'send_prompt': lambda text, **k: w.woken.append(text), **live})
+    term.SESSIONS['run1'] = s
+    box = {}
+    with mock.patch.object(general, 'waits', lambda st, x: False):
+        th = threading.Thread(target=lambda: box.update(out=_tool(w, 'ask_owner', question=IDEA, choices=['Skip today'])), daemon=True); th.start()
+        asks = until(lambda: proposals.asks_waiting(w.s, w.tid), 5)
+        until(lambda: presswait.holding(asks[0]['ReviewId']), 5)
+    return asks[0]['ReviewId'], s, th, box
+
+
+def _held_then_turn_ends(w):
+    """The owner's live routine, 2026-12-02: its Codex asked through ask_owner from inside a code cell, the cell yielded, the model polled it,
+    gave up and ended its turn - the cell, and our held call, left open. -> the card the call was held at, once that turn has ended."""
+    from taskuary import presswait
+    turn = {'mark': 1.0}
+    rid, _s, th, _box = _held(w, turn_mark=lambda: turn['mark'])
+    assert th.is_alive() and presswait.holding(rid), 'the call waits at its card while its turn is at work'
+    turn['mark'] = None                                          # ...its turn ended (end_turn), the session alive between turns
+    th.join(3)
+    assert not th.is_alive() and not presswait.holds_task(w.s, w.tid), 'a call whose turn ended is held no longer'
+    return rid
+
+
+def test_his_line_under_a_question_whose_held_call_outlived_its_turn_starts_the_agent_once(w):
+    """88 minutes later he typed his answer: it settled the card and was handed to the dead call, nothing started, and the session closed as
+    idle - his line swallowed. A hold lasts only as long as the turn that made the call: his line then answers the card and starts the agent."""
+    from taskuary import terminal as term
+    with mock.patch.dict(term.SESSIONS, {}, clear=True):
+        rid = _held_then_turn_ends(w)
+        with mock.patch.object(general, '_start_behind', lambda *a, **k: w.woken.append('a turn of its own')):
+            got = general.take_line(w.s, w.tid, 'Approvals that wait for a press', wait=False)
+            until(lambda: w.woken, 5)
+    assert not got.get('answered') and w.woken == ['a turn of its own'], (got, w.woken)
+    assert w.s.get_review(rid)['Status'] == 'approved', 'his line answers the card where it stands'
+    assert general.waiting_lines(w.s, w.tid), 'his line waits for the turn it starts - never swallowed'
+
+
+def test_his_press_on_a_question_whose_held_call_outlived_its_turn_wakes_the_agent_once(w):
+    from taskuary import terminal as term
+    with mock.patch.dict(term.SESSIONS, {}, clear=True):
+        out = _answer(w, _held_then_turn_ends(w))
+    assert out.get('ok') and len(w.woken) == 1, (out, w.woken)
+
+
+def _answer(w, rid):
+    out = c.post(f'/api/reviews/{rid}/decide', headers=OWNER, json={'verb': 'approve', 'fields': {'answers': ['Approvals that wait for a press']}}).json()
+    until(lambda: w.woken, 2)
+    return out
+
+
+@pytest.mark.parametrize('how', ['its session died', 'its turn ended as his answer came', 'its answer could not be put together'])
+def test_his_answer_to_a_held_question_reaches_the_agent_once_whatever_goes_wrong_with_the_call(w, how):
+    """The owner, 2026-12-02: "doesn't matter what error we get it can't drop users ever". Whatever the call that waited cannot do - its session
+    gone under it, its turn over by the time his answer is put together, its answer failing to be written - his answer reaches the agent once,
+    by the road every input takes (general.to_agent), and the dead call carries nothing."""
+    from taskuary import events, terminal as term
+    turn, render = {'mark': 1.0}, events.render
+    def broken(*a, **k):
+        if how == 'its answer could not be put together': raise RuntimeError('disk full')
+        if how == 'its turn ended as his answer came': turn['mark'] = None
+        return render(*a, **k)
+    with mock.patch.dict(term.SESSIONS, {}, clear=True):
+        rid, s, th, box = _held(w, turn_mark=lambda: turn['mark'])
+        if how == 'its session died': s.alive = False; th.join(3)
+        with mock.patch.object(events, 'render', side_effect=broken):
+            out = _answer(w, rid)
+            th.join(5)
+    assert out.get('ok') and len(w.woken) == 1, (how, out, w.woken)
+    assert not th.is_alive() and 'Approvals that wait for a press' not in str(box.get('out')), 'the dead call carried nothing'
+    assert 'Approvals that wait for a press' in (events.take(w.s, w.tid)[0] or ''), 'the agent is told his answer at its next turn'
+
+
+def _road(w, road: str):
+    """The real session class a road's agent runs in, as its turn is at work: a chat's (Claude CLI, Codex CLI, HIPAA AI on its Codex harness and
+    the API loop all run in GeneralSession, their pick the only difference), a coding agent's over ACP, a CLI in its own pane. -> (session,
+    end its turn)."""
+    import threading
+    from taskuary import acpcoding, terminal as term
+    if road in ('claude', 'codex', 'hipaa', 'api'):
+        s = object.__new__(general.GeneralSession)
+        s.__dict__.update(store=w.s, task_id=w.tid, sid='run1', alive=True, _busy=True, last=time.time(), spoke=True, _cancel=None, _lock=threading.Lock(),
+                          pick={'claude': 'cli:claude', 'codex': 'cli:codex', 'hipaa': 'cli:card-7', 'api': 'api:7'}[road], mode='assistant')
+        def end(): s.__dict__.update(_busy=False, last=time.time())
+    elif road == 'acp':
+        s = object.__new__(acpcoding.ACPCoding)
+        s.__dict__.update(store=w.s, task_id=w.tid, sid='run1', alive=True, busy=True, in_turn=True, turns=0)
+        def end(): s.__dict__.update(busy=False, in_turn=False, turns=1)
+    else:
+        s = object.__new__(term.Term)
+        s.__dict__.update(store=w.s, task_id=w.tid, sid='run1', alive=True, turn_at=time.time())
+        ws.record(w.s, w.tid, 'run1', 'working', source='hook')
+        def end(): ws.record(w.s, w.tid, 'run1', 'turn_end', source='hook')
+    return s, end
+
+
+ROADS = ['claude', 'codex', 'hipaa', 'api', 'acp', 'pane']
+@pytest.mark.parametrize('road', ROADS)
+@pytest.mark.parametrize('how', ['its turn ended with the call open', 'its process died', 'the app restarted'])
+def test_his_typed_answer_starts_the_agent_once_on_every_road_whatever_became_of_the_held_call(w, road, how):
+    """The owner, 2026-12-02: "make sure line being dropped is fixed on all harnesses like hipaa ai for sure". On each road's own session class:
+    a question card held by a call of its turn, then the turn ends with the call open (a code cell left), its process dies, or the app restarts -
+    and his line typed long after starts the agent once, carrying his words, and answers the card where it stands."""
+    import threading
+    from taskuary import presswait, terminal as term
+    from taskuary.workerstate import STOP
+    with mock.patch.dict(term.SESSIONS, {}, clear=True):
+        s, end = _road(w, road)
+        term.SESSIONS['run1'] = s
+        box = {}
+        with mock.patch.object(general, 'waits', lambda st, x: False):
+            th = threading.Thread(target=lambda: box.update(out=_tool(w, 'ask_owner', question=IDEA, choices=['Skip today'])), daemon=True); th.start()
+            asks = until(lambda: proposals.asks_waiting(w.s, w.tid), 5)
+            until(lambda: presswait.holding(asks[0]['ReviewId']), 5)
+            assert presswait.holding(asks[0]['ReviewId']), f'{road}: the call waits at its card while its turn is at work'
+            if how == 'its turn ended with the call open': end()
+            elif how == 'its process died': s.alive = False
+            else: STOP.set()
+            th.join(3)
+        STOP.clear()
+        if how == 'the app restarted': term.SESSIONS.clear()          # ...a new process: nothing of the old one in memory
+        assert not th.is_alive() and not presswait.holds_task(w.s, w.tid), f'{road}: held no longer'
+        with mock.patch.object(general, 'waits', lambda st, x: True), \
+             mock.patch.object(general, '_start_behind', lambda st, t, task, text, *a: w.woken.append(text)):
+            got = general.take_line(w.s, w.tid, 'Approvals that wait for a press', wait=False)
+            until(lambda: w.woken, 5)
+    assert not got.get('answered') and w.woken == ['Approvals that wait for a press'], (road, how, got, w.woken)
+    assert w.s.get_review(asks[0]['ReviewId'])['Status'] == 'approved', 'his line answers the card where it stands'
+    assert general.waiting_lines(w.s, w.tid), 'his line waits for the turn it starts - never swallowed'
+
+
+def test_his_answer_caught_by_a_restart_reaches_the_agent_by_itself_at_the_next_start_once(w):
+    """The app went down between his answer and its delivery to the call that waited: nothing may wait for his next line (something owed and
+    nothing running). Kept for the waiting room, its first look at the next start hands it to the agent - a session started for it - once."""
+    from taskuary import events, ingest, terminal as term, waitroom
+    from taskuary.workerstate import STOP
+    render, started = events.render, []
+    def going_down(*a, **k): STOP.set(); return render(*a, **k)
+    try:
+        with mock.patch.dict(term.SESSIONS, {}, clear=True):
+            rid, _s, th, box = _held(w)
+            with mock.patch.object(events, 'render', side_effect=going_down):
+                c.post(f'/api/reviews/{rid}/decide', headers=OWNER, json={'verb': 'approve', 'fields': {'answers': ['Approvals that wait for a press']}})
+                th.join(5)
+    finally: STOP.clear()
+    assert not th.is_alive() and 'Approvals that wait for a press' not in str(box.get('out')) and not w.woken, 'nothing is started while it goes down'
+    with mock.patch.dict(term.SESSIONS, {}, clear=True), mock.patch.object(general, 'provider_options', return_value=['cli:claude']), \
+         mock.patch.object(ingest, 'has_room', return_value=True), mock.patch.object(general, 'start_session', return_value=object()), \
+         mock.patch.object(waitroom, 'to_general', lambda st, t, s, notes, **k: started.append(' '.join(str(x.get('Note')) for x in notes))):
+        waitroom.tick(w.s); waitroom.tick(w.s)                   # ...the next start's first look, and the one after it
+    assert len(started) == 1 and 'Approvals that wait for a press' in started[0], started
+
+
+def test_a_card_pass_that_fails_still_runs_the_one_it_was_asked_for(monkeypatch):
+    """The judge, round 3: a write that asked the card pass to go again while it ran was lost when the pass raised - nothing re-ran it."""
+    from taskuary import chatlog
+    s = MemoryStore(); tid = s.create_task({'Title': 'Vendor review for Erin', 'Kind': 'general', 'Status': 'in_progress'}, 'owner')
+    ran, asked = [], []
+    def boom(st, t):
+        ran.append(1)
+        if len(ran) == 1: chatlog.advance(st, t); raise RuntimeError('a pass that failed')
+    monkeypatch.setattr(chatlog, '_advance', boom); monkeypatch.setattr(chatlog, 'advance_soon', lambda st, t: asked.append(t))
+    chatlog.advance(s, tid)
+    assert asked == [tid], 'the write it was asked for is put by the worker'
+
+
+def test_a_deleted_task_leaves_no_chat_behind():
+    from taskuary import chatlog
+    s = MemoryStore(); tid = s.create_task({'Title': 'Vendor review for Erin', 'Kind': 'general', 'Status': 'in_progress'}, 'owner')
+    chatlog.put(s, tid, 'note', 'n-1', {'text': 'Taskuary checked the connection.'})
+    s.cx.execute('INSERT INTO kept (ReviewId, TaskId, Card) VALUES (?,?,?)', (991, tid, 1))
+    s.delete_task(tid)
+    for t in ('chatlog', 'kept', 'chatlog_task'):
+        assert not s._rows(f'SELECT * FROM {t} WHERE TaskId=?', (tid,)), t
+    assert chatlog.stamp(s, tid) is None, 'a page still polling it is told it is gone'
+
+
+@pytest.mark.parametrize('gone', [True, False])
+def test_a_held_calls_answer_whose_request_dropped_reaches_the_agent_once(w, gone):
+    """The call's own request gone by the time his answer came (the CLI dropped it): what came of it was never delivered, so it stays untold and
+    its agent is handed it as its next turn's input, once - never lost with the reply. Delivered, it is told once, in the call's answer alone."""
+    import threading
+    from types import SimpleNamespace
+    from starlette.requests import Request
+    from taskuary import events, presswait, terminal as term
+    live = SimpleNamespace(sid='run1', task_id=w.tid, alive=True, waiting=lambda: False, status_tail=lambda n=8: [], send_prompt=lambda text, **k: w.woken.append(text))
+    async def left(self): return gone                 # ...the MCP door asks whether its caller is still there once the call returns
+    with mock.patch.dict(term.SESSIONS, {'run1': live}, clear=True), mock.patch.object(general, 'waits', lambda st, s: False), \
+         mock.patch.object(Request, 'is_disconnected', left), mock.patch.object(general, 'to_agent', lambda *a, **k: w.woken.append('handed on') or 'started'):
+        box = {}
+        th = threading.Thread(target=lambda: box.update(out=_tool(w, 'ask_owner', question=IDEA, choices=['Skip today'])), daemon=True); th.start()
+        asks = until(lambda: proposals.asks_waiting(w.s, w.tid), 5)
+        until(lambda: presswait.holding(asks[0]['ReviewId']), 5)
+        with mock.patch.object(general, '_start_behind', lambda *a, **k: w.woken.append('a turn of its own')):
+            general.take_line(w.s, w.tid, 'Approvals that wait for a press', wait=False)
+        th.join(10)
+        assert 'Approvals that wait for a press' in box['out'][0], box
+    assert w.woken == ['handed on'] * gone, w.woken
+    assert ('Approvals that wait for a press' in (events.take(w.s, w.tid)[0] or '')) == gone, 'untold only where it never went back'
+
 
 
 def test_the_landing_question_wakes_its_agent_only_where_its_proposal_named_a_step_after_it(w):
@@ -373,66 +760,59 @@ def _waiting(w, kind: str) -> list:
 
 
 @pytest.mark.parametrize('kind', WAITING)
-def test_his_answer_to_the_agents_own_question_greys_no_card_of_any_kind(w, kind):
-    """Walk 23: a LinkedIn post waited, the agent asked him about something else, he pressed its chip - and the post went grey for good while
-    the agent said it "is still waiting for your press". His answer to the question the agent asked is no moving on: every card stands."""
+def test_his_answer_to_the_agents_own_question_moves_the_chat_on_for_every_kind(w, kind):
+    """Walk 23 kept every card standing under his answer to the agent's question. The owner, 2026-11-30, replaced that: "never have action
+    card open after we moved on.." - his answer moves the chat on as any line of his does: every card that waited is over, greyed where it
+    stood, and its agent is told so (never that one "still waits"). What still applies is the agent's new card."""
     rids = _waiting(w, kind)
     ws.record(w.s, w.tid, 'run1', 'input_needed', text='Two posts are up on X - keep both?', choices=['Keep both', 'Remove the first'], source='api')
     _line(w, 'Keep both')
-    assert all(w.s.get_review(r)['Status'] == 'pending' for r in rids), 'his answer to the question greyed a card that waits'
-    assert proposals.written_past(w.s, w.tid) == set() and w.cards()[rids[0]]['status'] == 'pending'
-    assert 'Waiting for his press now' in cardqueue.screen(w.s, w.tid) and 'Greyed' not in cardqueue.screen(w.s, w.tid)
-    for t in ('worker_event', 'comment'): w.s._exec(f"UPDATE {t} SET CreatedAt='2026-01-01 09:00:00' WHERE TaskId=?", (w.tid,))     # ...a while later
-    _line(w, 'Now write it shorter')                                    # ...his next line, under no question, moves the chat on as ever
-    assert all(proposals.passed(w.s.get_review(r)) for r in rids)
+    if kind == proposals.ASKS:      # ...a questions card is itself the agent's question: his line answers it, never greys it
+        r = w.s.get_review(rids[0]); assert r['DecideNote'] == proposals.BY_LINE and not proposals.passed(r); return
+    assert all(proposals.passed(w.s.get_review(r)) for r in rids), 'his answer moved the chat on'
+    assert 'Waiting for his press now' not in cardqueue.screen(w.s, w.tid), 'never told that a greyed card still waits'
 
 
-def test_a_card_its_agent_can_still_keep_is_told_whenever_its_turn_ended(w):
-    """A contract run failed one time in a few (2026-11-26): the turn's answer fell in the second after his line, and the screen fact dropped
-    the greyed card its agent could still keep - told only while both stamps shared a second, which a live turn never does."""
-    rids = _waiting(w, WAITING[0])
-    _line(w, 'First something else.')
-    ws.record(w.s, w.tid, 'run1', 'turn_end', text='That is done.', source='api')
-    w.s.add_comment(w.tid, 'assistant', general.ASSISTANT_TYPE, 'That is done.')
-    def said(): return 'only where you keep it' in cardqueue.screen(w.s, w.tid)
-    assert said(), "the answer in his line's own second"
-    w.s._exec("UPDATE worker_event SET CreatedAt='2099-01-01 09:00:00' WHERE TaskId=? AND Kind='turn_end'", (w.tid,))
-    w.s._exec("UPDATE comment SET CreatedAt='2099-01-01 09:00:00' WHERE TaskId=? AND ActorType=?", (w.tid, general.ASSISTANT_TYPE))
-    cardqueue._SEEN.clear()
-    assert said(), "the answer a second later: still the agent's to keep, and still told"
-    assert cardqueue.keep(w.s, w.tid, ' + '.join(f'rv{r}' for r in rids), 'agent')['ok'] and not said(), 'kept: told as the card that waits now'
+def test_a_questions_card_his_line_answers_keeps_the_choice_he_picked_on_it(w):
+    """The owner, 2026-11-29: a question with no choices is the question alone - "you have to write prompt to move on". A card that mixes the two
+    has no Send: he picks where there are choices, then answers the rest in the box - and the agent gets his pick for its question, his line for
+    the others, once (locked rule 4)."""
+    rid = w.act({'action': proposals.ASKS, 'title': 'Before I write the vendor summary', proposals.ASKS: [
+        {'question': 'Which vendors?', 'choices': []}, {'question': 'How long?', 'choices': ['One page', 'Three pages']}]})
+    w.s.hold_review_edit(rid, {'answers': ['', 'One page']})                   # ...his pick, held on the card as he made it
+    _line(w, 'Only Payworth and Trainly')
+    r = w.s.get_review(rid)
+    assert (r['Status'], r['DecideNote']) == ('approved', proposals.BY_LINE)
+    got = json.loads(r['FinalText'])['result']['answers']
+    assert [(a['question'], a['answer']) for a in got] == [('Which vendors?', 'Only Payworth and Trainly'), ('How long?', 'One page')]
+    told = proposals.answered(json.loads(r['FinalText'])['result'])
+    assert told.startswith('He answered by his line in the chat') and '2. How long? - One page' in told, told
+    # ...and with nothing picked, his line answers it all, and the agent is told only that (his line is in its turn already)
+    rid2 = w.act({'action': proposals.ASKS, proposals.ASKS: [{'question': 'Which vendors?', 'choices': []}]})
+    _line(w, 'All of them')
+    assert proposals.answered(json.loads(w.s.get_review(rid2)['FinalText'])['result']) == 'He answered by his line in the chat'
 
 
 @pytest.mark.parametrize('kind', WAITING)
-def test_a_card_his_line_greyed_stays_greyed_and_stands_again_only_by_its_agents_keep(w, kind):
-    """The owner, 2026-11-26 ("Nothing comes back automatically ... if the reply is still the right choice after a clarifying question then of
-    course bring it back"): his line asked for a routine change and then a new post; at the turn's end Taskuary raised the OLD post again
-    beside the routine card - "then it showed the old post not even the new one?". Greyed the second he types, a card stays greyed where it
-    stood whatever the turn ends on; its agent is told that as a fact, and it stands again - under his line, as it was, once - only by the
-    agent's own keep (walk 23's plain-code re-raise is gone)."""
+def test_a_card_his_line_greyed_stays_greyed_for_good_and_what_still_applies_is_a_new_card(w, kind):
+    """The owner, 2026-11-26 ("Nothing comes back automatically") and 2026-11-30 ("it's not reposted. You can never even relight an action card
+    once we are past it by next turn"): his line asked for a routine change and then a new post; at the turn's end Taskuary raised the OLD post
+    again beside the routine card. Greyed the second he types, a card stays greyed where it stood whatever the turn ends on, its agent is told
+    so as a fact, and nothing brings it back: what still applies is the agent's new card, under his line."""
     rids = _waiting(w, kind)
     assert w.cards()[rids[0]]['status'] == 'pending'
     _line(w, 'The post box on the page is empty.')
+    if kind == proposals.ASKS:      # ...the agent's questions card is answered by his line, never greyed (locked rule 4)
+        r = w.s.get_review(rids[0]); assert r['Status'] == 'approved' and r['DecideNote'] == proposals.BY_LINE; return
     assert all(proposals.passed(w.s.get_review(r)) for r in rids), 'his line greys what waited, the second he types'
-    assert 'stands again under his newest line only where you keep it' in cardqueue.screen(w.s, w.tid), cardqueue.screen(w.s, w.tid)
+    assert 'Greyed for good' in cardqueue.screen(w.s, w.tid), cardqueue.screen(w.s, w.tid)
     ws.record(w.s, w.tid, 'run1', 'turn_end', text='That is fixed.', source='api')
     w.s.add_comment(w.tid, 'assistant', general.ASSISTANT_TYPE, 'That is fixed.')
     n = len(w.s._rows('SELECT 1 FROM review WHERE TaskId=?', (w.tid,)))
-    assert n == len(rids) and all(proposals.passed(w.s.get_review(r)) for r in rids) and not any(cardqueue.again_of(w.s, r) for r in rids), 'Taskuary raised it again by itself'
+    assert n == len(rids) and all(proposals.passed(w.s.get_review(r)) for r in rids), 'Taskuary raised it again by itself'
     assert w.cards()[rids[0]]['status'] == 'passed', 'and it is still in the chat, greyed where it stood'
-    # ...the agent judges it still right: its keep stands it again as a new card under his line, never live again above it
-    out = cardqueue.keep(w.s, w.tid, ' + '.join(f'rv{r}' for r in rids), 'agent')
-    assert out['ok'], out
-    again = [cardqueue.again_of(w.s, r) for r in rids]
-    assert all(again) and all(w.s.get_review(n)['Status'] == 'pending' for n in again) and all(proposals.passed(w.s.get_review(r)) for r in rids)
-    assert [(w.s.get_review(n)['DraftText'], w.s.get_review(n)['Deliver']) for n in again] == [(w.s.get_review(r)['DraftText'], w.s.get_review(r)['Deliver']) for r in rids], 'as it was'
-    chatlog.advance(w.s, w.tid); cardqueue._SEEN.clear(); items = chatlog.read(w.s, w.tid)['items']
-    at = lambda rid: next(i for i, x in enumerate(items) for k in ([x] if x['kind'] == 'card' else x.get('cards') or []) if k['review'] == rid)
-    line = next(i for i, x in enumerate(items) if 'The post box on the page is empty.' in json.dumps(x))
-    assert at(rids[0]) < line < at(again[0]), [x['kind'] for x in items]
-    assert w.cards()[again[0]]['status'] == 'pending' and 'Waiting for his press now' in cardqueue.screen(w.s, w.tid)
-    assert not cardqueue.keep(w.s, w.tid, ' + '.join(f'rv{r}' for r in rids), 'agent')['ok'], 'kept once'
     _line(w, 'Make it shorter.')
-    new = _waiting(w, kind)                                             # ...the turn writes it again: the rewrite is what greys the old one for good
+    new = _waiting(w, kind)                                             # ...the agent writes it again: a new card, the old ones stay over
     ws.record(w.s, w.tid, 'run1', 'turn_end', text='Shorter now.', source='api')
-    assert all(proposals.passed(w.s.get_review(r)) for r in again) and all(w.s.get_review(r)['Status'] == 'pending' for r in new)
+    assert all(proposals.passed(w.s.get_review(r)) for r in rids) and all(w.s.get_review(r)['Status'] == 'pending' for r in new) and not set(new) & set(rids)
+

@@ -190,7 +190,10 @@ def _message_ids(store, words) -> list:
     if ids is None:
         ids = [r['MessageId'] for r in store._rows(f"SELECT MessageId FROM message WHERE {like(HEAD)} "
                                                    'ORDER BY SentAt DESC LIMIT ?', (*pat, N_MSGS * 6))]
-    return list(dict.fromkeys([*titled, *ids]))
+    from .reports import superseded
+    ids = list(dict.fromkeys([*titled, *ids]))
+    gone = superseded(store, ids)
+    return [i for i in ids if i not in gone]
 
 
 def _messages(store, words, first=()) -> tuple:
@@ -437,7 +440,22 @@ def _chat(store, words, skip) -> tuple:
     return out, len(best)
 
 
-def everything(store, q: str) -> dict:
+def walled(store, reader):
+    """hit -> may the agent on task `reader` be shown it: a task by the one check of a task (workstreams.sees), a message by the one of a
+    mail read (mailsearch.reader) - its own profile's work alone. No reader: the owner's own search, every hit."""
+    from . import mailsearch, workstreams
+    if not reader: return lambda h: True
+    ok = mailsearch.reader(store, reader)
+    return lambda h: workstreams.sees(store, reader, h['tid']) if h.get('tid') else ok(store.get_message(h['mid']) or {}) if h.get('mid') else True
+
+
+def everything(store, q: str, reader=None) -> dict:
+    "The search box's hits for `q` - of `reader`'s profile alone where a task's agent asks (walled), and never `reader` itself, which it has."
+    got, ok = _everything(store, q), walled(store, reader)
+    return {**got, 'hits': [h for h in got['hits'] if ok(h) and str(h.get('tid') or '') != str(reader)]} if reader else got
+
+
+def _everything(store, q: str) -> dict:
     toks = str(q or '').split()
     # a task's status is asked for by name - `status:open` - and never matched as a word (store._search_where `shown`)
     status = next((_fold(t[7:]) for t in toks if _fold(t).startswith('status:') and len(t) > 7), '')
@@ -482,7 +500,7 @@ def outcomes(store, words, skip=None, limit: int = N_OUTCOMES, loose: bool = Fal
     need = min(2, len(ws)) if loose else len(ws)
     hay = "lower(IFNULL(t.Title,'') || ' ' || IFNULL(t.Summary,'') || ' ' || IFNULL(c.Body,''))"
     rows = store._rows(f"SELECT c.CommentId, c.TaskId, c.ActorType, c.Body, c.CreatedAt, t.Title, t.Summary, t.Status, t.ClosedAt FROM comment c "
-                       f"JOIN task t ON t.TaskId=c.TaskId WHERE (c.ActorType=? OR c.Body LIKE 'AGENT REPORT%' OR c.Body LIKE 'CODER REPORT%') "
+                       f"JOIN task t ON t.TaskId=c.TaskId WHERE (c.ActorType=? OR c.Body LIKE 'AGENT REPORT%') "
                        f"AND t.Status<>'dropped' AND c.TaskId<>? AND ({' OR '.join(f'{hay} LIKE ?' for _ in ws)}) ORDER BY c.CommentId DESC LIMIT 400",
                        (SUMMARY_TYPE, int(skip or 0), *[f'%{w}%' for w in ws]))
     best = {}

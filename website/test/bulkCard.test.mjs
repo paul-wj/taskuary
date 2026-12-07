@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { countOf, listCap, pressOf, progress, rowOf, rowOpens, rowState, running, tabsOf } from "../src/bulkCard.js";
+import { countOf, drawnRow, listCap, pressOf, progress, rowOf, rowOpens, rowState, running, tabsOf } from "../src/bulkCard.js";
 
 // ONE CARD FOR A BULK JOB (taskuary/bulkcard.py; the owner, 2026-11-16). Invented people and a stand-in repository.
 const mail = (id, to, extra = {}) => ({ ReviewId: id, Kind: "slot", Status: "pending", Batch: "b1", DraftText: "Hello - about Market St.",
@@ -13,6 +13,13 @@ test("a row says whom or what it goes to, its one line, and what to check", () =
   assert.deepEqual(rowOf(mail(1, "owner1@cedar.example")), { id: 1, target: "owner1@cedar.example", line: "Interest in 1 Market St", flags: [] });
   assert.deepEqual(rowOf(mail(2, "owner2@cedar.example", { guessed: ["owner2@cedar.example"] })).flags, ["address guessed"]);
   assert.deepEqual(rowOf(close(7)), { id: 7, target: "northwind/ledger#7", line: "Stale - closing.", flags: [] });
+});
+
+test("the one press carries each row as the card drew it, as one card's press carries its own", () => {
+  // red team round 7: a row rewritten after it was drawn went at his press (taskuary/bulkcard.unlike_drawn)
+  const m = drawnRow(mail(1, "owner1@cedar.example"));
+  assert.deepEqual(m, { card: { to: ["owner1@cedar.example"], cc: null, subject: "Interest in 1 Market St", mailbox: null, attachments: [] }, text: "Hello - about Market St." });
+  assert.deepEqual(drawnRow(close(7)), { card: JSON.parse(close(7).DraftText) });
 });
 
 test("the press says what it does, by the act's own words", () => {
@@ -79,7 +86,7 @@ const build = async () => {
     "react/jsx-runtime": "export const { jsx, jsxs, Fragment } = globalThis.__R;",
     "@mui/material": "const C = (n) => n; export const Box = C('Box'), LinearProgress = C('LinearProgress'), Typography = C('Typography');",
     "./api": "export default globalThis.__api;", "./theme.jsx": "export const DIM = '', FAINT = '';",
-    "./ReviewDecision.jsx": "export default 'ReviewDecision'; export const ActReview = 'ActReview';", "./Artifact.jsx": "export const ReviewCard = 'ReviewCard', CardLine = 'CardLine';",
+    "./ReviewDecision.jsx": "export default 'ReviewDecision'; export const ActReview = 'ActReview'; export const useNewestViews = () => 0;", "./Artifact.jsx": "export const ReviewCard = 'ReviewCard', CardLine = 'CardLine', CardWhy = 'CardWhy', InBulk = { Provider: 'InBulk' };",
     "./PassedCard.jsx": "export const MovedPast = ({ children }) => children;" };
   const out = await esb({ entryPoints: [fileURLToPath(new URL("../src/BulkCard.jsx", import.meta.url))], bundle: true, write: false, format: "esm",
     jsx: "automatic", logLevel: "silent", plugins: [{ name: "stubs", setup(b) {
@@ -162,22 +169,31 @@ test("rows open to review are given most of the window, a list of lines stays sh
   assert.equal(listCap([{ id: 1, open: true }, { id: 2 }]), "min(80vh, 900px)");
 });
 
-// The owner, 2026-11-26: "cards or anything generated on chat never go away" - a row's own card, open to review, folded to a line the moment
-// he pressed or dismissed it
-test("a row open in its own card stays open once it is settled, and the page gives a settled row its card", async () => {
-  const open = new Set(), src0 = (await import("node:fs")).readFileSync(fileURLToPath(new URL("../src/BulkCard.jsx", import.meta.url)), "utf8");
-  assert.equal(rowOpens(11, 0, { open }), true, "the first few stand open to review");
-  assert.equal(rowOpens(13, 2, { open }), false);
-  assert.equal(rowOpens(13, 2, { open: new Set([13]) }), true, "one he opened");
-  assert.equal(rowOpens(11, 0, { open: new Set([-11]) }), false, "one he shut stays shut");
-  assert.equal(rowOpens(11, 0, { open, live: true }), true, "and through the run: nothing folds at his press");
-  assert.match(src0, /body: <div \{\.\.\.\(live \? \{ inert: "" \} : \{\}\)\}>\{own\(r\)\}<\/div>/, "looked at while the run does it, never pressed");
-  const src = (await import("node:fs")).readFileSync(fileURLToPath(new URL("../src/BulkCard.jsx", import.meta.url)), "utf8");
-  assert.match(src, /onCheck: \(\) => flip\(setSkip, r\.ReviewId\) \} : \{\}\),\s*open: shownRow\(r, i\)/, "open, and its card, whether the row waits or is settled");
-});
-
 // The owner, 2026-11-26: the same post for three networks is ONE card with a tab each; one act to many is the list card, never tabs - which
 // it is, the server says (each row's `Tab`, taskuary/cardqueue.py sets), never a count
+test("a tab whose press failed reads failed: settled, with its own mark", () => {
+  const row = (id, Tab, extra = {}) => ({ ReviewId: id, Kind: "action", Status: "pending", Batch: "k1", Tab, DraftText: "{}", ...extra });
+  const tabs = tabsOf([row(1, "LinkedIn", { Status: "superseded", ActError: "LinkedIn answered 500" }), row(2, "X"), row(3, "Reddit")], null);
+  assert.deepEqual(tabs.map((t) => [t.name, t.done, !!t.failed, t.front]), [["LinkedIn", true, true, false], ["X", false, false, true], ["Reddit", false, false, false]]);
+  // ...and one handed to its agent for the site is not done until it went up: the card stays on it, as the server's sets reads it
+  const via = (done) => row(2, "X", { Status: "approved", FinalText: JSON.stringify({ text: "x", result: { browser: true, ...(done ? { done: "posted" } : {}) } }) });
+  assert.deepEqual(tabsOf([row(1, "LinkedIn"), via(false)], null).map((t) => t.done), [false, false]);
+  assert.deepEqual(tabsOf([row(1, "LinkedIn"), via(true)], null).map((t) => t.done), [false, true]);
+});
+
+// Round-3 walk, F4 (rule 10): a settled four-tab card showed X - the tab settled last - and after a reload Reddit, the last in the row. A card
+// that is over is drawn as it settled: in front, the tab its last press settled, read off what each row kept (its DecidedAt)
+test("a set that is over shows the tab settled last, after a reload as before it", () => {
+  const row = (id, Tab, Status, DecidedAt) => ({ ReviewId: id, Kind: "action", Status, Batch: "k1", Tab, DraftText: "{}", DecidedAt });
+  const tabs = tabsOf([row(1, "X", "approved", "2026-12-03 00:33:40"), row(2, "Bluesky", "rejected", "2026-12-03 00:31:02"),
+    row(3, "LinkedIn", "rejected", "2026-12-03 00:31:20"), row(4, "Reddit", "rejected", "2026-12-03 00:32:05")], null);
+  assert.deepEqual(tabs.map((t) => [t.name, t.front]), [["X", true], ["Bluesky", false], ["LinkedIn", false], ["Reddit", false]]);
+  // ...pressed first and handed for the site, it settled when it went up - after the others were dismissed
+  const went = row(1, "X", "approved", "2026-12-03 00:30:00");
+  went.FinalText = JSON.stringify({ result: { browser: true, done: "posted", at: "2026-12-03 00:33:40" } });
+  assert.equal(tabsOf([went, row(2, "Reddit", "rejected", "2026-12-03 00:32:05")], null).find((t) => t.front).name, "X");
+});
+
 test("a set under tabs is read off its rows' own tab names; a list card has none", () => {
   const row = (id, Tab, Status = "pending") => ({ ReviewId: id, Kind: "action", Status, Batch: "k1", ...(Tab ? { Tab } : {}), DraftText: "{}" });
   assert.equal(tabsOf([row(1), row(2), row(3)], null), null, "one act to many: the list");

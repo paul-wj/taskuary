@@ -22,7 +22,7 @@ Scope: every headless CLI run of the general agent, on a CLI that speaks ACP nat
 adapter (claude, codex: clis.ADAPTERS), and a coding session on claude or codex (acpcoding.py - the pty
 stays its fallback). See docs/acp-transport.md.
 """
-import json, os, queue, subprocess, threading, time
+import json, os, queue, subprocess, threading, time, weakref
 from loguru import logger
 
 from . import spawn
@@ -56,18 +56,34 @@ class ACPStartError(ACPAgentError):
 
 def asked_update(params: dict) -> dict:
     """A session/request_permission as the update of its call it is (the spec: its toolCall IS a ToolCallUpdate for that call), marked as the
-    ask, with the agent's own options by their names - so the call's row is where it is asked (conversation.acp_steps). {} without a call."""
+    ask - it fills only the gaps of a call the agent announced, and is never a row of its own (conversation.acp_steps). {} without a call."""
     tc = (params or {}).get('toolCall') or {}
     if not isinstance(tc, dict) or not tc.get('toolCallId'): return {}
-    opts = [{'id': o.get('optionId'), 'name': o.get('name'), 'kind': o.get('kind')} for o in params.get('options') or [] if isinstance(o, dict)]
-    meta = {**(tc.get('_meta') or {}), 'taskuary': {'ask': opts}}
+    meta = {**(tc.get('_meta') or {}), 'taskuary': {'ask': True}}
     return {**{k: v for k, v in tc.items() if k != 'status'}, 'sessionUpdate': 'tool_call_update', '_meta': meta}
+
+
+# EVERY CONNECTION OF OURS THAT IS UP: its session's permission asks come to us as request_permission and are answered in code (gate.answerer).
+# Claude fires its PermissionRequest hook for the same ask beside canUseTool (claude-agent-acp: whichever answers first wins) - so the hook reads
+# here whether this ask is already ours to answer, and steps aside (hooks.asked_in_code): one road per ask, never a second card
+_OPEN = weakref.WeakSet()
+def answers(sid: str) -> bool:
+    "Is this CLI session one a live ACP connection of ours holds - its asks answered in code, never by a hook?"
+    return bool(sid) and any(c.session_id == sid and c.alive() for c in list(_OPEN))
+
+
+class Later:
+    """A permission the owner answers on his card (presswait): run(gone) waits for his press - `gone()` true ends the wait, the session or
+    its turn being over - and returns the outcome to send."""
+    def __init__(self, run): self.run = run
 
 
 def pick(options: list, allow: bool) -> dict:
     "The outcome for a permission request: the first option of the wanted kind, in ALLOW_KINDS/REJECT_KINDS order."
     kinds = ALLOW_KINDS if allow else REJECT_KINDS
-    o = next((o for k in kinds for o in options or [] if o.get('kind') == k), None)
+    # ...A NO THAT LETS THE TURN GO ON BEFORE ONE THAT CANCELS IT (codex-acp: "No, continue without running it" beside "No, and tell Codex what
+    # to do differently", both reject_once - the second aborts the turn, HIPAA AI's Dismiss then a new prompt)
+    o = next((o for k in kinds for last in (False, True) for o in options or [] if o.get('kind') == k and (str(o.get('optionId')) == 'cancel') == last), None)
     return {'outcome': 'selected', 'optionId': o['optionId']} if o else {'outcome': 'cancelled'}
 
 
@@ -75,7 +91,7 @@ class ACPClient:
     """One connection to one agent process: one session, one task's. A kept conversation holds it between turns (clipool)."""
 
     def __init__(self, cmd, args=None, cwd=None, env=None, timeout=1200, on_update=None, permit=None,
-                 permission_policy='allow', process_tree=False):
+                 permission_policy='allow', process_tree=False, task=None):
         self.timeout, self.on_update, self.session_id, self.permit = timeout, on_update, None, permit
         # A permit callback can answer a request or defer it to this connection's default policy.
         self.permission_policy = permission_policy
@@ -87,14 +103,18 @@ class ACPClient:
         self._caps, self._meta, self._write_lock, self.options, self.last_turn = {}, {}, threading.Lock(), [], {}
         self.unnamed_own = False         # a chunk with no message id is the adapter's own line, not the model's (clis.ADAPTERS `unnamed_own`)
         self.state = {}                  # the session's own state as it says it: commands, mode, usage (SESSION_STATE)
+        self.cancels = 0                 # turns cancelled - a permission waiting for his press ends with its turn (Later)
+        self.after = []                  # what its session put in place that its end takes away (agenttools.own_file)
         try:
-            self.p = spawn.popen([cmd] + list(args or []), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            # ...always inside the wall (spawn.agent); `task` the one it works, None for a connector started ahead of any
+            self.p = spawn.agent([cmd] + list(args or []), task=task, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
                                  cwd=cwd, env=env, shell=False,
                                  **({'start_new_session': True} if process_tree and os.name != 'nt' else {}))
         except PermissionError: raise
         except OSError as e: raise ACPStartError(f'{cmd} did not start: {e}') from e
         self._err = []
+        _OPEN.add(self)
         threading.Thread(target=self._pump, daemon=True).start()
         self._err_reader = threading.Thread(target=lambda: self._err.append(self.p.stderr.read()), daemon=True); self._err_reader.start()
 
@@ -136,10 +156,23 @@ class ACPClient:
         except Exception as e: logger.debug(f'acp: update handler raised - {e}')
 
     def _asked(self, m):
-        """Answer the agent's own request. Silence here is a hang, so every branch replies."""
+        """Answer the agent's own request. Silence here is a hang, so every branch replies. A permission the owner answers on his card (Later)
+        is answered off this thread once he has pressed - the reader goes on reading meanwhile."""
         method, mid = m.get('method'), m.get('id')
         if method == 'session/request_permission':
-            self._send({'jsonrpc': '2.0', 'id': mid, 'result': {'outcome': self._permit(m.get('params') or {})}})
+            out = self._permit(m.get('params') or {})
+            if isinstance(out, Later):
+                n0 = self.cancels
+                def answer():
+                    try: got = out.run(lambda: not self.alive() or self.cancels != n0)
+                    except Exception as e:
+                        logger.warning(f'acp: the wait for his press raised, so the call is refused - {e}'); got = pick((m.get('params') or {}).get('options'), False)
+                    if self.alive():
+                        options = [o for o in (m.get('params') or {}).get('options') or [] if o.get('kind') != 'allow_always']
+                        try: self._send({'jsonrpc': '2.0', 'id': mid, 'result': {'outcome': self._permission_outcome(got, options)}})
+                        except Exception as e: logger.debug(f'acp: the answer after his press was not sent - {e}')
+                threading.Thread(target=answer, daemon=True, name='acp-press').start()
+            else: self._send({'jsonrpc': '2.0', 'id': mid, 'result': {'outcome': out}})
         else:
             # fs/* and anything else we never advertised. Refusing explicitly beats a hang, and
             # names the capability in the log rather than leaving a silent stall to diagnose.
@@ -159,6 +192,10 @@ class ACPClient:
             if out is None: out = pick(options, self.permission_policy != 'deny')
         else:
             out = pick(options, self.permission_policy != 'deny')
+        if isinstance(out, Later): return out
+        return self._permission_outcome(out, options)
+
+    def _permission_outcome(self, out, options):
         # A callback cannot grant an option the client deliberately withheld (notably allow_always).
         if not isinstance(out, dict) or out.get('outcome') not in ('selected', 'cancelled'):
             out = pick(options, False)
@@ -233,19 +270,29 @@ class ACPClient:
         self.session_id, self.options = r.get('sessionId') or session_id, r.get('configOptions') or self.options
         return self.session_id
 
-    def new_session(self, cwd, mcp=None, meta=None) -> str:
+    def new_session(self, cwd, mcp=None, meta=None, dirs=None) -> str:
+        "`dirs`: folders the session works in beside `cwd` (the spec's additionalDirectories - codex-acp's writable roots of its sandbox)."
         r = self.request('session/new', {'cwd': str(cwd or os.getcwd()), 'mcpServers': list(mcp or []),
-                                         **({'_meta': meta} if meta else {})}, timeout=120)
+                                         **({'additionalDirectories': list(dirs)} if dirs else {}), **({'_meta': meta} if meta else {})}, timeout=120)
         return self._opened(r)
 
-    def load_session(self, session_id, cwd, mcp=None, meta=None) -> str:
+    def load_session(self, session_id, cwd, mcp=None, meta=None, dirs=None) -> str:
         """Continue the agent's OWN conversation. session/resume where it is offered: the same conversation, nothing replayed.
         Else session/load, which replays the whole thread as session/update first - muted here, or every step of every earlier
         turn would be traced again as this turn's work."""
-        p = {'sessionId': session_id, 'cwd': str(cwd or os.getcwd()), 'mcpServers': list(mcp or []), **({'_meta': meta} if meta else {})}
+        p = {'sessionId': session_id, 'cwd': str(cwd or os.getcwd()), 'mcpServers': list(mcp or []),
+             **({'additionalDirectories': list(dirs)} if dirs else {}), **({'_meta': meta} if meta else {})}
         if self.can_resume(): return self._opened(self.request('session/resume', p, timeout=120), session_id)
         outer, self.on_update = self.on_update, None
         try: return self._opened(self.request('session/load', p), session_id)
+        finally: self.on_update = outer
+
+    def rename(self, command: str, title: str) -> bool:
+        """The session named `title` by the adapter's own command (`command`, '{title}' in it), which it answers itself - no model is asked,
+        and nothing of it joins the conversation. Its updates are muted, as a replay's are. False where it was not taken."""
+        outer, self.on_update = self.on_update, None
+        try: self.request('session/prompt', {'sessionId': self.session_id, 'prompt': [{'type': 'text', 'text': command.format(title=title)}]}, timeout=30); return True
+        except (ACPAgentError, queue.Empty) as e: logger.info(f'acp: the session was not named - {e}'); return False
         finally: self.on_update = outer
 
     def option(self, want) -> dict:
@@ -318,6 +365,7 @@ class ACPClient:
         return r.get('stopReason'), f'{last}\n\n{more}' if more else last
 
     def cancel(self):
+        self.cancels += 1                # ...a call that waited for his press is over with the turn (Later)
         if not (self._alive and self.session_id): return
         try: self._send({'jsonrpc': '2.0', 'method': 'session/cancel', 'params': {'sessionId': self.session_id}})
         except Exception as e: logger.debug(f'acp: could not cancel - {e}')
@@ -326,6 +374,9 @@ class ACPClient:
 
     def close(self):
         self._alive = False
+        while self.after:
+            try: self.after.pop()()
+            except Exception as e: logger.warning(f'acp: what its session put in place was not taken away - {e}')
         if getattr(self, '_close_error', None) is not None:
             raise RuntimeError(f'could not stop all agent processes: {self._close_error}') from self._close_error
         if self.p.poll() is not None: return

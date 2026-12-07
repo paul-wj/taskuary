@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { flushEdit, heldEdit, hisText, holdEdit, keepEdits, onHeld, savedEdit, seedEdit, unsaved } from "../src/heldEdits.js";
-import { actionFor, asLeft, cardOf, pressOf, stateOf, textKey, triesAgain, valuesOf } from "../src/actionCard.js";
+import { actionFor, asLeft, cardOf, pressOf, textKey, valuesOf } from "../src/actionCard.js";
+import { actState as stateOf, triesAgain } from "../src/cardView.js";
 import { editAfterRefile, heldWords } from "../src/replyDraft.js";
 import { press } from "../src/press.js";
 
@@ -96,4 +97,45 @@ test("a failed card offers Try again only where the server says a second try cou
   const row = cardOf(failed);
   assert.equal(triesAgain(row), true);
   assert.equal(row.post.text, HIS, "the failed card reads what he pressed");
+});
+
+test("a card greyed by a new mail still shows the words he typed, not the ones it was filed with (walk 27)", async () => {
+  const { cardEdit } = await import("../src/heldEdits.js");
+  const greyed = { ReviewId: 799, Status: "superseded", DraftText: FILED, OwnerEdit: JSON.stringify({ text: `${FILED}\n\nPS - the invoice is attached. Alex` }) };
+  assert.equal(cardEdit(greyed)?.text, `${FILED}\n\nPS - the invoice is attached. Alex`, "his PS, on the greyed card");
+  assert.equal(cardEdit({ ReviewId: 798, DraftText: FILED }), null, "a card he never typed into shows what it was filed with");
+});
+
+// Walk 30: a routine ran twice; the first run's X post, edited by him, was greyed by the second run (proposals.RUN_REPLACED) - and its card drew
+// the agent's draft and "✗ Not posted · dismissed". He dismissed nothing, and his words are what the card shows
+test("a post greyed by the routine's next run shows his edit and says what set it aside, never dismissed", async () => {
+  const { cardEdit } = await import("../src/heldEdits.js");
+  const { boxWords } = await import("../src/actionCard.js");
+  const act = actionFor("x_post"), tk = textKey(act), filed = { action: "run_tool", type: "x_post", connector_id: 4, text: FILED };
+  const row = cardOf({ ReviewId: 797, Kind: "action", Status: "superseded", DecideNote: "replaced by the routine's next run", DraftText: JSON.stringify(filed),
+    OwnerEdit: JSON.stringify({ text: HIS }) });
+  const st = stateOf(row), gone = !!st.done;
+  assert.equal(st.said, "Replaced by the routine's next run - not posted");
+  assert.equal(boxWords(gone, cardEdit(row)?.text ?? row.post[tk], row.post, tk), HIS, "his words, not the draft");
+  // ...his own no is still his no, and a card he never typed into shows its draft
+  const as = (o) => stateOf(cardOf({ ReviewId: 797, Kind: "action", DraftText: JSON.stringify(filed), OwnerEdit: JSON.stringify({ text: HIS }), ...o }));
+  assert.equal(as({ Status: "rejected" }).said, "Not posted · dismissed");
+  assert.equal(as({ Status: "superseded", DecideNote: "not needed - the agent finished without it" }).said, "Not needed - the agent finished without it - not posted");
+  const plain = cardOf({ ReviewId: 796, Kind: "action", Status: "superseded", DecideNote: "replaced by the routine's next run", DraftText: JSON.stringify(filed) });
+  assert.equal(boxWords(false, cardEdit(plain)?.text ?? plain.post[tk], plain.post, tk), FILED);
+  // ...and once it went, the words that went
+  assert.equal(boxWords(true, HIS, { ...filed, text: "As it went." }, tk), "As it went.");
+});
+
+// A SETTLED CARD IS NEVER LIT AGAIN (locked rules 2, 5, 10; both engines' eval round: an X tab posted through the browser went from done back to
+// waiting when its sign-in was handed to him, lost 16 px and relit above his newest line). Its page step is drawn on it as its next step
+test("a card his press settled stays settled while a page step of putting it up waits on it", async () => {
+  const { cardState } = await import("../src/cardView.js");
+  const posting = { view: { state: "done", mark: "approved", post: "posting", words: "Posting in the browser…" } };
+  const st = stateOf(posting);
+  assert.equal(st.done, true);
+  assert.equal(cardState({ gone: st.done, live: !!st.live }), "done", "its sign-in on the card: still done, never waiting");
+  assert.equal(cardState({ live: true }), "waiting", "one his press has not settled waits");
+  assert.equal(cardState({ past: true, gone: true }), "passed");
+  assert.equal(cardState({}), "not-done");
 });

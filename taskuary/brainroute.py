@@ -24,6 +24,7 @@ from typing import NamedTuple
 from loguru import logger
 from .kinds import ASSISTANT
 from .timewords import clock
+from .readonce import connector
 
 # What a call is FOR. Closed: a new call site picks one of these, and an AST test fails a build_llm without it.
 JOBS = ('triage', 'draft', 'summary', 'advisor', 'memory', 'rank', 'assistant', 'general', 'coding', 'judge', 'report', 'quick_work')
@@ -43,8 +44,8 @@ class Route(NamedTuple):
     job: str; tier: str            # 'light'|'standard'|'strong'|'fixed'
     pick: str; model: str          # 'cli:<key>'|'connector:<id>'|''; a model id, 'model@effort', or '' for the brain's own
     gear: str                      # what make_cli_llm runs: 'light'|'main'|'strong'
-    # the backups behind `pick`, in the owner's order - the ONE list a failover walks. Everything build_llm builds rides
-    # triage_backup_ai, as it always has; a coding pane rides backup_brains (session_chain). Both settings keep their meaning.
+    # the backups behind `pick`, in the owner's order - the ONE list a failover walks: the backups he set for the work's level (backups),
+    # a coding pane's the CLIs among them (session_chain)
     chain: list
     rule: str; why: str            # 'fixed' | 'you chose it' | a rule id; one sentence built from the inputs, never by a model
     difficulty: str = ''; data_class: str = ''
@@ -133,12 +134,30 @@ def why_for_task(store, task_id) -> str:
 
 def judged(store, task) -> dict:
     """{difficulty, sure, data_class, by} - triage's judgements on this task, or the owner's correction of them; '' / None where no
-    verdict gave one. Standard and ordinary are what an unjudged task reads as: nothing steps up on a judgement nobody made."""
+    verdict gave one. How an unjudged task's work routes is facts'. The level (difficulty) is his correction where he made one, else triage's
+    (store.judge_task), and picks the AI Settings > AI routing gives it (choose). How sure is his alone."""
     tid = task.get('TaskId') if isinstance(task, dict) else task
     try: j = store.task_judged(int(tid)) if str(tid or '').isdigit() else {}
     except Exception: j = {}
-    return {'difficulty': j.get('Difficulty') or '', 'sure': None if j.get('Sure') is None else bool(j['Sure']),
-            'data_class': j.get('DataClass') or '', 'by': j.get('By') or ''}
+    his = j.get('By') == 'owner'
+    # ...and what "hard" means for his AI routing: where hard work of this task's kind goes, per his settings (hard_road)
+    try: kind = (store.get_task(int(tid)) or {}).get('Kind') if str(tid or '').isdigit() else ''
+    except Exception: kind = ''
+    try: hard = hard_road(store, 'coding' if kind == 'coding' else 'general')
+    except Exception as e: logger.debug(f'brainroute: could not say where hard work runs - {e}'); hard = ''
+    return {'difficulty': j.get('Difficulty') or '', 'sure': None if not his or j.get('Sure') is None else bool(j['Sure']),
+            'data_class': j.get('DataClass') or '', 'by': j.get('By') or '', 'hard': hard}
+
+
+def hard_road(store, job: str = 'general') -> str:
+    """WHAT HARD MEANS FOR HIS AI ROUTING, in one line (2026-12-03: the judged mark said "in Auto, hard work runs on the strong model" - no
+    model by name, and not what his settings said): the AI and model a hard `job` runs on this minute (runs - the same answer Settings'
+    "right now" rows give), and in Fixed that the level moves nothing."""
+    x = runs(store, job, difficulty='hard')
+    if not x['pick']: return 'Nothing can run hard work right now - see Settings > AI routing'
+    on = f"{x['brain']}, {x['model']}" if x['model'] else x['brain']
+    if mode(store) == 'fixed': return f'AI routing is Fixed: hard work runs on {on}, like any other work'
+    return f'In AI routing, hard work runs on {on}'
 
 
 def mode(store) -> str:
@@ -147,8 +166,15 @@ def mode(store) -> str:
     return 'fixed' if str(store.get_setting('ai_route_mode') or '').strip().lower() == 'fixed' else 'auto'
 
 
-def _backups(store) -> list:
-    return [x.strip() for x in str(store.get_setting('triage_backup_ai') or '').split(',') if x.strip()]
+def backups(store, level: str = None) -> list:
+    """The backups he set for work of this level (quick, normal or hard), in his order - set beside each level's AI under AI routing. No
+    level: every one he set, levels in order, once each - what any call may fall to."""
+    saved = _levels(store)
+    out = []
+    for l in ([level] if level else LEVEL_OF.values()):
+        out += [p for p in (saved.get(l) or {}).get('backups') or [] if p not in out]
+    return out
+
 
 
 def _said(store, pick: str) -> str:
@@ -164,7 +190,7 @@ def _said(store, pick: str) -> str:
         k = pick[4:]
         return {x['cmd']: x['label'] for x in KNOWN}.get(agents.cli_of(dict(agents.connection_brains(store)).get(k), k)) or f'{k} (CLI)'
     cid = pick[10:] if pick.startswith('connector:') else ''
-    c = store.get_connector(int(cid)) if cid.isdigit() else None
+    c = connector(store, int(cid)) if cid.isdigit() else None
     return (c.get('Name') or c.get('Type')) if c else pick
 
 
@@ -177,33 +203,25 @@ def _own(store, pick: str, field: str, cfg=None) -> str:
         key = agents.brain_key(store, pick, cfg)
         return str(((cfg.get('cli_connections') or {}).get(key) or {}).get(field) or '').strip()
     cid = str(pick or '')[10:] if str(pick or '').startswith('connector:') else ''
-    c = store.get_connector(int(cid)) if cid.isdigit() else None
+    c = connector(store, int(cid)) if cid.isdigit() else None
     try: return str(json.loads((c or {}).get('ConfigJson') or '{}').get(field) or '').strip()
     except ValueError: return ''
 
 
-def quick_of(store, pick: str) -> str:
-    "An AI card's own QUICK model - the light_model the owner named on it - or '' when it has none (or is no card)."
-    return _own(store, pick, 'light_model') if str(pick or '').startswith('connector:') else ''
-
-
 def strong_of(store, pick: str, cfg=None) -> str:
-    """This brain's STRONG gear - the owner's strong_model on its CLI connection or its AI card - or '' when it has none.
-    Blank is no strong tier, and nothing is inferred from a model's name (setup never assumes an AI) - but a CLI with gears of its own
-    (climodels.gears: claude's opus, codex's largest) has that one where the owner named none."""
-    return _own(store, pick, 'strong_model', cfg) or gear_of(store, pick, 'strong', cfg)
+    """This brain's STRONG model: the one the Hard row under AI routing names on it (by_level, the one place for hard work's model - the
+    owner, 2026-12-02), else its card's default for hard work (HIPAA AI's), else ''. Nothing is inferred from a model's name."""
+    h = by_level(store).get('hard') or {}
+    if pick and h.get('pick') == pick and h.get('model'): return h['model']
+    return _default(store, pick, 'hard')
 
 
-def gear_of(store, pick: str, tier: str, cfg=None) -> str:
-    """THREE GEARS BY TRIAGE'S CLASS (the owner, 2026-11-20: quick = Haiku low, normal = Sonnet medium, hard = Opus high on Claude Code; the
-    same shape on Codex): the 'model@effort' a CLI runs `tier` on where the owner left that box on its card blank - '' where he filled
-    it (his stands, read where it always was) or where the CLI has no such defaults. A blank box is never his choice, so an install that
-    never set one moves to these with nothing to migrate."""
-    p = str(pick or '')
-    if not p.startswith('cli:') or tier not in ('light', 'standard', 'strong'): return ''
-    if _own(store, p, {'light': 'light_model', 'standard': 'model', 'strong': 'strong_model'}[tier], cfg): return ''
-    from . import climodels
-    return climodels.gears(_cli(store, p, cfg)).get(tier, '')
+def _default(store, pick: str, level: str) -> str:
+    "The model a blank pick on an AI card runs at `level` (llm.level_default: HIPAA AI's aliases), '' on any other brain."
+    from . import llm
+    cid = str(pick or '')[10:] if str(pick or '').startswith('connector:') else ''
+    c = connector(store, int(cid)) if cid.isdigit() else None
+    return llm.level_default(c['Type'], level) if c and c.get('Type') == 'hipaa_ai' else ''
 
 
 # ONE MODEL, STILL THREE STEPS (the owner, 2026-11-06: "if it's api or something that only has one model use effort instead if they
@@ -224,23 +242,21 @@ def _cli(store, pick: str, cfg=None) -> str:
 def lift(store, pick: str, tier: str, model: str = '', cfg=None, agent: bool = False) -> str:
     """'<model>@<effort>' - `model` (else the brain's own) at the effort `tier` runs at - for a brain with no model of its own for that
     tier that takes an effort: a CLI with an effort flag, or an AI card whose provider takes one. '' otherwise. A quick gear a CLI already
-    ships (llm.LIGHT_DEFAULT: claude's haiku, codex's low effort) is its own answer, and an effort already at or past the step is no step.
+    ships (llm.LIGHT_DEFAULT: codex's low effort) is its own answer, and an effort already at or past the step is no step.
     `agent`: the tier is an AGENT's (LEVEL_JOBS) - on an AI card its quick work is its own model thinking less, never the card's light model,
-    which serves the one-shot jobs alone (the owner, 2026-11-20: a gateway's Flash took every quick agent task, and did it badly)."""
+    which serves the one-shot jobs alone (the owner, 2026-11-20: a gateway's quick model took every quick agent task, and did it badly)."""
     p = str(pick or '')
     card_agent = agent and tier == 'light' and p.startswith('connector:') and bool(_own(store, p, 'model', cfg))
-    if tier not in LIFT or not p.startswith(('cli:', 'connector:')) or gear_of(store, p, tier, cfg): return ''
-    if _own(store, p, f'{tier}_model', cfg) and not card_agent: return ''
+    if tier not in LIFT or not p.startswith(('cli:', 'connector:')): return ''
+    if (strong_of(store, p) if tier == 'strong' else _own(store, p, 'light_model', cfg)) and not card_agent: return ''
     from . import climodels, llm
     if p.startswith('cli:'):
         cli = _cli(store, p, cfg)
         if not climodels.effort_args(cli, 'x') or (tier == 'light' and llm.LIGHT_DEFAULT.get(cli)): return ''
     else:
-        c = store.get_connector(int(p[10:])) if p[10:].isdigit() else None
+        c = connector(store, int(p[10:])) if p[10:].isdigit() else None
         # ...a provider that takes no effort runs an agent's quick work on the card's own model all the same
         if (c or {}).get('Type') not in llm.EFFORT_TAKERS: return _own(store, p, 'model', cfg) if card_agent else ''
-        # ...a card whose model box is blank has its provider's light model for quick work (llm.light_of), not its default thinking less
-        if tier == 'light' and not model and not card_agent and (lt := llm.light_of(c['Type'], {'model': _own(store, p, 'model', cfg)})): return lt
     m, e = climodels.split_pick(model or _own(store, p, 'model', cfg))
     want = LIFT[tier]
     if e in EFFORTS and (EFFORTS.index(e) <= EFFORTS.index(want) if tier == 'light' else EFFORTS.index(e) >= EFFORTS.index(want)):
@@ -250,7 +266,9 @@ def lift(store, pick: str, tier: str, model: str = '', cfg=None, agent: bool = F
 
 def spell(model: str) -> str:
     "'opus@high' -> 'opus, high effort'; '@high' -> 'its own model, high effort' - a pick as the reason line and Settings say it."
+    from .llm import HIPAA_AI_WORDS
     m, _, e = str(model or '').partition('@')
+    m = HIPAA_AI_WORDS.get(m, m)
     return f"{m or 'its own model'}, {e} effort" if e else m
 
 
@@ -267,36 +285,44 @@ def may_read_sensitive(store, pick: str, cfg=None) -> bool:
     return _own(store, pick, SENSITIVE_OK, cfg) in ('1', 'true', 'yes')
 
 
-def session_chain(store, brain: str = None) -> list:
-    "A coding pane's brains in order, head first: `brain`, then backup_brains (agents.brain_chain) - what terminal.start_on_task walks."
+def session_chain(store, brain: str = None, level: str = 'normal') -> list:
+    "A coding pane's brains in order, head first: `brain`, then the CLIs among the level's backups (agents.brain_chain) - what terminal.start_on_task walks."
     from . import agents
-    return agents.brain_chain(store, brain)
+    return agents.brain_chain(store, brain, level=level)
+
+
+def _fall(store, job: str, pick: str, level: str) -> list:
+    "What `pick` falls to on `job` at `level`: a coding pane's CLIs, else the level's backups."
+    if job == 'coding': return [f'cli:{k}' for k in session_chain(store, pick[4:] or None, level)][1:] if pick else []
+    return backups(store, level)
 
 
 def _fixed(store, job: str, task=None, want_pick=None, want_model=None, gear=None) -> tuple:
     "(pick, model, gear, chain) - today's answer for this job, asked of the resolver that has always given it."
     from . import agents, llm
     if job in NORMAL: gear = 'main'
+    # ...and THE ASSISTANT RUNS ITS OWN MODEL, else its AI's own - never the quick model Settings sets for sorting mail (one place per job)
+    if job == 'assistant': gear = 'main'
     # NO DRAFTING BRAIN (the owner, 2026-11-11: "drafting which the agent does now no more drafting ai"): the task's agent writes every
     # reply; the one-shot 'draft' left - a reply or message the owner presses for - is a one-message job like the rest of these
     if job in ONE_SHOT:
         # the same reading llm._build_llm makes: the named pick, else the triage brain, else what blank means
         pick = llm.effective_pick(store, want_pick)      # None: the triage card, read by the one resolver (agents.resolve_brain)
-        return pick, want_model or '', gear or 'light', _backups(store)
+        return pick, want_model or '', gear or 'light', backups(store, GEAR_LEVEL.get(gear or 'light'))
     if job == 'coding':
         pick = want_pick if want_pick is not None else agents.resolve_brain(store, 'coding', cli_only=True)  # a terminal or nothing
-        return pick, want_model or '', gear or 'main', [f'cli:{k}' for k in session_chain(store, pick[4:] or None)] if pick else []
+        return pick, want_model or '', gear or 'main', [pick, *_fall(store, job, pick, GEAR_LEVEL.get(gear or 'main'))] if pick else []
     # an explicit pick is taken with exactly the model it came with - '' is the brain's own model - and an empty pick is what
     # blank means (llm.effective_pick), the reading _build_llm makes of it anyway: the log names the brain that runs, not ''
     if want_pick is not None:
-        return want_pick or llm.effective_pick(store, ''), want_model or '', gear or ('light' if job == 'assistant' else 'main'), _backups(store)
+        return want_pick or llm.effective_pick(store, ''), want_model or '', gear or 'main', backups(store, GEAR_LEVEL.get(gear or 'main'))
     if job == 'assistant':
         from . import concierge
-        return concierge.pick(store), want_model or concierge.model_of(store), gear or 'light', _backups(store)
+        return concierge.pick(store), want_model or concierge.model_of(store), 'main', backups(store, 'normal')
     from . import general
     base, pick = general._selected(store), general.default_pick(store, task, level=False)      # the level's AI is this router's own step, below
     model = want_model or (base[2] if pick == base[0] else general._selected(store, pick=pick)[2] if pick else '')
-    return pick, model or '', gear or 'main', _backups(store)
+    return pick, model or '', gear or 'main', backups(store, GEAR_LEVEL.get(gear or 'main'))
 
 
 # ── Auto mode: the rules ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -329,6 +355,8 @@ def rules(store) -> list:
     try: saved = json.loads(str(store.get_setting('ai_route_rules') or '').strip() or '[]')
     except ValueError: saved = []
     saved = [r for r in saved if isinstance(r, dict) and r.get('id') and isinstance(r.get('when'), dict) and isinstance(r.get('use'), dict)]
+    # ...a job a later release retired leaves the rules that named it (the box's suggestions, 2026-12-04), so his list saves again
+    saved = [{**r, 'when': {**r['when'], 'job': [j for j in r['when']['job'] if j in JOBS]}} if r['when'].get('job') else r for r in saved]
     have = {r['id'] for r in saved}
     out = [*saved, *({**d, 'by': 'default'} for d in DEFAULT_RULES if d['id'] not in have)]
     return [{**r, 'on': r.get('on', True) is not False, 'by': r.get('by') or 'owner'} for r in out]
@@ -363,7 +391,9 @@ def _people(store, task) -> set:
 
 
 def facts(store, job: str, task=None) -> dict:
-    "What a rule may match on: the job and the task's judgements - an unjudged task reads as standard and ordinary."
+    """What a rule may match on: the job and the task's judgements - an unjudged task reads as ordinary, and as STANDARD: its agent starts on
+    the standard AI and sets the level it reads (agenttools set_level), from its next turn on; a hard moment before that is ask_stronger's
+    (the owner, 2026-12-04, picking standard over hard once ask_stronger was named - no triage call before a start)."""
     j, o = judged(store, task) if task else {}, ''
     if task:
         from . import origin
@@ -405,26 +435,33 @@ def model_id(m) -> str:
     return s
 
 
-def by_level(store) -> dict:
-    "{level: {pick, model}} for each level the owner set an AI for - blank (the default) is none."
+def _levels(store) -> dict:
+    "{level: {pick, model, backups}} as saved - a level may hold backups with its AI left on Default."
     import json
     try: d = json.loads(str(store.get_setting(LEVEL_KEY) or '').strip() or '{}')
     except ValueError: d = {}
-    return {l: {'pick': str(v.get('pick') or '').strip(), 'model': model_id(v.get('model'))}
-            for l, v in (d if isinstance(d, dict) else {}).items()
-            if l in LEVEL_OF.values() and isinstance(v, dict) and str(v.get('pick') or '').strip()}
+    return {l: {'pick': str(v.get('pick') or '').strip(), 'model': model_id(v.get('model')),
+                'backups': [str(x).strip() for x in v.get('backups') or [] if str(x).strip()] if isinstance(v.get('backups'), list) else []}
+            for l, v in (d if isinstance(d, dict) else {}).items() if l in LEVEL_OF.values() and isinstance(v, dict)}
+
+
+def by_level(store) -> dict:
+    "{level: {pick, model}} for each level the owner set an AI for - blank (the default) is none."
+    return {l: {'pick': v['pick'], 'model': v['model']} for l, v in _levels(store).items() if v['pick']}
 
 
 def save_by_level(store, d: dict, actor: str = 'owner') -> dict:
-    "The owner's choice, checked: a level is quick, normal or hard, its AI a `cli:` or `connector:` pick; a blank pick is the card's."
+    """The owner's choice, checked: a level is quick, normal or hard, its AI and each of its backups a `cli:` or `connector:` pick; a blank
+    pick is the card's, and a level with neither is not kept."""
     import json
     clean = {}
     for l, v in (d or {}).items():
         if l not in LEVEL_OF.values(): raise ValueError('a level is quick, normal or hard')
         p = str((v or {}).get('pick') or '').strip()
-        if not p: continue
-        if not p.startswith(('cli:', 'connector:')): raise ValueError("a level's AI is a connected CLI or AI card")
-        clean[l] = {'pick': p, 'model': model_id(v.get('model'))}
+        bs = list(dict.fromkeys(str(x).strip() for x in (v or {}).get('backups') or [] if str(x).strip()))
+        if not p and not bs: continue
+        if not all(x.startswith(('cli:', 'connector:')) for x in [p, *bs] if x): raise ValueError("a level's AI and its backups are connected CLIs or AI cards")
+        clean[l] = {'pick': p, 'model': model_id(v.get('model')) if p else '', **({'backups': bs} if bs else {})}
     store.set_setting(LEVEL_KEY, json.dumps(clean) if clean else '', actor)
     return by_level(store)
 
@@ -453,9 +490,9 @@ def _level(store, job: str, tier: str, want_pick, want_model, hands, only) -> tu
 
 
 def _coder(store, p: str) -> str:
-    "The CLI pick that does coding work on `p`: itself, an AI card's harness CLI where one runs here (harness.road), else '' - no shell."
+    "The CLI pick that does coding work on `p`: itself, an AI card's harness CLI where one runs here (harness.ready), else '' - no shell."
     from . import harness
-    return p if p.startswith('cli:') else r if (r := harness.road(store, p)).startswith('cli:') else ''
+    return p if p.startswith('cli:') else harness.ready(store, p)
 
 
 def choose(store, job: str, task=None, want_pick=None, want_model=None, gear=None, difficulty: str = None) -> Route:
@@ -494,6 +531,11 @@ def choose(store, job: str, task=None, want_pick=None, want_model=None, gear=Non
     lvl = ''
     if pick and mode(store) == 'auto' and not (job == 'general' and is_dock(task)):
         r = _first(store, f, 'tier')
+        # ...the backups are the ones he set for the level the rules give this work
+        if r and (to_lv := LEVEL_OF.get(r['use']['tier'])) != (was := GEAR_LEVEL.get(g)):
+            old, new = _fall(store, job, pick, was), _fall(store, job, pick, to_lv)
+            kept = [c for c in chain if c not in old]
+            chain = kept + [c for c in new if c not in kept and (not only or may_read_sensitive(store, c))]
         lv, miss = _level(store, job, r['use']['tier'], want_pick, want_model, hands, only) if r else (None, '')
         hard = f" judged {f['difficulty']}" if r and 'difficulty' in r['when'] else ''
         if lv:
@@ -505,7 +547,7 @@ def choose(store, job: str, task=None, want_pick=None, want_model=None, gear=Non
             # ...an AI that is off has no say in the tier: the one standing in runs the level on its own (below)
             elif tier == 'strong' and not m and not off(store, pick, want_pick is None) and not strong_of(store, pick) and not lift(store, pick, 'strong'):
                 tier, said = 'standard', '; it has no strong model, so standard'
-            g, model = GEAR_OF[tier], m or (lift(store, pick, tier, agent=job in LEVEL_JOBS) if tier in LIFT else '')
+            g, model = GEAR_OF[tier], m or (strong_of(store, pick) if tier == 'strong' else '') or (lift(store, pick, tier, agent=job in LEVEL_JOBS) if tier in LIFT else '')
             why = f"{JOB_WORDS[job]}{hard}: {lvl} work -> {_said(store, pick)}{f', {spell(model)}' if model else ''} as set in AI routing (rule {rule}){said}{held}"
         elif r and not want_model:
             tier, rule, said = r['use']['tier'], r['id'], ''
@@ -522,10 +564,10 @@ def choose(store, job: str, task=None, want_pick=None, want_model=None, gear=Non
             if tier == 'strong' and not cap_left(store): tier, said = 'standard', f"; today's {cap(store)} strong calls are spent, so standard"
             # the card's model IS the standard tier; strong runs the brain's strong gear and light its quick one - or, on a brain with
             # one model, that model at high or low effort
-            g, model = GEAR_OF[tier], (model if tier == 'standard' else lift(store, pick, tier, model, agent=job in LEVEL_JOBS))
-            # ...the CLI's own gear for the tier, model and effort, where he named none - but TRIAGE KEEPS ITS QUICK MODEL'S OWN EFFORT (the
-            # owner, 2026-11-20: "I don't care about triage speed" - accuracy over speed): it reads on the light gear's model, thinking as it will
-            if not model: model = gear_of(store, pick, tier) if job != 'triage' else gear_of(store, pick, tier).split('@')[0]
+            g, model = GEAR_OF[tier], (model if tier == 'standard' else
+                                       (strong_of(store, pick) if tier == 'strong' else '') or lift(store, pick, tier, model, agent=job in LEVEL_JOBS))
+            # ...but TRIAGE ON A CLI THINKS AS IT WILL (the owner, 2026-11-20: "I don't care about triage speed" - accuracy over speed)
+            if job == 'triage' and pick.startswith('cli:'): model = model.split('@')[0]
             why = f"{JOB_WORDS[job]}{hard} -> {tier} on {_said(store, pick)}{f', {spell(model)}' if model else ''} (rule {rule}){said}{held}"
         why += miss
     # AN AI THAT IS OFF NOW TAKES NO CALL (the owner, 2026-11-24: "I shut off access to HIPAA on my machine and the agent levels did not work ...
@@ -629,17 +671,17 @@ def _stepped_already(store, task_id, job: str) -> bool:
 def step_up(store, r: 'Route', rid, task_id, why: str, build):
     """The strong brain for one more try at a one-shot answer that came back `why` ('unreadable' | 'unsure'), or None. Once per
     item per job; never past the day's cap; the brain's own strong gear first, else the first backup with one. The try is logged
-    with EscalatedFrom, and the first route is marked 'escalated'. `build(pick)` makes the brain on its strong gear."""
+    with EscalatedFrom, and the first route is marked 'escalated'. `build(pick, model)` makes the brain on its strong model."""
     if not r.escalate or _stepped_already(store, task_id, r.job): return None
     if not cap_left(store): return None
     to = next((p for p in [r.pick, *r.chain] if p and strong_of(store, p)), '')
     if not to: return None
-    try: brain = build(to)
+    try: brain = build(to, strong_of(store, to))
     except Exception as e:                            # a stranger's task its strong brain refuses stays as the first answer had it
         logger.debug(f'brainroute: no step up for {r.job} - {e}'); return None
     if brain is None: return None
     said = f"{JOB_WORDS[r.job]} came back {why} on {_said(store, r.pick)}, so it was asked once of {_said(store, to)}'s strong model"
-    up = Route(r.job, 'strong', to, '', 'strong', [], 'unsure', said[0].upper() + said[1:], r.difficulty, r.data_class)
+    up = Route(r.job, 'strong', to, strong_of(store, to), 'strong', [], 'unsure', said[0].upper() + said[1:], r.difficulty, r.data_class)
     rid2 = log(store, up, task_id, escalated_from=rid); outcome(store, rid, 'escalated')
     from . import aiusage
     return aiusage.metered(store, rid2, brain)
@@ -819,17 +861,10 @@ def _card_model(store, pick: str) -> str:
     "What an AI card runs when nothing asks for more: its model box, its deployment, else the provider's default."
     from . import llm
     cid = pick[10:] if pick.startswith('connector:') else ''
-    c = store.get_connector(int(cid)) if cid.isdigit() else None
+    c = connector(store, int(cid)) if cid.isdigit() else None
     t = (c or {}).get('Type') or ''
-    return (_own(store, pick, 'model') or _own(store, pick, 'deployment') or llm.PROVIDER_DEFAULT.get(t)
-            or (llm.OPENAI_COMPATIBLE.get(t) or ('', ''))[1] or 'its default model')
-
-
-def _card_light(store, pick: str) -> str:
-    "The provider's light model an AI card's quick work runs on while its model box is blank (llm.light_of), else ''."
-    from . import llm
-    c = store.get_connector(int(pick[10:])) if pick[10:].isdigit() else None
-    return llm.light_of((c or {}).get('Type') or '', {'model': _own(store, pick, 'model')}) if c else ''
+    return (spell(_own(store, pick, 'model')) or _own(store, pick, 'deployment') or spell(llm.level_default(t))
+            or 'no model chosen - pick one it lists on its card under Connections')
 
 
 def _base(store, p: str, cfg) -> str:
@@ -838,20 +873,20 @@ def _base(store, p: str, cfg) -> str:
     config (climodels), else the provider's default - 'its default model' only when nothing here names one."""
     if not p.startswith('cli:'): return _card_model(store, p)
     from . import climodels
-    return (spell(_own(store, p, 'model', cfg) or gear_of(store, p, 'standard', cfg)) or str((climodels.catalog(_cli(store, p, cfg)).get('current') or {}).get('model') or '')
+    return (spell(_own(store, p, 'model', cfg)) or str((climodels.catalog(_cli(store, p, cfg)).get('current') or {}).get('model') or '')
             or 'its default model')
 
 
 def _words(store, p: str, cfg) -> dict:
-    "{quick, normal, hard} - the model each level runs on brain `p`, named: 'haiku', 'gpt-5.4, low effort'."
+    "{quick, normal, hard} - the model each level runs on brain `p`, named: 'x-swift', 'x-core, low effort'."
     from .llm import LIGHT_DEFAULT
     base = _base(store, p, cfg)
     name = base.split(', ')[0]
     at = lambda tier: f'{name}, {LIFT[tier]} effort' if lift(store, p, tier, cfg=cfg, agent=True) else base
-    dflt = LIGHT_DEFAULT.get(_cli(store, p, cfg), '') if p.startswith('cli:') else _card_light(store, p)
+    dflt = LIGHT_DEFAULT.get(_cli(store, p, cfg), '') if p.startswith('cli:') else ''
     # ...an AI card's quick AGENT work is its own model thinking less (lift's `agent`): its light box is the one-shot jobs'
     own = _own(store, p, 'light_model', cfg) if p.startswith('cli:') or not _own(store, p, 'model', cfg) else ''
-    quick = (spell(own or gear_of(store, p, 'light', cfg)) or (f'{name}, {dflt[7:]} effort' if dflt.startswith('effort:') else dflt)
+    quick = (spell(own) or (f'{name}, {dflt[7:]} effort' if dflt.startswith('effort:') else dflt)
              or at('light'))
     return {'quick': quick, 'normal': base, 'hard': spell(strong_of(store, p, cfg)) or at('strong')}
 
@@ -899,8 +934,12 @@ def runs(store, job: str, cfg=None, difficulty: str = None) -> dict:
     r = choose(store, job, difficulty=difficulty)
     m = spell(r.model) if r.model and not r.model.startswith('@') else ''
     # no model named for the call: an AI card runs its own - at the router's effort where it asked for one ('@low') - and a CLI its gear's
-    if not m and r.pick and r.pick != 'demo':
-        card = r.pick.startswith('connector:') and (r.model or (r.gear == 'light' and not _own(store, r.pick, 'light_model')))
+    # ...and a card's quick jobs, the model picked for sorting mail - while the card still lists it (llm._build_llm swaps it in the same way)
+    from .llm import listed
+    quick = _own(store, r.pick, 'light_model') if r.gear == 'light' and str(r.pick).startswith('connector:') and not r.model else ''
+    if not m and quick and listed(store, int(r.pick[10:]), quick): m = spell(quick)
+    elif not m and r.pick and r.pick != 'demo':
+        card = r.pick.startswith('connector:') and (r.model or r.gear == 'light')
         m = (f"{_card_model(store, r.pick)}{spell(r.model)[len('its own model'):]}" if card
              else _words(store, r.pick, cfg)[GEAR_LEVEL.get(r.gear, 'normal')])
     return {'pick': r.pick, 'brain': _said(store, r.pick), 'model': m, 'why': r.why, 'route': r}
@@ -961,6 +1000,7 @@ def panel(store) -> dict:
             'used_today': strong_today(store), 'jobs': list(JOBS), 'tiers': list(TIERS), 'difficulties': ['quick', 'standard', 'hard'],
             'warning': coverage_warning(store), 'levels': safe(levels, [], 'what each level runs on'),
             'now': safe(now, [], 'what each level runs on right now'), 'by_level': by_level(store),
+            'backups': {l: v['backups'] for l, v in _levels(store).items() if v['backups']},
             'brains': safe(brains, [], 'the AIs a level may run on'), 'default': safe(default_level, {}, 'what a level left on Default runs')}
 
 
@@ -1003,13 +1043,6 @@ def session_allowed(store, task, chain: list) -> tuple:
     from . import agents
     ok = [c for c in chain if may_read_sensitive(store, f"cli:{c or agents.resolve_brain(store, 'coding', cli_only=True)[4:]}")]
     return (ok, '') if ok else ([], f'{NO_SENSITIVE}, so the coding agent does not start')
-
-
-def strong_offered(task: dict, judged_: dict, ended: str, story: dict | None) -> bool:
-    """Whether "Run again on the strong model" can stand on this task's ▾ (TaskPage: an open task whose agent failed, or whose reader was
-    unsure) - the task page, the Assistant's row and the open's own cost all read this one rule (2026-10-26)."""
-    return str((task or {}).get('Status') or '') not in ('done', 'dropped') and (
-        (judged_ or {}).get('sure') is False or ended == 'failed' or (story or {}).get('kind') == 'failed')
 
 
 def strong_for(store, job: str, task, first: str = None) -> tuple:

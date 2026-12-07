@@ -12,11 +12,12 @@ of a workflow").
 A browser job is now a workflow: dispatched to a real session, whose task carries `needs:browser`,
 which is what opens the same named browser restored from the owner's own profile.
 """
-import json, os, time, unittest
+import json, os, unittest
 from unittest import mock
 
-from taskuary import blackboard, browserview, concierge, general, ingest, reports, selfclose, terminal, triage, workflows
+from taskuary import blackboard, browserview, general, ingest, reports, selfclose, terminal, triage, workflows
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 
 def store():
@@ -56,7 +57,7 @@ class BrowserJobRepeatsTests(unittest.TestCase):
         s = store(); sid = browser_job(s)
         d = workflows.definition(s, s.get_source(sid))
         self.assertTrue(workflows.is_workflow(s.get_source(sid)))
-        self.assertEqual((d['browser'], d['runs_on'], d['allowed_actions']), (True, 'general', ['read']))
+        self.assertEqual((d['browser'], d['runs_on']), (True, 'general'))
         self.assertFalse(workflows.is_workflow({'type': 'agent', 'prompt': 'read a database'}))     # an ordinary report is still a report
 
     def test_its_run_asks_for_a_browser_and_is_told_the_sign_in_is_restored(self):
@@ -66,9 +67,6 @@ class BrowserJobRepeatsTests(unittest.TestCase):
         self.assertTrue(browserview.wanted(t), f"the run task must ask for a browser - Tags={t['Tags']!r}")
         text = session.send_prompt.call_args[0][0]
         self.assertIn('BROWSER:', text)
-        self.assertIn('restored', text)                       # yesterday's sign-in is the point
-        self.assertIn('LOOK FIRST', text)                     # a scheduled run happens when nobody is there to ask
-        self.assertIn('ask them to type it in the pane', text)
         cli.assert_not_called()                               # never the read-only report CLI, which has no shell
 
     def test_a_job_that_never_used_a_browser_asks_for_none(self):
@@ -78,24 +76,12 @@ class BrowserJobRepeatsTests(unittest.TestCase):
         self.assertNotIn('BROWSER:', session.send_prompt.call_args[0][0])
 
 
-class TheBrowserIsARoadTests(unittest.TestCase):
-    """Asked for a job on a website, the sorter must not send the owner looking for a connector that
-    cannot exist: the composer's answer was "connect a browser/web automation source", and there is
-    no such card in Connections. Work on a website is the walk-through's, and the walk has a browser."""
-
-    def test_the_setup_sorter_is_told_a_website_is_the_walk_throughs(self):
-        p = concierge.SETUP_SORT_SYSTEM
-        self.assertIn('WORK DONE ON A WEBSITE IS ALWAYS INVESTIGATE', p)
-        self.assertIn('there is no browser connector', p)
-
-
 class AskMarkerIsNotProseTests(unittest.TestCase):
     def test_the_marker_comes_out_of_what_the_owner_reads(self):
         said = ('The login page is open.\n\n'
                 '[[TASKUARY-ASK]] Have you signed in successfully? | Signed in | Login failed')
         self.assertEqual(selfclose.without_ask(said), 'The login page is open.')
-        _, question, choices = selfclose.ask_marker(said)
-        self.assertEqual((question, choices), ('Have you signed in successfully?', ['Signed in', 'Login failed']))
+        self.assertEqual(selfclose.ask_markers(said)[1], [('Have you signed in successfully?', ['Signed in', 'Login failed'])])
         self.assertEqual(selfclose.without_ask('nothing to strip'), 'nothing to strip')
 
 
@@ -119,22 +105,6 @@ class ABrowserJobNeedsHandsTests(unittest.TestCase):
                                      'Source': 'workflow', 'SourceRef': 'workflow:5', 'Tags': browserview.WANTS}, 'o')
         self.assertFalse(general.default_pick(s, s.get_task(plain)).startswith('cli:'))       # chat keeps the quick brain
         self.assertTrue(general.default_pick(s, s.get_task(withbrowser)).startswith('cli:'))  # a browser job gets hands
-
-
-class HandingOverTheKeyboardTests(unittest.TestCase):
-    """Told to let the owner type a credential, the agent asked for the User ID and then kept working
-    the same tab - snapshot, get url, read, and `open` on the sign-in URL again, on top of a
-    half-finished ADP sign-in. The SSO chain does not survive being re-entered: the tab ended on
-    about:blank and it polled a blank page for hours (the owner, 2026-09-15: "it showed the browser,
-    then turned white ... just spinning")."""
-
-    def test_the_brief_tells_it_to_stop_and_not_touch_the_tab(self):
-        b = browserview.guide()
-        self.assertIn('A TAB YOU HANDED OVER IS THEIRS', b)                 # ...handed over mid-turn, never reloaded or polled under him
-        self.assertIn('hand_over with its `site`', b)                         # a sign-in is asked for, never typed (signin.py)
-        for forbidden in ('reload', 'navigate', 'poll'):
-            self.assertIn(forbidden, b)
-        self.assertIn('NEVER type a password', b)            # the rule it already had, still there
 
 
 class TheWatchedBrowserOutlivesAPauseTests(unittest.TestCase):
@@ -295,6 +265,21 @@ class ALeftOverBrowserIsClosedTests(unittest.TestCase):
         self.assertEqual(tidy({'T2': 'live.example'}), ['/json/close/T1', '/json/close/T3'])
         self.assertEqual(tidy({'': 'proton.example'}), [])
 
+    def test_work_over_with_nothing_waiting_closes_every_tab_the_one_worked_too(self):
+        """The recorded re-walk, 2026-12-02: the page a post went up on, and a portal's last page after his hand-off, stood open once the turn
+        had ended - tidy keeps the tab worked. The work over and nothing of the task waiting, its browser closes whole; a card that still
+        waits keeps it, only the stray tabs going."""
+        from taskuary import browsergate, card, general
+        s = MemoryStore(); tid = s.create_task({'Title': 'Post the opening hours', 'Kind': 'general', 'Status': 'open'}, 'owner')
+        def end(waiting):
+            with mock.patch.object(browserview, 'state', return_value={'open': True}), mock.patch.object(general, 'at_work', return_value=False), \
+                 mock.patch.object(browsergate, 'owner_tabs', return_value={}), mock.patch.object(card, 'waiting', return_value=waiting), \
+                 mock.patch.object(browserview, 'close') as close, mock.patch.object(browserview, 'put_away') as put:
+                browserview.done_with(s, tid, 'run-a')
+            return close.call_count, put.call_count
+        self.assertEqual(end([]), (1, 0), 'nothing waits: every tab closes')
+        self.assertEqual(end([{'state': 'pending'}]), (0, 1), 'a card waits: only the stray tabs go')
+
     def test_the_tabs_a_turn_left_close_as_the_next_begins_never_under_its_last_words_and_that_turn_is_told(self):
         """Walk 13: the turn ended "open the Trello sign-up tab in the browser pane" and that tab was closed a beat later, at the turn's end. A
         turn's end closes nothing; the next turn's start puts them away, and that turn is told which tabs stand and which were closed."""
@@ -309,8 +294,29 @@ class ALeftOverBrowserIsClosedTests(unittest.TestCase):
         tabs = [{'id': 'T1', 'url': 'https://trello.example/signup'}, {'id': 'T2', 'url': 'https://mail.example/inbox'}]
         def close(sid, path): tabs[:] = [t for t in tabs if not path.endswith('/' + t['id'])]
         with mock.patch.object(browserview, 'state', return_value={'open': True}), mock.patch.object(browserview, 'pages', lambda sid: list(tabs)),              mock.patch.object(browserview, 'active_tab', return_value='T2'), mock.patch.object(browsergate, 'owner_tabs', return_value={}),              mock.patch.object(browserview, '_devtools', close):
-            said = browserview.tabs_now(s, tid, 'run-a')
+            said = browserview.tabs_now('run-a', browserview.put_away(s, tid, 'run-a'))
         self.assertEqual(said, 'ITS TABS NOW: https://mail.example/inbox (the one you work). Closed since your last turn: https://trello.example/signup.')
+
+    def test_every_road_puts_away_the_tabs_its_last_turn_left_as_the_next_begins_a_settled_steps_tab_with_them(self):
+        """The owner, 2026-12-02: "how many tabs stay open on the browser? does it clean it out on each agent?" Only a Claude CLI's own hook put
+        them away; a Codex chat with a browser opened on demand, or an API card's agent, kept every tab it ever opened. Every road's turn begins
+        at general's turn start: three tabs left - one a step of his waited on, settled since - and the next turn begins with the one it works."""
+        from taskuary import browsergate, general, llm as llm_mod
+        s = MemoryStore(); tid = s.create_task({'Title': 'Compare the vendor portals', 'Kind': 'general', 'Status': 'open'}, 'owner')
+        tabs = [{'id': t, 'url': f'https://{t.lower()}.vendor.example/'} for t in ('T1', 'T2', 'T3', 'T4')]
+        def close(sid, path):
+            if path == '/json/list': return [{**t, 'type': 'page'} for t in tabs]
+            tabs[:] = [t for t in tabs if not path.endswith('/' + t['id'])]
+        for road in ('cli:codex', 'gateway:7'):
+            tabs[:] = [{'id': t, 'url': f'https://{t.lower()}.vendor.example/'} for t in ('T1', 'T2', 'T3', 'T4')]
+            sess = general.GeneralSession(s, tid)
+            sess.pick, sess.provider, sess.model, sess.browser_wanted = road, 'Codex (your CLI)', '', False     # ...its browser opened on demand
+            with mock.patch.object(browserview, 'state', return_value={'open': True, 'url': '', 'port': 1}), \
+                 mock.patch.object(browserview, '_devtools', close), mock.patch.object(browserview, 'active_tab', return_value='T4'), \
+                 mock.patch.object(browsergate, 'owner_tabs', return_value={}), \
+                 mock.patch.object(llm_mod, 'build_llm', return_value=None), mock.patch.object(browserview, 'start', return_value=True):
+                with self.assertRaises(RuntimeError): sess.send_prompt('go on', echo=False)       # ...no brain: the turn stops once begun
+            self.assertEqual([t['id'] for t in tabs], ['T4'], f'{road}: the next turn begins with only the tab it works')
 
     def test_the_helper_its_launch_started_ends_with_the_browser_and_only_that_one(self):
         """The browser audit, 2026-11-15: fourteen agent-browser helpers ran on with no Chrome under them a day after their browsers had
@@ -351,6 +357,27 @@ class ALeftOverBrowserIsClosedTests(unittest.TestCase):
             self.assertEqual(got, {'sess': 'live', 'pref': 'dark'})
             self.assertEqual(browserview.seed('run-b'), 0)                 # once: a restarted session keeps its own
 
+    def test_a_new_browser_starts_signed_in_with_its_own_profiles_sign_ins_alone(self):
+        """Red team round 7: a Harbor task's first browser was seeded with every session's cookies - Northwind's payroll sign-in among
+        them, and reading a site needs no card. A browser takes the sign-ins of its own profile and of none; the other profile's stay theirs."""
+        import json
+        from taskuary import workstreams as W
+        s = MemoryStore(); W.save(s, [{'name': 'Northwind'}, {'name': 'Harbor Bakery'}])
+        nw, hb, free = (s.create_task({'Title': n}, 'owner') for n in ('Close', 'Rota', 'Notes'))
+        W.set_task(s, nw, 'northwind', 'owner'); W.set_task(s, hb, 'harbor-bakery', 'owner')
+        sessions = self.dir / 'sessions'; sessions.mkdir()
+        cookie = lambda n, d: {'name': n, 'value': 'x', 'domain': d, 'path': '/'}
+        tasks = {'run-nw': nw, 'run-free': free, 'run-hb': hb, 'run-nw2': nw}
+        with mock.patch.object(terminal, 'get', side_effect=lambda sid: mock.Mock(task_id=tasks.get(sid))), \
+             mock.patch.object(browserview, 'state', return_value={'open': False}):
+            for sid, c in (('run-nw', cookie('SESSION', 'payroll.northwind.example')), ('run-free', cookie('pref', 'news.example'))):
+                browserview.seed(sid, s)
+                (sessions / f'taskuary-tq-{sid}.json').write_text(json.dumps({'cookies': [c]}))          # ...as agent-browser keeps it at close
+            self.assertEqual(browserview.seed('run-hb', s), 1)
+            got = [c['domain'] for c in json.loads((sessions / 'taskuary-tq-run-hb.json').read_text())['cookies']]
+            self.assertEqual(got, ['news.example'])
+            self.assertEqual(browserview.seed('run-nw2', s), 2)                       # Northwind's own: still signed in, and the shared one
+
     def test_a_sign_in_is_kept_on_disk_while_the_browser_is_still_open(self):
         """The owner's live sign-in, 2026-11-15: the code typed, "remember this device" ticked, and the task's restore state still the one
         written at its launch ten minutes on - kept only when a browser closes, so a crash lost the remembered device and the next task asked a
@@ -379,23 +406,18 @@ class ALeftOverBrowserIsClosedTests(unittest.TestCase):
             sess = mock.Mock(sid='run-a', spec=['sid'])
             with mock.patch.object(workerstate, '_live', return_value=sess), mock.patch('taskuary.terminal.stranger_now', return_value=False), \
                  mock.patch('taskuary.terminal.type_into'), mock.patch.object(workerstate, 'record'):
-                signin._continue(mock.Mock(), 7, 'signin:portal.example', 'portal.example', 'owner')
+                signin._continue(mock.Mock(_rows=mock.Mock(return_value=[])), 7, 'signin:portal.example', 'portal.example', 'owner')    # ...no post waited on it
             browsergate.HANDS['turn:x'] = {'tid': 7, 'sid': 'run-b', 'kind': 'turn', 'site': 'portal.example'}
             with mock.patch.object(workerstate, 'open_requests', return_value=[]), mock.patch.object(workerstate, 'events', return_value=[]):
                 self.assertTrue(browsergate._close(mock.Mock(), 7, 'turn:x', 'done on the page'))
-            for _ in range(100):
-                if len(kept) >= 2: break
-                time.sleep(.02)
+            until(lambda: len(kept) >= 2, 2)
             self.assertEqual(sorted(kept), ['run-a', 'run-b'])
             kept.clear(); opened = {'on': True}
             with mock.patch.object(browserview, 'KEEP_EVERY', .02), mock.patch.object(browserview, 'state', side_effect=lambda sid, fresh=False: {'open': opened['on']}):
                 browserview.clock('run-c')
-                for _ in range(100):
-                    if len(kept) >= 2: break
-                    time.sleep(.02)
-                self.assertGreaterEqual(len(kept), 2)
-                opened['on'] = False; time.sleep(.1); n = len(kept); time.sleep(.1)
-                self.assertEqual(len(kept), n)                             # a closed browser stops its clock
+                self.assertGreaterEqual(len(until(lambda: len(kept) >= 2 and kept, 2) or kept), 2)
+                opened['on'] = False
+                self.assertTrue(until(lambda: 'run-c' not in browserview._CLOCKS, 5))    # a closed browser stops its clock
             kept.clear(); (self.dir / 'tq-run-d.stream').write_text('9')
             with mock.patch.object(browserview, 'program', return_value='agent-browser'), mock.patch.object(browserview.spawn, 'output', return_value=(0, '')):
                 browserview.close('run-d')

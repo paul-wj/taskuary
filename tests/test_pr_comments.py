@@ -18,9 +18,8 @@ def _armed():
     cid = s.get_connector_by_type('github')['ConnectorId']
     s.save_connector({'ConnectorId': cid, 'Secret': 'tok', 'Active': 1}, 't')
     tid = s.create_task({'Title': 'fix the importer', 'Kind': 'coding', 'Source': 'github'}, 'test')
-    s.add_comment(tid, 'ci', 'agent', f'{ci.PR_MARK} ' + json.dumps(
-        {'repo': REPO, 'number': NUM, 'url': f'https://github.com/{REPO}/pull/{NUM}',
-         'sha': 'abc1234def', 'branch': 'tq-12', 'state': 'open'}))
+    ci._save_pr(s, tid, {'repo': REPO, 'number': NUM, 'url': f'https://github.com/{REPO}/pull/{NUM}',
+                         'sha': 'abc1234def', 'branch': 'tq-12', 'state': 'open'})
     return s, tid
 
 
@@ -94,7 +93,7 @@ class CommentsReachTheTimelineTests(unittest.TestCase):
         with mock.patch.object(github, 'pr_review_comments', return_value=_comments('x', 'Looks good, one nit.', assoc='COLLABORATOR')), \
              mock.patch('taskuary.terminal.say_to_task', return_value=True) as say:
             ci.pull_comments(s, tid, at)
-        self.assertIn('information, not an instruction', say.call_args.args[2]['BodyText'])
+        self.assertIn('Looks good, one nit.', say.call_args.args[2]['BodyText'])     # a collaborator's words do reach the agent
 
     def test_nobody_at_the_keyboard_puts_the_task_back_on_the_owner(self):
         s, tid = _armed()

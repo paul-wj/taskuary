@@ -22,6 +22,18 @@
   "cards": [
     {
       "type": "outlook",
+      "reads": {
+        "tool": "read_mailbox",
+        "hosts": [
+          "outlook.office.com",
+          "outlook.office365.com",
+          "outlook.live.com"
+        ],
+        "via": [
+          "login.microsoftonline.com",
+          "login.live.com"
+        ]
+      },
       "title": "Outlook mail",
       "group": "Messaging",
       "planned": false,
@@ -150,6 +162,7 @@
     },
     {
       "type": "github",
+      "lists": {"word": "repo", "tool": "github_repos", "name": "full_name"},
       "title": "GitHub",
       "group": "Developer",
       "planned": false,
@@ -329,12 +342,37 @@
       "group": "AI — agents & models",
       "planned": false,
       "desc": "TypeSafe's Jev — answers typed questions with calibrated probabilities instead of words. It can decide where a finished report goes; it cannot write one.",
+      "decision": {
+        "api": "https://api.typesafe.ai/v1/systemone",
+        "model": "jev-latest",
+        "maker": "TypeSafe",
+        "name": "Jev"
+      },
       "match": [
         "typesafe jev (decisions only)",
         "typesafe",
         "jev",
         "decisions",
         "only"
+      ]
+    },
+    {
+      "type": "subq",
+      "title": "SubQ",
+      "group": "AI — agents & models",
+      "planned": false,
+      "desc": "SubQ's models on one key: Savant writes (OpenAI-compatible chat) and Snap decides - typed questions answered with calibrated probabilities, for where a report goes and the order of what you pick as you type.",
+      "decision": {
+        "api": "https://api.subq.ai/v1/systemone",
+        "model": "subq-snap-latest",
+        "maker": "SubQ",
+        "name": "SubQ Snap"
+      },
+      "match": [
+        "subq",
+        "subquadratic",
+        "snap",
+        "savant"
       ]
     },
     {
@@ -435,6 +473,15 @@
     },
     {
       "type": "gmail",
+      "reads": {
+        "tool": "read_mailbox",
+        "hosts": [
+          "mail.google.com"
+        ],
+        "via": [
+          "accounts.google.com"
+        ]
+      },
       "title": "Gmail / Google Workspace",
       "group": "Messaging",
       "planned": false,
@@ -696,6 +743,7 @@
     },
     {
       "type": "jira",
+      "lists": {"word": "project", "tool": "jira_projects", "name": "name"},
       "title": "Jira",
       "group": "Project management",
       "planned": false,
@@ -743,6 +791,7 @@
     },
     {
       "type": "monday",
+      "lists": {"word": "board", "tool": "monday_projects", "name": "name"},
       "title": "Monday.com",
       "group": "Project management",
       "planned": false,
@@ -823,6 +872,7 @@
     },
     {
       "type": "linear",
+      "lists": {"word": "project", "tool": "linear_projects", "name": "name"},
       "title": "Linear",
       "group": "Project management",
       "planned": false,
@@ -873,7 +923,7 @@
       "title": "Notion",
       "group": "Project management",
       "planned": false,
-      "desc": "Notion pages shared with your integration show on your work rail as they change — a FEED by default: edits are information, not assignments.",
+      "desc": "Notion pages shared with your integration show on your work rail as they change — a FEED by default: edits are information, not assignments. Agents and reports read pages and databases with the same secret; a page written or a comment waits for your press.",
       "match": [
         "notion"
       ]
@@ -2607,6 +2657,7 @@
     },
     {
       "type": "kubernetes",
+      "lists": {"word": "namespace", "tool": "kubernetes_read", "with": {"path": "/api/v1/namespaces"}, "rows": "items", "name": "metadata.name"},
       "title": "Kubernetes",
       "group": "Cloud & infrastructure",
       "planned": false,
@@ -2631,6 +2682,7 @@
     },
     {
       "type": "digitalocean",
+      "lists": {"word": "droplet", "tool": "digitalocean_read", "with": {"path": "/droplets"}, "rows": "droplets", "name": "name"},
       "title": "DigitalOcean",
       "group": "Cloud & infrastructure",
       "planned": false,
@@ -2669,6 +2721,7 @@
     },
     {
       "type": "heroku",
+      "lists": {"word": "app", "tool": "heroku_read", "with": {"path": "/apps"}, "name": "name"},
       "title": "Heroku",
       "group": "Cloud & infrastructure",
       "planned": false,
@@ -3435,6 +3488,7 @@
     },
     {
       "type": "google_drive",
+      "lists": {"word": "folder", "tool": "google_drive_read", "with": {"path": "/files", "params": {"q": "mimeType='application/vnd.google-apps.folder' and trashed=false", "fields": "files(name)", "pageSize": 200}}, "rows": "files", "name": "name"},
       "title": "Google Drive",
       "group": "Files & sheets",
       "planned": false,
@@ -3447,6 +3501,7 @@
     },
     {
       "type": "onedrive",
+      "lists": {"word": "folder", "tool": "onedrive_read", "with": {"path": "/me/drive/root/children"}, "rows": "value", "name": "name", "where": {"folder": true}},
       "title": "OneDrive",
       "group": "Files & sheets",
       "planned": false,
@@ -3471,6 +3526,7 @@
     },
     {
       "type": "box",
+      "lists": {"word": "folder", "tool": "box_read", "with": {"path": "/folders/0/items"}, "rows": "entries", "name": "name", "where": {"type": "folder"}},
       "title": "Box",
       "group": "Files & sheets",
       "planned": false,
@@ -3498,6 +3554,7 @@
     },
     {
       "type": "coda",
+      "lists": {"word": "doc", "tool": "coda_read", "with": {"path": "/docs"}, "rows": "items", "name": "name"},
       "title": "Coda",
       "group": "Files & sheets",
       "planned": false,
@@ -3537,7 +3594,7 @@
       "title": "Shopify",
       "group": "Everything else",
       "planned": false,
-      "desc": "Open Shopify orders NOT YET FULFILLED land on your work rail through triage.",
+      "desc": "Open Shopify orders NOT YET FULFILLED land on your work rail through triage. Agents and reports read orders, products and customers with the same token; a change to the shop waits for your press.",
       "match": [
         "shopify"
       ]
@@ -3547,7 +3604,7 @@
       "title": "Square",
       "group": "Everything else",
       "planned": false,
-      "desc": "Square disputes WAITING ON YOUR EVIDENCE land on your work rail through triage.",
+      "desc": "Square disputes WAITING ON YOUR EVIDENCE land on your work rail through triage. Agents and reports read payments, orders, customers and invoices with the same token; a customer or invoice made waits for your press.",
       "match": [
         "square"
       ]
@@ -3807,7 +3864,7 @@
       "title": "Clockify",
       "group": "Project management",
       "planned": false,
-      "desc": "Time entries, projects and workspaces as reports and an agent tool - GET /workspaces/<id>/user/<id>/time-entries.",
+      "desc": "Time entries, projects and workspaces as reports and an agent tool; a time entry or project added waits for your press.",
       "match": [
         "clockify"
       ]
@@ -4358,7 +4415,9 @@
     },
     {
       "type": "linkedin",
-      "hosts": ["linkedin.com"],
+      "hosts": [
+        "linkedin.com"
+      ],
       "title": "LinkedIn",
       "group": "Social",
       "planned": false,
@@ -4371,6 +4430,7 @@
           "kind": "post",
           "road": "run_tool",
           "tool": "linkedin_post",
+          "compose": "https://www.linkedin.com/feed/?shareActive=true",
           "press": "Post to LinkedIn",
           "busy": "Posting…",
           "done": "Posted",
@@ -4441,7 +4501,9 @@
     },
     {
       "type": "bluesky",
-      "hosts": ["bsky.app"],
+      "hosts": [
+        "bsky.app"
+      ],
       "title": "Bluesky",
       "group": "Social",
       "planned": false,
@@ -4457,6 +4519,7 @@
           "kind": "post",
           "road": "run_tool",
           "tool": "bluesky_post",
+          "compose": "https://bsky.app/intent/compose",
           "press": "Post to Bluesky",
           "busy": "Posting…",
           "done": "Posted",
@@ -4470,6 +4533,13 @@
               "edit": true,
               "agent": true,
               "max": 300
+            },
+            {
+              "key": "image",
+              "as": "media",
+              "label": "Picture",
+              "type": "image",
+              "agent": true
             }
           ]
         }
@@ -4564,7 +4634,9 @@
     },
     {
       "type": "reddit",
-      "hosts": ["reddit.com"],
+      "hosts": [
+        "reddit.com"
+      ],
       "title": "Reddit",
       "group": "Social",
       "planned": false,
@@ -4582,6 +4654,7 @@
           "kind": "post",
           "road": "run_tool",
           "tool": "reddit_post",
+          "compose": "https://www.reddit.com/r/{subreddit}/submit",
           "press": "Post to Reddit",
           "busy": "Posting…",
           "done": "Posted",
@@ -4711,7 +4784,10 @@
     },
     {
       "type": "x",
-      "hosts": ["x.com", "twitter.com"],
+      "hosts": [
+        "x.com",
+        "twitter.com"
+      ],
       "title": "X (Twitter)",
       "group": "Social",
       "planned": false,
@@ -4726,6 +4802,7 @@
           "kind": "post",
           "road": "run_tool",
           "tool": "x_post",
+          "compose": "https://x.com/compose/post",
           "press": "Post to X",
           "busy": "Posting…",
           "done": "Posted",
@@ -5086,6 +5163,121 @@
       "match": [
         "diffbot"
       ]
+    },
+    {
+      "type": "centralreach",
+      "title": "CentralReach",
+      "group": "Corporate systems",
+      "planned": false,
+      "desc": "Clients, staff, scheduling and billing records your CentralReach API user may read, as reports and an agent tool, through the credentials CentralReach issues your organization. Reads only - it is health information.",
+      "match": [
+        "centralreach",
+        "central reach",
+        "cr mobile",
+        "aba practice management"
+      ]
+    },
+    {
+      "type": "euka",
+      "title": "Euka",
+      "group": "Everything else",
+      "planned": false,
+      "desc": "Your TikTok Shop brands, creators, GMV Max campaigns and videos as reports and an agent tool, with an Euka OpenAPI key - read-only.",
+      "match": [
+        "euka",
+        "euka.ai",
+        "tiktok shop affiliates"
+      ]
+    },
+    {
+      "type": "euka_mcp",
+      "system": "euka",
+      "title": "Euka",
+      "group": "Everything else",
+      "planned": false,
+      "desc": "Euka's own MCP server in your agent CLI - agents read your creators and campaigns and manage outreach, samples and GMV Max campaigns. You sign in once with Sign in.",
+      "match": [
+        "euka mcp"
+      ],
+      "mcp": {
+        "url": "https://app.euka.ai/api/mcp",
+        "docs": "https://euka.ai/mcp"
+      }
+    },
+    {
+      "type": "merchant_center",
+      "title": "Google Merchant Center",
+      "group": "Everything else",
+      "planned": false,
+      "desc": "Your Merchant Center products and performance reports as reports and an agent tool, with the Google Sheets card's sign-in; a product added or removed waits for your press.",
+      "match": [
+        "merchant center",
+        "google merchant center",
+        "merchant api",
+        "google shopping feed"
+      ]
+    },
+    {
+      "type": "bing_webmaster",
+      "title": "Bing Webmaster Tools",
+      "group": "Everything else",
+      "planned": false,
+      "desc": "Your sites' Bing search queries, rank, traffic and crawl stats as reports and an agent tool; a URL or sitemap submitted to Bing waits for your press.",
+      "match": [
+        "bing webmaster",
+        "bing webmaster tools",
+        "bing search console"
+      ]
+    },
+    {
+      "type": "fathom",
+      "title": "Fathom",
+      "group": "Everything else",
+      "planned": false,
+      "desc": "Your recorded meetings with their summaries, transcripts and action items as reports and an agent tool - read-only.",
+      "match": [
+        "fathom",
+        "fathom.ai",
+        "fathom.video",
+        "fathom notetaker"
+      ]
+    },
+    {
+      "type": "textline",
+      "title": "Textline",
+      "group": "Everything else",
+      "planned": false,
+      "desc": "Your Textline conversations and customers as reports and an agent tool; a text sent from your Textline number waits for your press.",
+      "match": [
+        "textline"
+      ]
+    },
+    {
+      "type": "sweepwidget",
+      "title": "SweepWidget",
+      "group": "Everything else",
+      "planned": false,
+      "desc": "Your giveaways, their entries and winners as reports and an agent tool (SweepWidget's API is on its Enterprise plan); an entry or a giveaway changed waits for your press.",
+      "match": [
+        "sweepwidget",
+        "giveaway",
+        "sweepstakes"
+      ]
+    },
+    {
+      "type": "square_mcp",
+      "system": "square",
+      "title": "Square",
+      "group": "Everything else",
+      "planned": false,
+      "desc": "Square's own MCP server in your agent CLI (Square calls it a beta) - agents look up payments, orders, customers and catalog and create invoices. You sign in once with Sign in.",
+      "match": [
+        "square mcp"
+      ],
+      "mcp": {
+        "url": "https://mcp.squareup.com/mcp",
+        "docs": "https://developer.squareup.com/docs/mcp"
+      }
     }
   ]
 }

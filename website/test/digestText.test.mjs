@@ -1,7 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { doorOf, parseDigest } from "../src/digestText.js";
 
 test("a successful digest keeps emoji sections and turns their items into section lists", () => {

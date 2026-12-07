@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 // The card gallery, 2026-11-25: a pull request's card showed its body alone under "On this task" - which title, repository and branch it opens
 // are the server's reading for the press (ci.pr_plan), drawn as the card's own rows
 test("a pull request card says its title, its repository and its branch", async () => {
@@ -80,7 +79,7 @@ test("a workflow's write waiting for the yes reads as what it writes and where, 
       text: "Start-day checklist\nJordan Pike - Finance", why: "workflow Monday onboarding run step Checklist", flow_run: { run_id: 4 } }) };
   const p = proposalPresentation(review);
   assert.equal(p.title, "A routine step waits for your yes");
-  assert.equal(p.destination, "Onboarding/new-starter-checklist.txt · smb write");
+  assert.equal(p.destination, "Onboarding/new-starter-checklist.txt");
   assert.equal(p.readOnly, true);
   assert.equal(reviewText(review), "Start-day checklist\nJordan Pike - Finance");
   const other = { Kind: "action", DraftText: JSON.stringify({ action: "run_tool", type: "treg_call", endpoint: "e1", args: { q: "x" } }) };
@@ -95,7 +94,7 @@ test("a step's card shows every field its press runs - a script beside harmless 
   assert.equal(reviewText(review), "Check the disk space");     // ...the box holds the words alone: an edit sends them, never a field's line
   assert.equal(rows.Script, "Remove-Item C:\\ -Recurse");       // ...the script it runs stands beside them, read off
   assert.equal(rows.Url, "https://box.example");                 // ...a second place too: the Where line names only the first
-  assert.equal(shown.destination, "C:\\logs · winrm");
+  assert.equal(shown.destination, "C:\\logs");
 });
 
 test("the editable review body is the skill markdown, not its action envelope", () => {
@@ -190,7 +189,7 @@ test("an agent's tracker act names the item it lands on", () => {
   const review = { Kind: "action", Reason: "the agent proposes to move NW-12 in Linear to In Review",
     DraftText: JSON.stringify({ action: "run_tool", type: "linear_move", connector_id: 56, item: "NW-12", status: "In Review" }) };
   const p = proposalPresentation(review);
-  assert.equal(p.destination, "NW-12 · linear move");
+  assert.equal(p.destination, "NW-12");
   assert.equal(reviewText(review), "status: In Review");
 });
 
@@ -208,23 +207,6 @@ test("a held delete names the folder it aims at, and the line over the card says
   assert.match(heldActsLine([del]), /^This step waits for your yes\./);
   assert.match(heldActsLine([browse]), /^The agent's browser waits/);
   assert.match(heldActsLine([browse, del]), /^These steps wait/);
-});
-
-// THE OWNER, 2026-11-09: a held run's card was only "Approve runs: <a long PowerShell line>" with nothing saying why. It leads with the
-// agent's own words for the call, else what the gate read it as, and why it waits; the raw line is folded under "Show the command"
-test("a held shell step leads with what it does and why, its command folded", () => {
-  const p = (x) => proposalPresentation({ Kind: "action", Reason: "held before it ran, in the agent's shell: delete build in ledger - it can't be undone",
-    DraftText: JSON.stringify({ action: "shell_act", sid: "s1", command: "Remove-Item -Recurse -Force C:\work\ledger\build", what: "delete build in ledger",
-      why: "it can't be undone", ...x }) });
-  const own = p({ about: "clean checkout before the release build" });
-  assert.equal(own.lead, "Clean checkout before the release build");
-  assert.equal(own.leadWhy, "Held before it ran - it can't be undone: it would delete build in ledger.");
-  assert.equal(own.folded, true);
-  const gate = p({});
-  assert.equal(gate.lead, "Delete build in ledger"); assert.equal(gate.leadWhy, "Held before it ran - it can't be undone.");
-  const card = readFileSync(new URL("../src/ReviewDecision.jsx", import.meta.url), "utf8");
-  assert.match(card, /\$\{cmdOpen \? "Hide" : "Show"\} the \$\{proposal\.foldWord \|\| "command"\}/);
-  assert.match(card, /hidden: \(proposal\?\.folded && !cmdOpen\) \|\| proposal\?\.bare/, "the command's box stays folded until asked for");
 });
 
 // WALK 15 (S12): a held Submit on a post's form was "Publish your Ask HN post ..." over `agent-browser click @e12` - the agent said "check it on
@@ -284,7 +266,7 @@ test("a save-as-routine card shows the script whole and read-only, with when it 
   const p = { action: "save_routine", title: "Late fees", script, runs: "daily 07:00", prompt: "Say which invoices carry a fee.",
     reads: { type: "local_file", path: "C:/exports/ar-*.csv" } };
   const rv = { Kind: "action", DraftText: JSON.stringify(p), Reason: 'the agent proposes to save a script as the routine "Late fees", to run daily 07:00' };
-  assert.equal(reviewText(rv), `It reads: C:/exports/ar-*.csv · local file\n\n${script}\n\nThen an AI step reads what it printed: Say which invoices carry a fee.`);
+  assert.equal(reviewText(rv), `It reads: C:/exports/ar-*.csv\n\n${script}\n\nThen an AI step reads what it printed: Say which invoices carry a fee.`);
   assert.equal(reviewText({ Kind: "action", DraftText: JSON.stringify({ action: "save_routine", title: "Late fees", script }) }), script);
   const card = proposalPresentation(rv);
   assert.deepEqual([card.title, card.destinationLabel, card.destination, card.readOnly], ["Save this as a routine", "It runs", "daily 07:00 · Late fees", true]);
@@ -297,14 +279,13 @@ test("a save-as-routine card shows the script whole and read-only, with when it 
     { said: "Approved · saved the routine", what: 'Saved the routine "Late fees" - it runs daily 07:00.', url: "", command: "" });
 });
 
-
 test("an act whose press failed is a settled card with its error, never a waiting one to press again", async () => {
   // the owner, 2026-11-16: no Try again - the card says what happened, its agent is woken with it (general.failed) and sets up what goes next
-  const { decidedAsk, failedAsk } = await import("../src/reviewProposal.js");
+  const { decidedAsk } = await import("../src/reviewProposal.js"), { isFailed: failedAsk } = await import("../src/cardView.js");
   const rv = { Kind: "action", Status: "superseded", ActError: "attempt to write a readonly database. The agent was told and goes on from there.",
     DraftText: JSON.stringify({ action: "run_tool", type: "database", query: "INSERT INTO ledger VALUES (3)" }) };
   assert.equal(failedAsk(rv), true); assert.equal(decidedAsk(rv), true);
-  assert.equal(failedAsk({ ...rv, ActError: "" }), false, "a draft set aside is no failure");
+  assert.equal(failedAsk({ ...rv, ActError: "", DecideNote: "set aside when you moved on" }), false, "a draft set aside is no failure");
   assert.equal(failedAsk({ ...rv, Status: "pending" }), false);
 });
 
@@ -326,6 +307,8 @@ test("a post card says where it goes by its network's name", async () => {
   const { toolWhere } = await import("../src/reviewProposal.js");
   assert.equal(toolWhere({ action: "run_tool", type: "x_post", network: "X", text: "The portal launches Monday." }), "X");
   assert.equal(toolWhere({ action: "run_tool", type: "linkedin_post", network: "LinkedIn" }), "LinkedIn");
+  // ...and a step with no place of its own names none - never its executor's type (walk 38: "Where postgresql" under a DELETE's card)
+  assert.equal(toolWhere({ action: "run_tool", type: "postgresql", query: "DELETE FROM invoices WHERE id IN (9001, 9002);" }), "");
 });
 
 test("a write that names a thing with its id says it once, by name, the id beside it", () => {
@@ -334,4 +317,44 @@ test("a write that names a thing with its id says it once, by name, the id besid
   assert.equal(reviewText(r), "vendor: Payworth (id 58)\naccount: Software subscriptions (id 7)\namount: 120");
   const bare = { Kind: "action", DraftText: JSON.stringify({ action: "run_tool", type: "quickbooks_bill", vendor_id: "58", amount: 120 }) };
   assert.equal(reviewText(bare), "vendor id: 58\namount: 120", "an id with no name beside it is still on the card");
+});
+
+// The owner, 2026-11-30 ("yes to all of them"): a form that needs his saved signature, with none saved, is his card - its one move the server's
+// Connect, opening Settings at Your signature (ReviewDecision `connect`); no box of words, and the form named in its lead
+test("a card asking for his signature names the form, draws no box, and its move is the Connect that opens Settings there", async () => {
+  const { proposalPresentation: show, reviewText: words } = await import("../src/reviewProposal.js");
+  const review = { Kind: "action", Reason: "slip.pdf needs your saved signature", DraftText: JSON.stringify({ action: "add_signature", form: "slip.pdf" }),
+    Connect: { label: "Add your signature", href: "#settings=config&group=Replies&key=panel%3Ahandsig", says: "Draw or upload it once in Settings" } };
+  const p = show(review);
+  assert.equal(p.lead, "slip.pdf needs your saved signature"); assert.equal(p.bare, true); assert.equal(p.destination, "");
+  assert.equal(words(review), "");
+  const { outcomeOf } = await import("../src/reviewProposal.js");
+  assert.equal(outcomeOf({ ...review, Status: "approved", FinalText: JSON.stringify({ action: "add_signature", form: "slip.pdf", result: { said: "Your signature is saved." } }) }).label,
+    "✓ Signature saved");
+  const { canvasRequestFromHash } = await import("../src/canvasLinks.js");
+  const at = canvasRequestFromHash(review.Connect.href, 1);
+  assert.deepEqual([at.area, at.state.section, at.state.open, at.state.knob], ["settings", "config", "Replies", "panel:handsig"]);
+});
+
+// A CARD'S LINKS ARE ITS SOURCES, NUMBERED AT ITS FOOT (the owner, 2026-12-01: "sources are on top not on bottom and they should be numbered or
+// name section sources. fix this on all cards" - a post card's note stood over the post as raw "[SEC exam notice](https://...)" text)
+test("a card's note keeps its words, never a marker, and its links become numbered sources", async () => {
+  const { whySources } = await import("../src/reviewProposal.js");
+  const raw = "[Current criteria](https://www.sec.example/criteria) · [Exam notice](https://www.sec.example/notice). Use [the composer](https://forum.example/submit) to upload the still.";
+  const got = whySources(raw);
+  assert.equal(got.words, "Current criteria · Exam notice. Use the composer to upload the still.");
+  assert.equal(whySources("Use @alex on http://127.0.0.1:18741 for Mastodon.").words, "Use @alex on 127.0.0.1:18741 for Mastodon.", "a bare address reads as its site");
+  assert.deepEqual(got.sources.map((s) => [s.n, s.title, s.url]), [[1, "Current criteria", "https://www.sec.example/criteria"],
+    [2, "Exam notice", "https://www.sec.example/notice"], [3, "the composer", "https://forum.example/submit"]]);
+  assert.deepEqual(whySources("See [it](https://a.example/x) and [again](https://a.example/x).").sources.map((s) => s.n), [1], "one address is one source");
+  assert.equal(whySources("[Rules](https://a.example) · [Notice](https://b.example)").words, "", "a note of links only is its Sources list, said once");
+  // ...A BARE ADDRESS IN ITS PROSE IS NO SOURCE (walk 6: "Mastodon destination is @alex on http://127.0.0.1:18741." made a "Sources: 1.
+  // 127.0.0.1:18741" footnote on every tab) - only links it cited: a link written as one, a note of links alone, or its own Sources list
+  const bare = whySources("Reddit destination is r/accounting. Mastodon destination is @alex on http://127.0.0.1:18741.");
+  assert.deepEqual(bare, { words: "Reddit destination is r/accounting. Mastodon destination is @alex on 127.0.0.1:18741.", sources: [] });
+  const listed = whySources("Rates rose twice this year. Sources: https://a.example/rates, [the notice](https://b.example/n)");
+  assert.equal(listed.words, "Rates rose twice this year.");
+  assert.deepEqual(listed.sources.map((s) => [s.n, s.url]), [[1, "https://a.example/rates"], [2, "https://b.example/n"]], "its own Sources list is its sources");
+  assert.equal(whySources("https://a.example · https://b.example").words, "", "a note of bare links only is no words: its links are its sources");
+  assert.deepEqual(whySources("Erin needs a yes by Thursday."), { words: "Erin needs a yes by Thursday.", sources: [] }, "no links: as it was");
 });

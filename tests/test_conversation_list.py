@@ -5,8 +5,12 @@ Invented people only."""
 import threading, time, unittest
 from unittest import mock
 
-from taskuary import cardqueue, conversation, events, general, selfclose
+from taskuary import cardqueue, conversation, events, general, selfclose, turnend
+from taskuary.card import drawn as card_drawn
 from taskuary.store import MemoryStore
+from tests.waiting import next_second, until
+
+said = lambda t: '\n\n'.join(str(x.get('text') or '') for x in t.get('steps') or [] if x.get('k') == 'said')     # ...a turn's words: its said rows
 
 
 class Brain:
@@ -18,24 +22,13 @@ class Brain:
         self.calls.append(f'{system}\n{user}'); n = len(self.calls); end = time.time() + self.delay; self.inside += 1
         # ...a wait that ends the moment it is let go, as a real brain's process ends when its turn is stopped
         try:
-            while self.delay and n > self.let and time.time() < end: time.sleep(0.02)
+            while self.delay and n > self.let and time.time() < end: time.sleep(0.02)      # the sleep is the point: a brain at work until let go
         finally: self.inside -= 1
         return self.said.get(n, f'Answer {n}.')
     def go(self): self.let = len(self.calls)
 
 
 HOLD = 30       # a Brain delay that holds its turn at work until the test lets go
-
-
-def until(ok, secs=30):
-    end = time.time() + secs
-    while not ok() and time.time() < end: time.sleep(0.02)
-    return ok()
-
-
-def next_second():
-    "A stamp is a whole second: what comes after this is stamped in a later one."
-    t = time.time(); until(lambda: time.time() >= int(t) + 1.05)
 
 
 class TheList(unittest.TestCase):
@@ -80,6 +73,18 @@ class TheList(unittest.TestCase):
         self.assertTrue(until(lambda: not self.list()['working'] and not general.waiting_lines(self.s, self.tid)
                               and not general.working(self.s, self.tid)), self.kinds())
 
+    def test_working_is_one_fact_the_chat_and_the_status_read_alike(self):
+        """One transcript, pass 5: "working" was read three ways - the chat's list (chatlog.serve), the task's status every header and rail row
+        draws (taskstate), and the /assistant payload's own `working` and `turnStarted` (general.line_state), each off the session at its own
+        moment. One answer: the payload carries none of its own, and the chat and the status say the same at rest, at work and after."""
+        from taskuary import server, taskstate
+        same = lambda: self.assertEqual(bool(self.list()['working']), bool((taskstate.status_of(self.s, self.tid) or {}).get('working')), self.kinds())
+        same()
+        self.brain.delay = HOLD; self.say('Suggest two.', 'l-one', wait=False); self.at_work(); same()
+        with mock.patch.object(server, 'store', self.s): got = server._assistant_payload(self.tid)
+        self.assertFalse({'working', 'turnStarted'} & set(got), 'the payload says no working of its own')
+        self.brain.delay = 0; self.rest(); same()
+
     def test_a_start_that_did_not_happen_says_why_in_the_chat_with_the_way_on(self):
         """Recorded on the real CLI, 2026-11-15: with "start an agent by itself" switched off, a new mail's task read "waiting to start" over
         a chat that held only the mail - no reason, no button. The reason was written on the task (ingest.not_started) and drawn nowhere.
@@ -103,29 +108,17 @@ class TheList(unittest.TestCase):
             return real(system, user, **k)
         with mock.patch.object(general.llm_mod, 'build_llm', side_effect=lambda *a, **k: flaky):
             with self.assertRaises(Exception): self.say('Suggest two.', 'l-one')
-            got = self.list()
-            self.assertEqual([(x['id'], x.get('state')) for x in got['items'][-2:]], [('l-one', None), ('t:l-one:0', 'failed')])
+            got = self.list(); k = got['items'][-1]['id']
+            self.assertEqual([(x['id'], x.get('state')) for x in got['items'][-2:]], [('l-one', None), (k, 'failed')])
             next_second()                       # (his note comes in a later second)
             real.delay = HOLD
             self.say('Try once more, just the Mill.', 'l-two', wait=False)
             for when in ('at work', 'answered'):
                 if when == 'answered': real.delay = 0; self.rest()
                 got = self.list()
-                self.assertEqual([(x['id'], x.get('state')) for x in got['items'][-4:-1]], [('l-one', None), ('t:l-one:0', 'failed'), ('l-two', None)], when)
+                self.assertEqual([(x['id'], x.get('state')) for x in got['items'][-4:-1]], [('l-one', None), (k, 'failed'), ('l-two', None)], when)
                 self.assertEqual(got['items'][-3]['fail'], "The AI provider didn't answer.", when)
-            self.assertIsNone(got['items'][-3]['fix']); self.assertEqual(got['items'][-1]['text'], 'Answer 2.')
-
-    def test_an_answer_from_before_the_ledger_stands_under_the_message_it_answered(self):
-        """Every task whose agent answered before hand-overs were written down (the owner's older tasks, the demo's): an answer with no
-        turn mark before it was placed at the start of time, above the mail it answered - "the chat begins with the agent's turn". A turn
-        nobody marked stands at its own time, after the input it answered."""
-        next_second(); self.s.add_comment(self.tid, 'assistant', general.ASSISTANT_TYPE, 'Two venues: the Mill and the Quay. I would pick the Mill.')
-        next_second(); self.mail('Thanks - which one has parking?')
-        next_second(); self.s.add_comment(self.tid, 'assistant', general.ASSISTANT_TYPE, 'The Mill has forty spaces.')
-        self.assertFalse(self.s._rows('SELECT 1 FROM heard WHERE TaskId=?', (self.tid,)))  # nothing was ever written down as heard
-        got = self.list()
-        self.assertEqual([x['kind'] for x in got['items']], ['arrival', 'turn', 'arrival', 'turn'], self.kinds(got))
-        self.assertEqual([x['text'][:8] for x in got['items'] if x['kind'] == 'turn'], ['Two venu', 'The Mill'])
+            self.assertIsNone(got['items'][-3].get('fix')); self.assertEqual(said(got['items'][-1]), 'Answer 2.')
 
     def test_a_line_at_rest_is_heard_at_the_press_with_its_turn_under_it_and_keeps_its_names(self):
         self.brain.delay = HOLD
@@ -137,7 +130,7 @@ class TheList(unittest.TestCase):
         self.brain.delay = 0; self.rest()
         got = self.list()
         self.assertEqual([(x['id'], x.get('state')) for x in got['items'][-2:]], [('l-one', None), (live, 'done')])      # the turn that ends redraws in place
-        self.assertEqual(got['items'][-1]['text'], 'Answer 1.')
+        self.assertEqual(said(got['items'][-1]), 'Answer 1.')
 
     def test_a_line_steered_into_a_turn_has_only_what_came_after_it_under_it(self):
         """The owner, 0.4.0.26: "when i type in prompt the agent is typing on top of it then under it". A line typed while the turn writes goes
@@ -350,8 +343,8 @@ class TheList(unittest.TestCase):
     def test_what_comes_in_while_his_line_waits_waits_by_the_box_with_it_and_nothing_enters_above_what_was_drawn(self):
         """The recorded flood on a pane, 2026-11-11: the pane read at rest while his lines waited, so each message that came in was drawn at
         once - and when the hand-over took them all, in the order they came, his lines entered above messages already on the screen."""
-        old = self.mail('Before his line.')
-        general.wait_line(self.s, self.tid, 'Near a station.', line_id='l-w')               # kept: nobody has taken it yet, nothing is at work
+        old = self.mail('Before his line.'); next_second()
+        general.wait_line(self.s, self.tid, 'Near a station.', line_id='l-w'); next_second()  # kept: nobody has taken it yet, nothing is at work
         new = self.mail('After his line.')
         got = self.list()
         self.assertEqual([x['id'] for x in got['pending']], ['l-w', f'm:{new}']); drawn = [x['id'] for x in got['items']]
@@ -379,7 +372,7 @@ class TheList(unittest.TestCase):
         self.say('Compare both in detail.', 'l-two', wait=False)
         self.at_work()
         self.say('Also the price.', 'l-three', wait=False)
-        self.assertTrue(general.stop_turn(self.s, self.tid))              # ...the first read follows it, the stopped turn still letting go
+        self.assertTrue(turnend.stop(self.s, self.tid))              # ...the first read follows it, the stopped turn still letting go
         got = self.list(); drawn = [x['id'] for x in got['items'] if x['kind'] == 'press']; at = [x['id'] for x in got['items']].index(drawn[0])
         # ...stopped from the press, and what waited handed over in the same step (2026-11-12): from the first read the stop, his line, and
         # the turn at work that answers it - nothing spins above them, nothing waits by the box
@@ -405,7 +398,7 @@ class TheList(unittest.TestCase):
             self.say('Set up the Monday routine.', 'l-one', wait=False)
             self.assertTrue(until(lambda: general.starting(self.tid)))
             self.assertIsNone(general.session_for(self.tid))
-            self.assertTrue(general.stop_turn(self.s, self.tid), 'heard while it starts')
+            self.assertTrue(turnend.stop(self.s, self.tid), 'heard while it starts')
             self.assertIn(('press', None), [(x['kind'], x.get('state')) for x in self.list()['items']])
             up.set()
             self.assertTrue(until(lambda: self.tid not in general.STOP_ASKED and not general.starting(self.tid)
@@ -427,7 +420,7 @@ class TheList(unittest.TestCase):
         self.say('Compare both in detail.', 'l-two', wait=False)
         self.at_work()
         ses = general.session_for(self.tid); ses.trace = [*ses.trace, load]
-        self.assertTrue(general.stop_turn(self.s, self.tid))
+        self.assertTrue(turnend.stop(self.s, self.tid))
         got = self.list()                                                    # ...the live trace, while its CLI lets go
         self.brain.delay = 0; self.rest()
         self.assertFalse([x for x in got['items'] if x.get('state') == 'stopped'], self.kinds(got))
@@ -450,7 +443,7 @@ class TheList(unittest.TestCase):
         self.brain.delay = HOLD
         self.say('Compare both in detail.', 'l-two', wait=False)
         self.at_work()
-        self.assertTrue(general.stop_turn(self.s, self.tid))
+        self.assertTrue(turnend.stop(self.s, self.tid))
         self.assertTrue(getattr(general.session_for(self.tid), 'busy', False))                  # ...still letting go
         self.say('Go on, compare them now.', 'l-three', wait=False)
         got = self.list(); ids = [x['id'] for x in got['items']]
@@ -473,7 +466,7 @@ class TheList(unittest.TestCase):
         self.say('Compare both in detail.', 'l-two', wait=False)
         self.at_work()
         self.brain.delay = 0
-        self.assertTrue(general.stop_turn(self.s, self.tid))
+        self.assertTrue(turnend.stop(self.s, self.tid))
         self.say('Go on, compare them now.', 'l-three', wait=False); self.rest()
         # ...the stopped turn's hand-over 25 s before the line that began the next
         grp = self.s._one("SELECT Grp FROM heard WHERE TaskId=? AND Ref='l-three'", (self.tid,))['Grp']
@@ -541,7 +534,7 @@ class TheList(unittest.TestCase):
         self.say('Compare both in detail.', 'l-two', wait=False)
         self.at_work()
         self.brain.delay = 0
-        self.assertTrue(general.stop_turn(self.s, self.tid))
+        self.assertTrue(turnend.stop(self.s, self.tid))
         sec = int(conversation.ep(general.press_lines(self.s, self.tid)[-1]['createdAt']))
         # ...late in that second, yet after all that stood above l-two: sec + 0.9 fixed put it above the first turn whenever that turn began
         # in the second's last tenth (CI on Windows) - the turn's id moved and the list read it as gone
@@ -625,6 +618,24 @@ class TheList(unittest.TestCase):
         self.assertEqual(conversation.clean(t), 'Here it is.\n\nWhich branch?')
         self.assertEqual(conversation.clean('[[TASKUARY-ASK]] Which day? | Mon | Tue'), 'Which day?', 'its choices are its buttons, not its words')
 
+    def test_a_models_own_citation_markers_never_reach_his_screen(self):
+        """His live app, 2026-12-04: a Codex turn's answer read "...the subreddit's rules citeturn168469view0" - the provider's citation marker,
+        its private-use brackets dropped by the screen. Every form is cut by its syntax wherever the agent's words are filed: closed, several refs
+        in one, still streaming, already stripped of its brackets, the older 【n†source】 - an entity keeps its name, a real link stays."""
+        rules = 'https://reddit.example/r/strollers/wiki/rules'
+        for raw, want in [('Read the rules first citeturn168469view0.', 'Read the rules first.'),
+                          ('Read the rules first citeturn168469view0.', 'Read the rules first.'),
+                          ('Two sources agree citeturn0search1turn0news3 on it.', 'Two sources agree on it.'),
+                          ('The file says so fileciteturn0file0.', 'The file says so.'),
+                          ('Still writing citeturn2', 'Still writing'),
+                          ('As posted【3†source】.', 'As posted.'),
+                          ('Ask entity["company", "Northwind", "the owner\'s company"] first.', 'Ask Northwind first.'),
+                          (f'The [rules]({rules}) allow it citeturn2fetch0.', f'The [rules]({rules}) allow it.'),
+                          ('An excited turn of events.', 'An excited turn of events.')]:
+            self.assertEqual(conversation.clean(raw), want, raw)
+        from taskuary import chatlog
+        self.assertEqual(chatlog.one_step({'k': 'said', 'text': 'Posted citeturn1view0.'})['text'], 'Posted.')
+
     def test_a_command_sent_as_its_words_over_acp_is_kept_for_its_row(self):
         # codex-acp sends an exec's command as the words it runs ["powershell.exe", "-Command", "..."]: kept as a string only, the row read "Ran a command"
         call = lambda i, cmd: {'sessionUpdate': 'tool_call', 'toolCallId': i, 'kind': 'execute', 'title': 'x', 'rawInput': {'command': cmd}}
@@ -647,10 +658,11 @@ class TheList(unittest.TestCase):
         next_second(); mid = self.mail('One more thing: near a station.')
         self.assertIn(f'm:{mid}', [x['id'] for x in self.list()['pending']])
         self.brain.delay = 0; self.rest()
-        got = self.list()
-        self.assertEqual(got['pending'], []); self.assertEqual(got['items'][-1]['id'], f'm:{mid}')    # nobody took it: it stands after the turn it came in under
+        got = self.list(); ids = [x['id'] for x in got['items']]
+        # ...unanswered when the turn ended, it is what the turn owes: its agent is woken once with it (turnend.owes), and that turn hears it
+        self.assertEqual((got['pending'], ids[-2], got['items'][-1]['kind']), ([], f'm:{mid}', 'turn'))
         self.say('And that?', 'l-two'); self.rest()
-        self.assertEqual([x['id'] for x in self.list()['items'][-3:-1]], [f'm:{mid}', 'l-two'])        # heard with his line, before it: it did not move
+        self.assertEqual([x['id'] for x in self.list()['items']][:len(ids)], ids)                       # ...and it did not move
 
     def test_his_own_reply_that_came_in_mid_turn_with_a_note_stands_after_the_turn_it_came_in_under(self):
         """The stress round, 2026-11-18 (invented people): the agent was drafting when the owner answered from his mailbox - the sync filed his
@@ -683,13 +695,13 @@ class TheList(unittest.TestCase):
         self.assertEqual((last['kind'], last['text']), ('note', funnel.idle_state(s, tid)['line']))
         self.assertIn('left without finishing', last['text'])
 
-    def test_two_emails_stand_one_at_a_time_and_the_second_stands_the_moment_the_first_went(self):
-        """The owner, 2026-11-16: "same with 2 emails, it should say I have 2 emails to send, should we send this one? then user clicks then
-        the next one shows". Before, both stood side by side with their Sends (2026-11-13). The first stands, saying what comes next; the
-        second waits unseen until he has sent the first. Design round 5, I4: it then waited too for a turn its agent was woken to think in
-        (~12 s of "Thinking..." over a letter already written) - a letter after a letter stands the moment his Send lands, in the turn that
-        wrote it, nobody woken; the press that ends the run wakes nobody either where no step was declared (the owner, 2026-11-25) - its next
-        turn is told of both. What went stays where it stood, for good."""
+    def test_two_emails_raised_with_no_call_held_each_stand_where_they_were_raised_and_each_press_settles_its_own(self):
+        """The owner, 2026-11-16: two emails "should wait on each approval step". A live agent's call is held at its card, so it raises the
+        second only after his press (presswait); two raised with no call held (here) come one after another (the owner, 2026-12-02: "Only one
+        action card waits on screen. The second is kept (never lost) and appears at the bottom the moment the first is pressed or dismissed").
+        A press with a letter still waiting wakes nobody; the press that ends the run
+        wakes nobody either where no step was declared (the owner, 2026-11-25) - its next turn is told of both. What went stays where it
+        stood, for good."""
         import json
         from taskuary import verdicts
         s, tid = self.s, self.tid
@@ -700,26 +712,27 @@ class TheList(unittest.TestCase):
         ray, erin = mail('ray@northwind.example', 'Ray - a quote for a bus for 40? Alex'), mail('erin@northwind.example', 'Erin - can you approve the budget? Alex')
         self.brain.delay = 0; self.rest()
         was = self.list(); wrote = [x for x in was['items'] if x['kind'] == 'turn'][-1]
-        self.assertEqual((was['letters'], was['queue']), (wrote['id'], {'live': [ray], 'held': [erin], 'line': '1 of 2 · next: the email to erin@northwind.example',
-                                                                         'alone': [], 'sets': {}}))
-        self.assertEqual([r['ReviewId'] for r in s.waiting_reviews() if r['TaskId'] == tid], [ray], 'what waits on him: the one that stands')
+        self.assertEqual((was['letters'], was['queue']), (wrote['id'], {'sets': {}}))
+        self.assertEqual({r['ReviewId'] for r in s.waiting_reviews() if r['TaskId'] == tid}, {ray}, 'what waits on him: one, Erin\'s kept behind it')
         next_second()
         woke, sent = [], mock.patch('taskuary.outbound.send_out', lambda *a, **k: {'channel': 'email', 'to': k.get('to') or []})
         with sent, mock.patch.object(general, 'to_agent', lambda st, t_, said, *a, **k: woke.append(said) or 'woke'), mock.patch('taskuary.learning.learn_from'):
             self.assertTrue(verdicts.decide(s, s.get_review(ray), 'approve', None, None, 'owner')['ok'])
             now = self.list()
-            self.assertEqual(woke, [], 'a letter behind it still stands: the press is recorded, nobody woken (the owner, 2026-11-23: cardqueue.row_over)')
-            self.assertEqual((now['queue']['live'], now['queue']['held'], now['working']), ([erin], [], False), "Erin's stands at once")
-            self.assertEqual(cards(now)[wrote['id']], [(ray, 'approved'), (erin, 'pending')]); self.assertEqual(conversation.flow_breaks(now, was), [])   # ...letters are card rows
-            self.assertEqual(now['letters'], wrote['id'], 'it stands in the turn that wrote it, under the one that went')
+            self.assertEqual(woke, [], 'a letter still waits: the press is recorded, nobody woken (the owner, 2026-11-23: cardqueue.row_over)')
+            self.assertFalse(now['working'])
+            self.assertEqual(cards(now)[wrote['id']], [(ray, 'approved')]); self.assertEqual(conversation.flow_breaks(now, was), [])   # ...letters are card rows
+            self.assertEqual((now['items'][-1].get('review'), now['items'][-1].get('status')), (erin, 'pending'), 'Erin\'s comes at the foot')
             self.assertTrue(verdicts.decide(s, s.get_review(erin), 'approve', None, None, 'owner')['ok'])
         self.assertEqual(woke, [], 'words he sent are said by their cards: no step declared, nobody woken (the owner, 2026-11-25)')
         self.assertIn(f'Card rv{ray} ', events.take(s, tid)[0]); self.assertIn(f'Card rv{erin} ', events.take(s, tid)[0])
-        self.assertEqual(cards(self.list())[wrote['id']], [(ray, 'approved'), (erin, 'approved')], 'each where it stood, for good')
+        got = self.list()
+        self.assertEqual((cards(got)[wrote['id']], got['items'][-1].get('status')), ([(ray, 'approved')], 'approved'), 'each where it stood, for good')
 
-    def test_an_email_that_waited_its_turn_and_was_taken_back_never_stands(self):
-        """The owner, 2026-11-16: the push failed, "so the email that announced it is not shown as-is; the agent decides". A card behind
-        another that its agent takes back before its turn came was never in front of him: it is drawn nowhere, greyed or not."""
+    def test_an_email_its_agent_took_back_is_greyed_where_it_stood(self):
+        """The owner, 2026-11-16: the push failed, "so the email that announced it is not shown as-is; the agent decides". Kept behind Ray's (the
+        owner, 2026-12-02: "never 2 cards waiting") and taken back by its agent before it came up, it was never his to see - nothing drawn
+        moves or goes."""
         import json
         from taskuary import verdicts
         s, tid = self.s, self.tid
@@ -728,12 +741,12 @@ class TheList(unittest.TestCase):
         self.brain.delay = HOLD; self.say('Ask Ray for a quote, then tell Erin it is booked.', 'l-two', wait=False); self.at_work()
         ray, erin = mail('ray@northwind.example', 'Ray - a quote for a bus for 40? Alex'), mail('erin@northwind.example', 'Erin - the bus is booked. Alex')
         self.brain.delay = 0; self.rest()
-        was = self.list(); self.assertEqual(was['queue']['held'], [erin])
+        was = self.list()
         next_second()                           # ...in the second after its last answer: an agent's own take-back is no press that holds Ray's back
         verdicts.withdraw(s, tid, 'Ray has not quoted yet', 'agent', which=str(erin))
         got = self.list()
-        self.assertNotIn(erin, [c['review'] for x in got['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])])
-        self.assertEqual((got['queue']['live'], got['queue']['held']), ([ray], []))
+        drawn = {c['review']: c['status'] for x in got['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])}
+        self.assertEqual(drawn[ray], 'pending'); self.assertNotIn(erin, drawn)
         self.assertEqual(conversation.flow_breaks(got, was), [])
 
     def test_an_email_the_agent_wrote_greys_where_it_stood_when_he_writes_past_it_as_a_reply_does(self):
@@ -753,39 +766,24 @@ class TheList(unittest.TestCase):
         got = self.list()
         # ...the turn that wrote it, found by its card - a slow runner may file a turn after it before this read (CI, 2026-11-22)
         turn = next(x for x in got['items'] if x['kind'] == 'turn' and its in [c['review'] for c in x.get('cards') or []])
-        self.assertEqual((got['letters'], [c['review'] for c in turn['cards']]), (turn['id'], [its]))   # waiting: its card, at the end of its turn (letters are card rows)
+        self.assertEqual((got['letters'], [c['review'] for c in turn['cards']]), (turn['id'], [its]))   # waiting: its card; his own queues behind it (2026-12-02)
         next_second()
         self.brain.delay = HOLD; self.say('Actually, the Quay.', 'l-two', wait=False); self.at_work()
         self.assertTrue(proposals.passed(s.get_review(its))); self.assertEqual(s.get_review(his)['Status'], 'pending')
         now = self.list(); old = next(x for x in now['items'] if x['id'] == turn['id'])
-        self.assertEqual([(c['what'], c['status'], c['was']['text']) for c in old['cards']], [('slot', 'passed', 'Paula - we are going with the Mill. Alex'),
-                                                                                         ('slot', 'pending', 'Ray - call me about the Mill.')])      # ...his own stands where it stood
-        self.assertIn(f'(the email to paula@northwind.example): {proposals.UNTIL}', self.brain.calls[-1])       # ...and its agent is told
+        self.assertEqual([(c['what'], c['status'], c['was']['text']) for c in old['cards']], [('slot', 'passed', 'Paula - we are going with the Mill. Alex')])
+        drawn = [c for x in now['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])]
+        self.assertEqual([(c['review'], c['status']) for c in drawn if c['review'] == his], [(his, 'pending')])   # ...his own comes up, never set aside
+        self.assertIn('the email to paula@northwind.example', self.brain.calls[-1])       # ...and its agent is told
         self.assertEqual(conversation.flow_breaks(now, got), [])
-        # ...AND IT STAYS GREYED WHERE IT STOOD WHEN THE TURN ENDS (the owner, 2026-11-26: "Nothing comes back automatically") - it stands again,
-        # under his line and never live above it ("Never bring back things on top. It's a chat."), only where its agent keeps it
+        # ...AND IT STAYS GREYED WHERE IT STOOD WHEN THE TURN ENDS, FOR GOOD (the owner, 2026-11-26: "Nothing comes back automatically";
+        # 2026-11-30: "You can never even relight an action card once we are past it by next turn")
         self.brain.delay = 0; self.rest()
-        self.assertTrue(proposals.passed(s.get_review(its))); self.assertIsNone(cardqueue.again_of(s, its), 'Taskuary raised it again by itself')
-        self.assertTrue(cardqueue.keep(s, self.tid, f'rv{its}', 'agent')['ok']); again = cardqueue.again_of(s, its)
-        self.assertEqual((s.get_review(again)['Status'], s.get_review(again)['DraftText']), ('pending', s.get_review(its)['DraftText']))
+        self.assertTrue(proposals.passed(s.get_review(its)))
         items = self.list()['items']
         self.assertIn((its, 'passed'), [(c['review'], c['status']) for x in items if x['id'] == turn['id'] for c in x['cards']])
-        self.assertIn((again, 'pending'), [(c['review'], c['status']) for x in items[next(i for i, x in enumerate(items) if x['id'] == turn['id']) + 1:]
-                                           for c in x.get('cards') or []])
 
 
-    def test_redraft_on_a_task_its_agent_works_wakes_that_agent(self):
-        """Decided 2026-11-12 (rule 1: no second voice drafts): Redraft / Draft with AI on a task an agent works went to a one-shot writer that
-        rewrote the agent's card in a voice of its own. The press is his line in the chat and wakes the task's agent, which writes it again."""
-        from taskuary import responder
-        self.say('Draft it.', 'l-one'); self.rest()
-        rid = self.s.add_review({'TaskId': self.tid, 'MessageId': self.s.list_messages(self.tid)[0]['MessageId'], 'Kind': 'draft_reply', 'Status': 'pending',
-                                 'Channel': 'email', 'DraftText': 'Hi Gail, the Mill or the Quay. Alex'})
-        with mock.patch.object(responder, 'draft_for_review', side_effect=AssertionError('the one-shot writer drafted')):
-            with self.assertRaises(responder.Handed): responder.write_draft(self.s, self.tid, rid, actor='owner', nudge='THE OWNER SAYS: shorter', pressed=True)
-        self.assertTrue(until(lambda: len(self.brain.calls) == 2)); self.rest()
-        self.assertIn('write that reply again', self.brain.calls[-1].lower()); self.assertIn('"shorter"', self.brain.calls[-1])
-        self.assertIn('You asked the agent to write the reply again: "shorter".', [x.get('text') for x in self.list()['items'] if x['kind'] == 'press'])
 
     def test_the_agents_words_are_read_for_what_code_can_see(self):
         """The real-CLI walks, 2026-11-12 (rule 8: the agent talks like a person helping): "Overlap with TQ-0004", "set up for Alex to
@@ -825,26 +823,25 @@ class TheList(unittest.TestCase):
         self.assertEqual([(c['review'], c['status'], c.get('was', {}).get('text')) for c in turns[-2]['cards']], [(rid - 1, 'approved', None), (rid, 'passed', 'Hi Gail, which date? Alex')])
         self.assertEqual(turns[-1]['cards'], [])
         self.brain.delay = 0; self.rest()                   # ...and it stays greyed there when the turn ends: nothing comes back by itself (2026-11-26)
-        turns = [x for x in self.list()['items'] if x['kind'] == 'turn']
-        self.assertEqual([[(c['review'], c['status']) for c in t['cards']] for t in turns[-2:]], [[(rid - 1, 'approved'), (rid, 'passed')], []])
-        self.assertIsNone(cardqueue.again_of(self.s, rid))
+        turns = [x for x in self.list()['items'] if x['kind'] == 'turn']      # ...its agent woken once with it, never answered (turnend.owes): no card of that
+        self.assertEqual([[(c['review'], c['status']) for c in t['cards']] for t in turns[-3:]], [[(rid - 1, 'approved'), (rid, 'passed')], [], []])
 
-    def test_an_empty_reply_is_drawn_only_where_its_record_says_why_and_then_in_the_turn(self):
-        """The owner, 2026-11-13: "why would you have empty write a reply box, unless the agent said i'm not sure what to respond, feel free to
-        respond here - then it's fine." A reply owed opened on arrival (no words, nothing said about it) is no card: the agent drafts it. Once
-        its record says why it is empty - the drafter said what it needs - it is a card, in the newest turn, never loose at the chat's foot."""
+    def test_a_reply_owed_with_no_words_is_no_card_whatever_its_record_says(self):
+        """The owner, 2026-11-27: "Agents don't just draw boxes unless it needs approval to send email? why would it draw anything before that."
+        A reply owed opened on arrival is no card, and it is none where its record says why it is empty either: the card is the agent's
+        reply, written."""
         self.say('Have a look.', 'l-one'); self.rest()
         rid = self.s.add_review({'TaskId': self.tid, 'MessageId': self.s.list_messages(self.tid)[0]['MessageId'], 'Kind': 'draft', 'Status': 'pending', 'Origin': 'triage',
                                  'Reason': 'needs a reply: a question for you'})
         cards = lambda: [(c['review'], x['kind']) for x in self.list()['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])]
         self.assertEqual(cards(), [])
         self.s.set_review_draft_needs(rid, 'not drafted - it needs which March dates suit Gail')
-        self.assertEqual(cards(), [(rid, 'turn')])
-        self.assertEqual(self.list()['items'][-1]['cards'][0]['review'], rid)          # ...in the turn that stands last, under what it said
-        self.assertTrue(conversation.unwritten({'Kind': 'draft', 'Status': 'pending', 'DraftText': '  '}))
-        self.assertFalse(conversation.unwritten({'Kind': 'draft', 'Status': 'pending', 'DraftText': '', 'DraftBy': 'agent:claude'}))
-        self.assertFalse(conversation.unwritten({'Kind': 'draft', 'Status': 'pending', 'DraftText': '', 'DraftError': 'the AI returned nothing'}))
+        self.assertEqual(cards(), [])
+        for said in ({}, {'DraftNeeds': 'which dates'}, {'DraftBy': 'agent:claude'}, {'DraftError': 'the AI returned nothing'}):
+            self.assertTrue(conversation.unwritten({'Kind': 'draft', 'Status': 'pending', 'DraftText': '  ', **said}), said)
+        self.assertFalse(conversation.unwritten({'Kind': 'draft', 'Status': 'pending', 'DraftText': 'Friday works. Alex'}))
 
+    @mock.patch.object(general, 'REPLY_TOOL_CLIS', ())         # ...a session with none of Taskuary's tools asks with the marker
     def test_a_missing_fact_is_one_question_with_no_empty_reply_card_under_it(self):
         """Recorded on the real CLI, 2026-11-15: a sender asked for the owner's car plate. The agent could not find it and asked - and under
         its question stood the reply card it could not write yet, captioned with the same question, an empty box over a greyed Send. The
@@ -854,12 +851,11 @@ class TheList(unittest.TestCase):
         self.say('Have a look.', 'l-one'); self.rest()
         rid = self.s.add_review({'TaskId': self.tid, 'MessageId': self.s.list_messages(self.tid)[0]['MessageId'], 'Kind': 'draft', 'Status': 'pending', 'Origin': 'triage',
                                  'Reason': 'needs a reply: a question for you'})
-        self.s.set_review_draft_needs(rid, 'not drafted - it needs the plate number of the car you will bring')
         cards = lambda got: [c['review'] for x in got['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])]
         got = self.list()
         self.assertTrue(got['asking'] and got['asking'].get('said'), got['asking'])
         self.assertEqual(cards(got), [], 'the question is the one thing asked: no empty reply card under it')
-        with mock.patch('taskuary.taskstate.asking', return_value=None): self.assertEqual(cards(self.list()), [rid])   # ...nothing asked: the card says why
+        self.assertTrue(self.s.get_review(rid)['Status'] == 'pending' and not self.s.get_review(rid).get('DraftNeeds'))   # ...owed still, and nothing written on it
 
     def test_a_reply_card_he_writes_past_greys_in_its_place_at_once_and_the_new_turns_card_comes_when_it_ends(self):
         """The owner's live task on 0.3.11.50, 2026-11-12 ("it shows ... on top of new prompt and action card is not greyed out ... the email
@@ -881,26 +877,30 @@ class TheList(unittest.TestCase):
         self.at_work()
         rid2 = wrapup.agent_reply(self.s, self.tid, 'Hi Gail, Leeds it is. Alex', 'assistant', sid=general.session_for(self.tid).sid)['review_id']
         got = self.list()
-        self.assertEqual((got['items'][-1]['cards'], got['working']), ([], True))                                     # held back while the turn works
+        self.assertEqual(([c['review'] for c in got['items'][-1]['cards']], got['working']), ([rid2], True))           # drawn at once, where it was raised (2026-12-01)
         self.brain.delay = 0; self.rest()
         got = self.list()
         self.assertEqual([x['id'] for x in got['items']][:len(ids)], ids)                                             # nothing drawn moved
-        self.assertEqual([(c['review'], c['status']) for c in got['items'][-1]['cards']], [(rid2, 'pending')])         # ...its last thing
+        self.assertEqual([(c['review'], c['status']) for c in got['items'][-1]['cards']], [(rid2, 'pending')])         # ...where it stood
         self.assertEqual(verdicts.withdraw(self.s, self.tid, 'she wrote that she will call instead', 'assistant')['ok'], True)
         got = self.list()
         self.assertEqual([(c['review'], c['status'], c['was']['text'][:25]) for c in got['items'][-1]['cards']], [(rid2, 'withdrawn', 'Hi Gail, Leeds it is. Alex'[:25])])
 
-    def test_a_reply_draft_the_sender_writes_past_greys_in_its_place_and_the_turn_that_hears_her_drafts_under_her_mail(self):
-        """The rail walk, 2026-11-12: the sender wrote again, and the draft to refresh stood ABOVE her new mail, live. From the frame her mail
-        is drawn the old draft is greyed where it stood; the turn that hears her settles it and its new draft is its last thing, under her."""
+    def test_under_a_reply_draft_the_senders_newer_mail_waits_by_the_box_and_his_line_moves_past_it(self):
+        """The rail walk, 2026-11-12: the sender wrote again, and the draft to refresh stood ABOVE her new mail. The owner, 2026-12-06: "WHILE CARD
+        AWAITS APPROVAL THE AGENT SHOULD WAIT AND NOTHING SHOULD HAPPEN" - only his own acts move the chat past a card (proposals.bears): her mail
+        waits by the box, the reply still his to press, nothing woken and nothing drawn under it. His line moves past it - greyed for good - and
+        the turn that hears them both drafts anew, its last thing, under her mail and his line."""
         from taskuary import proposals, wrapup
         self.say('Draft it.', 'l-one'); self.rest()
         rid = wrapup.agent_reply(self.s, self.tid, 'Hi Gail, which city? Alex', 'assistant', sid=general.session_for(self.tid).sid)['review_id']
-        next_second()
-        self.mail('Actually - can we make it Leeds?')
+        next_second(); calls = len(self.brain.calls)
+        mid = self.mail('Actually - can we make it Leeds?')
         got = self.list()
-        self.assertEqual([(x['kind'], [(c['review'], c['status']) for c in x.get('cards') or []]) for x in got['items']][-2:],
-                         [('turn', [(rid, 'passed')]), ('arrival', [])])
+        self.assertIn((rid, 'pending'), [(c['review'], c['status']) for x in got['items'] for c in x.get('cards') or []], 'still his to press')
+        self.assertEqual(proposals.written_past(self.s, self.tid), set())
+        self.assertIn(f'm:{mid}', [x['id'] for x in got['pending']], 'her mail waits by the box')
+        self.assertEqual(len(self.brain.calls), calls, 'nobody woken while the card waits')
         self.brain.delay = HOLD; self.say('Answer her.', 'l-two', wait=False); self.at_work()
         self.assertTrue(proposals.passed(self.s.get_review(rid)))
         rid2 = wrapup.agent_reply(self.s, self.tid, 'Hi Gail, Leeds is fine. Alex', 'assistant', sid=general.session_for(self.tid).sid)['review_id']
@@ -939,7 +939,7 @@ class TheList(unittest.TestCase):
             if k.get('turn') and got: took.set(); go.wait(10)
             return got
         def answered(*a, **k): took.wait(10); return real_answered(*a, **k)
-        # ...OWED 0: the line-just-handed fallback (general.owed) hid the gap only when the answer and the take fell in different seconds
+        # ...OWED 0: the line-just-handed fallback (general.line_pending) hid the gap only when the answer and the take fell in different seconds
         with mock.patch.object(general, 'take_kept', take), mock.patch.object(general, 'answered', answered), mock.patch.object(general, 'OWED', 0):
             self.brain.delay = 0
             self.assertTrue(took.wait(10))
@@ -964,10 +964,11 @@ class TheList(unittest.TestCase):
             self.brain.delay = 0
             self.assertTrue(filed.wait(30))
             reads = [self.list() for _ in range(2)]                                        # ...its answer filed, its session not let go
-            self.assertEqual([(g['working'], [p['id'] for p in g['pending']], g['items'][-1]['id']) for g in reads], [(False, [f'm:{mid}'], 't:l-one:0')] * 2)
+            # ...both agree: at work again, as the mail it owes woke its agent once (turnend.owes), the mail by the box until that turn hears it
+            self.assertEqual([(g['working'], [p['id'] for p in g['pending']], g['items'][-1]['kind']) for g in reads], [(True, [f'm:{mid}'], 'turn')] * 2)
             go.set()
         self.rest(); got = self.list()
-        self.assertEqual((got['pending'], got['items'][-1]['id']), ([], f'm:{mid}'))
+        self.assertEqual((got['pending'], got['items'][-2]['id'], got['items'][-1]['kind']), ([], f'm:{mid}', 'turn'))
 
     def test_a_turn_he_stopped_lets_go_of_only_its_own_start(self):
         """Windows CI, 2026-11-21: he stopped a turn with a line waiting; the stopped turn's start let go of every line's mark, and until the
@@ -982,7 +983,7 @@ class TheList(unittest.TestCase):
         def take(s, *a, **k): hold.wait(10); return real(s, *a, **k)
         with mock.patch.object(general.GeneralSession, '_take', take):
             self.say('Go on, compare them now.', 'l-three', wait=False)
-            self.assertTrue(general.stop_turn(self.s, self.tid)); self.brain.delay = 0
+            self.assertTrue(turnend.stop(self.s, self.tid)); self.brain.delay = 0
             for t in stopped: t.join(10)
             got = self.list()
             self.assertTrue(general.working(self.s, self.tid) and got['working'], self.kinds(got))
@@ -1036,8 +1037,6 @@ class TheList(unittest.TestCase):
         self.assertTrue(any(b.startswith('b:') for b in conversation.flow_breaks(dots)))                 # a live card above it
         gone = {'items': [mail, turn('t:m:1:0'), line, turn('t:l-2:0', 'working', '')], 'working': True}
         self.assertTrue(any(b.startswith('c:') for b in conversation.flow_breaks(gone, good)))           # the card went from the chat
-        early = {'items': [mail, turn('t:m:1:0', 'working', '', [card('pending')])], 'working': True}
-        self.assertTrue(any(b.startswith('g:') for b in conversation.flow_breaks(early)))                # a card drawn while its turn works
         above = {'items': [mail, {'id': 'p:9', 'kind': 'press', 'text': 'You sent the reply.'}, turn('t:m:1:0', cards=[card('approved')])], 'working': False}
         was = {'items': [mail, turn('t:m:1:0', cards=[card('pending')])], 'working': False}
         self.assertTrue(any(b.startswith('f:') for b in conversation.flow_breaks(above, was)))           # a press's line above the card pressed
@@ -1192,34 +1191,6 @@ class TheList(unittest.TestCase):
         turns = [x for x in self.list()['items'] if x['kind'] == 'turn']
         self.assertEqual([[(c['id'], c['status']) for c in t['cards']] for t in turns], [[(f'r:{rid}', 'failed')], []])
 
-    def test_a_step_that_waits_on_his_allow_is_one_card_never_the_agents_question_beside_it(self):
-        """The owner's live task, 2026-11-11 ("the question has 2 approve buttons?"), recorded on a coding agent: the permission's card with
-        Allow once / Reject, and under it the same request again as the agent's question with the same two buttons. The list hands the
-        page the permission; the request it made is not also `asking`. A question the agent asked in words still is."""
-        from taskuary import permissions, taskstate
-        self.say('Remove the old export.', 'l-one'); self.rest()
-        ask = {'request_id': 'q:1:1', 'kind': 'approval_needed', 'text': 'The agent wants to run `rm old-export.csv`', 'choices': ['Allow once', 'Reject'], 'source': 'permission'}
-        with mock.patch.object(taskstate, 'asking', return_value=ask), mock.patch.object(permissions, 'pending', return_value=[{'id': 'p1', 'tid': self.tid}]):
-            got = self.list()
-        self.assertEqual((len(got['permissions']), got['asking']), (1, None))
-        with mock.patch.object(taskstate, 'asking', return_value={**ask, 'source': 'acp', 'choices': []}): self.assertTrue(self.list()['asking'])
-
-    def test_his_answer_to_a_step_that_waited_stands_in_the_chat_from_the_press(self):
-        """The recorded hold, 2026-11-11: he pressed Allow once, the turn it had stopped went on - and his press waited by the box as if
-        nobody had heard it, then entered above work already drawn. The turn that waited on it hears it as it is pressed."""
-        self.brain.delay = HOLD
-        self.say('Remove the old export.', 'l-one', wait=False)
-        self.assertTrue(until(lambda: self.list()['working'] and any(x['kind'] == 'turn' for x in self.list()['items'])))
-        # ...and handed over, at work in its brain: a turn is drawn from his line, before its hand-over - and a press made in that beat is one
-        # the hand-over itself hears, in the chat at once and never by the box (macOS CI, 2026-11-26: pending read [])
-        self.at_work()
-        self.s.audit('task', self.tid, 'permission_answered', 'owner', detail={'answer': 'allow_once', 'asked': 'delete old-export.csv'})
-        self.assertEqual([x['kind'] for x in self.list()['pending']], ['press'])
-        conversation.hear_press(self.s, self.tid, 'permission_answered')
-        got = self.list()
-        self.assertEqual((got['pending'], [x['kind'] for x in got['items']].count('press'), got['working']), ([], 1, True))
-        self.brain.delay = 0; self.rest()
-
     def test_a_turn_its_session_was_closed_under_is_no_turn_a_restart_cut_days_later(self):
         """A session closed under its turn while Taskuary ran on (Stop and save, a hand-off) left the turn on disk as one still under way: the
         next restart, whenever it came, filed its old words at the foot of the chat as "Cut short when Taskuary restarted - type to carry on"
@@ -1241,23 +1212,26 @@ class TheList(unittest.TestCase):
     def test_a_line_heard_by_a_turn_still_coming_up_is_cut_with_it(self):
         """His line was taken and heard by the turn before that turn was first written to disk - a provider picked, the cards before it moved
         on: a restart in between left the line heard with nothing under it, nothing running and nothing saying it was cut."""
-        from taskuary import proposals
+        from taskuary import selfclose
         self.say('Suggest two.', 'l-one'); self.rest()
         up, go, cut = threading.Event(), threading.Event(), []
-        real = proposals.move_on
+        real = selfclose.take_marks
         def coming_up(*a, **k):
             if not up.is_set(): up.set(); cut.extend(general.keep_cut_turns(self.s)); go.wait(5)      # the next start reads the disk here
             return real(*a, **k)
-        with mock.patch.object(proposals, 'move_on', coming_up):
+        with mock.patch.object(selfclose, 'take_marks', coming_up):
             self.say('Compare both in detail.', 'l-two', wait=False)
             self.assertTrue(up.wait(5)); go.set()
             self.rest()
         self.assertEqual(cut, [self.tid])
+        # ...and no turn ends before it started: an answer's filing stamp is whole seconds (CI, 2026-12-04)
+        turns = [x for x in self.list()['items'] if x['kind'] == 'turn']
+        self.assertTrue(turns and all(x['ended'] >= x['started'] for x in turns), [(x['started'], x['ended']) for x in turns])
 
     def test_a_line_a_cut_turn_took_is_heard_by_the_resumed_conversation_after_the_restart(self):
         """The turn a restart cut had taken his line, and went before its CLI was handed it. The next session picked the CLI's conversation
         back up, which is told only the new turn: his line stood heard in the chat, and no agent ever read it."""
-        from taskuary import proposals, terminal
+        from taskuary import selfclose, terminal
         self.say('Suggest two.', 'l-one'); self.rest()
         old = general.session_for(self.tid)
         up, go = threading.Event(), threading.Event()
@@ -1267,7 +1241,7 @@ class TheList(unittest.TestCase):
         def turn():
             try: old.send_prompt('Compare both venues on price.', echo=False)
             except Gone: pass
-        with mock.patch.object(proposals, 'move_on', coming_up):
+        with mock.patch.object(selfclose, 'take_marks', coming_up):
             t = threading.Thread(target=turn, daemon=True); t.start()
             self.assertTrue(up.wait(5)); go.set(); t.join(5)
         old.alive = False; terminal.SESSIONS.pop(old.sid, None); general.drop_session(self.tid); general.answered(self.tid, every=True)
@@ -1278,13 +1252,13 @@ class TheList(unittest.TestCase):
         self.assertIn('Compare both venues on price.', self.brain.calls[-1])      # ...its event past the cursor still: told again
 
     def test_a_turn_the_app_closing_cut_is_kept_for_the_next_start(self):
-        from taskuary import proposals, sessionrecord, terminal
+        from taskuary import selfclose, sessionrecord, terminal
         self.say('Suggest two.', 'l-one'); self.rest()
         self.brain.delay = HOLD
         # ...its first words written while the turn's start is still being set up (CI on macOS, 0.4.0.27): busy from the hand-over, the start
         # named its provider later by drawing its trace again from nothing - and the words already said went, from the chat and from disk
-        said, move_on = threading.Event(), proposals.move_on
-        with mock.patch.object(proposals, 'move_on', lambda *a, **k: said.wait(10) and move_on(*a, **k)):
+        said, take = threading.Event(), selfclose.take_marks
+        with mock.patch.object(selfclose, 'take_marks', lambda *a, **k: said.wait(10) and take(*a, **k)):
             self.say('Compare both in detail.', 'l-two', wait=False)
             self.assertTrue(until(lambda: getattr(general.session_for(self.tid), 'busy', False)))
             ses = general.session_for(self.tid)
@@ -1478,6 +1452,7 @@ class TheList(unittest.TestCase):
         # ...one the turn did not say - a sign-in it waits on, a step handed over - is the page's own line still
         with mock.patch('taskuary.taskstate.asking', return_value={**ask, 'text': 'Sign in to the portal to continue', 'ask': 'signin'}): self.assertNotIn('said', self.list()['asking'])
 
+    @mock.patch.object(general, 'REPLY_TOOL_CLIS', ())         # ...a session with none of Taskuary's tools asks with the marker
     def test_an_open_question_stands_in_the_turn_that_asked_it_and_never_follows_the_chat_s_foot(self):
         """Recorded on the real CLI, 2026-11-13: the agent asked which city, the sender wrote again, and the turn that mail woke answered
         without asking again. The question - still open, nobody had answered - was drawn a second time under the new turn, as a line of
@@ -1497,20 +1472,6 @@ class TheList(unittest.TestCase):
         # ...and one no turn's words hold (a CLI's own question tool, a step handed over) is still placed in the turn it was raised in
         with mock.patch('taskuary.taskstate.asking', return_value={**got['asking'], 'text': 'Pick one', 'choices': ['Mill', 'Quay'], 'turn': None, 'said': None}): tool = self.list()['asking']
         self.assertEqual((tool['turn'], tool.get('said')), (asked['id'], None), tool)
-
-    def test_a_question_a_coding_turn_ended_in_is_said_once(self):
-        """A coding agent's words are its turn's steps, not its text: the demo's #214 ended "Push it to a branch and open a pull request
-        for your review?" and the chat drew that line twice - in the turn, and again as the agent's question under it."""
-        from taskuary import codingchat
-        at = '2026-11-12 13:21:56.715'
-        ups = [{'sessionUpdate': 'agent_message_chunk', 'messageId': m, 'content': {'type': 'text', 'text': t}, '_at': at, '_t': conversation.ep(at) + n / 1000}
-               for n, (m, t) in enumerate([('a', 'Fixed and tested.'), ('b', 'Push it to a branch and open a pull request for your review?')])]
-        ask = {'request_id': 'q2', 'kind': 'input_needed', 'text': 'Push it to a branch and open a pull request for your review?', 'choices': []}
-        with mock.patch.object(codingchat, 'owned', return_value=[{'sid': 's1', 'source': 'acp', 'updates': ups, 'at': at}]), \
-             mock.patch.object(codingchat, 'sessions', return_value=[]), mock.patch.object(general, 'handles', return_value=False),              mock.patch('taskuary.taskstate.asking', return_value=dict(ask)):
-            got = self.list()
-        self.assertIn(('turn', 'done'), self.kinds(got))
-        self.assertTrue(got['asking'].get('said'), got['asking'])
 
     def test_the_agents_markers_never_reach_the_list(self):
         block = f'{selfclose.SUMMARY_OPEN}{{"about": "", "did": "Looked at both.", "on_you": []}}'
@@ -1555,7 +1516,7 @@ class TheCodingRoadsSignInTests(unittest.TestCase):
         sess.store, sess.task_id, sess.sid, sess.alive, sess.busy = s, tid, 'acp-2', True, False
         ws.record(s, tid, 'acp-2', 'working', source='hook')
         with mock.patch.object(general, '_live_of', return_value=sess), mock.patch.object(general, 'starting', return_value=False), \
-                mock.patch.object(general, 'owed', return_value=False):
+                mock.patch.object(general, 'line_pending', return_value=False):
             self.assertTrue(general.waits(s, sess)); self.assertFalse(general.working(s, tid))
             sess.busy = True
             self.assertFalse(general.waits(s, sess)); self.assertTrue(general.working(s, tid), 'a turn its protocol has open is at work')
@@ -1575,6 +1536,7 @@ def test_an_email_he_said_dont_send_to_stays_in_the_list_where_it_stood():
     rid = s.add_review({'TaskId': tid, 'Kind': 'slot', 'Status': 'pending', 'DraftText': 'Hi Erin, the open house moved to Thursday.',
                         'Deliver': '{"channel": "email", "to": ["erin@northwind.example"], "slot": "s1"}'})
     s._exec("UPDATE review SET Status='rejected', DecidedBy='owner' WHERE ReviewId=?", (rid,))
+    from taskuary import chatlog; chatlog.settled()                     # ...the log's writer has put the card it was told of (macOS read it mid-write)
     cards = [c for x in conversation.items(s, tid)['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])]
     assert [(c['review'], c['status'], c['was']['text']) for c in cards] == [(rid, 'rejected', 'Hi Erin, the open house moved to Thursday.')], cards
 
@@ -1590,8 +1552,12 @@ def test_his_first_line_on_a_report_he_sent_on_carries_its_name():
     s.add_message({'TaskId': tid, 'Channel': 'report', 'SourceName': 'Headcount by site, nightly', 'Subject': 'Headcount - 5 rows', 'BodyText': 'x', 'Status': 'routed'})
     s.add_comment(tid, 'owner', general.USER_TYPE, 'Which site is closest to its cap?')
     s.add_comment(tid, 'owner', general.USER_TYPE, 'And by how much?')
-    lines = [x for x in conversation.items(s, tid)['items'] if x['kind'] == 'line']
-    assert [(x['text'], x.get('came')) for x in lines] == [('Which site is closest to its cap?', 'Headcount by site, nightly'), ('And by how much?', None)], lines
+    # ...THE REPORT, THEN HIS WORDS (the owner, 2026-11-30: "it should have the advisor idea and then what i typed in"): it opens the chat as what
+    # started it, his lines his words alone under it - its name no longer a pill in his bubble, which said it twice
+    xs = conversation.items(s, tid)['items']
+    assert xs[0]['kind'] == 'arrival' and xs[0]['head'] == 'From the report Headcount by site, nightly', xs
+    lines = [x for x in xs if x['kind'] == 'line']
+    assert [(x['text'], x.get('came')) for x in lines] == [('Which site is closest to its cap?', None), ('And by how much?', None)], lines
     t2 = Factory(s).task('From mail'); s.add_comment(t2, 'owner', general.USER_TYPE, 'Reply to her')
     assert all('came' not in x for x in conversation.items(s, t2)['items'])
 
@@ -1636,27 +1602,11 @@ def test_a_routine_run_opens_on_the_routine_and_its_objective():
     assert [x['kind'] for x in xs] == ['arrival', 'turn'], xs
     assert (xs[0]['head'], xs[0]['words']) == ('From the routine Weekly post drafts', 'Draft three posts about this week at Northwind'), xs[0]
     assert not conversation.flow_breaks(got)
-    # ...and a run's chat drawn before this, without it, never has it drawn under what was already there
-    t1 = s.create_task({'Title': 'Weekly post drafts - 2026-11-11 09:00', 'Kind': 'general', 'Status': 'open', 'Source': 'workflow', 'SourceRef': f'workflow:{sid}'}, 'schedule')
-    s.add_comment(t1, 'assistant', general.ASSISTANT_TYPE, 'The drafts of last week.')
-    s._exec("INSERT INTO shown (TaskId, Key, Seq) VALUES (?, 'old', 1)", (t1,))
-    assert [x['kind'] for x in conversation.items(s, t1)['items']] == ['turn']
     # ...and a task his own words began draws his line, never a start row
     t2 = s.create_task({'Title': 'Venues', 'Kind': 'general', 'Status': 'open', 'Source': 'report'}, 'owner')
     s.add_comment(t2, 'owner', general.USER_TYPE, 'Which venue is cheapest?')
     s.add_comment(t2, 'assistant', general.ASSISTANT_TYPE, 'The second one.')
     assert [x['kind'] for x in conversation.items(s, t2)['items']] == ['line', 'turn']
-
-
-def test_his_answer_to_a_permission_request_is_its_card_greyed_where_it_stood():
-    """The owner, 2026-11-17: "the approve card should never go anywhere and just say it was approved ... keep the action cards but gray out
-    if passed" - his Allow on a coding agent's permission request left only "You allowed: ..." in its place. The press carries what it asked
-    and his answer, and the page draws the card it was."""
-    s = MemoryStore()
-    tid = s.create_task({'Title': 'Ship the board', 'Kind': 'coding', 'Status': 'open'}, 'o')
-    s.audit('task', tid, 'permission_answered', 'owner', detail={'pid': 'p1', 'answer': 'allow_once', 'pattern': 'Bash:git push', 'asked': 'Push the merge to deploy'})
-    p = next(x for x in conversation.items(s, tid)['items'] if x['kind'] == 'press')
-    assert p['perm'] == {'asked': 'Push the merge to deploy', 'answer': 'allow_once'}
 
 
 def test_an_act_he_dismissed_stays_its_own_card_with_its_words():
@@ -1669,13 +1619,16 @@ def test_an_act_he_dismissed_stays_its_own_card_with_its_words():
     s = MemoryStore(); tid = Factory(s).task('Comment on the ledger ticket')
     rid = s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'Reason': 'the comment Erin asked for',
                         'DraftText': json.dumps({'action': 'run_tool', 'type': 'jira_comment', 'item': 'NW-12', 'body': 'Fixed in the ledger totals.'})})
+    from taskuary import chatlog; chatlog.settled(); conversation.items(s, tid); chatlog.settled()   # ...drawn while it waited first (macOS CI)
     s._exec("UPDATE review SET Status='rejected', DecidedBy='owner' WHERE ReviewId=?", (rid,))
+    chatlog.settled()
+    from taskuary import chatlog; chatlog.settled()                     # ...the log's writer has put the card it was told of (macOS read it mid-write)
     cards = [c for x in conversation.items(s, tid)['items'] for c in ([x] if x['kind'] == 'card' else x.get('cards') or [])]
     assert [(c['review'], c['status'], 'was' in c) for c in cards] == [(rid, 'rejected', False)], cards
     # ...a step with no card of its own keeps its words under "not sent", as before
     step = s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'Reason': 'r', 'DraftText': json.dumps({'action': 'shell_act', 'command': 'echo hi', 'what': 'say hi'})})
     s._exec("UPDATE review SET Status='rejected', DecidedBy='owner' WHERE ReviewId=?", (step,))
-    assert conversation._card(s.get_review(step))['was'] == {'text': 'say hi'}
+    assert card_drawn(s.get_review(step))['was'] == {'text': 'say hi'}
 
 
 def test_a_tick_is_machinery_on_the_server_as_on_the_page():
@@ -1747,22 +1700,6 @@ def test_an_answer_its_messages_streamed_as_steps_is_drawn_once():
     assert [x.get('text') for x in st] == ['Reading the vendor page first.', None, 'The sign-ups each need a browser.'], 'the working stays; the answer is said once'
 
 
-def test_a_turn_counts_from_its_own_head_not_the_turn_before():
-    """Design round 6, D6 (both walks): he typed while the agent worked; the turn under his 7:25 line read "7:25 AM · working 1m 28s" ten
-    seconds after his Enter - its clock was the CLI turn's, begun at 7:23 above his line. A turn's clock starts where its head does."""
-    from taskuary import conversation, conversation_legacy
-    from taskuary.store import MemoryStore
-    from taskuary.testing import Factory
-    s = MemoryStore(); tid = Factory(s).task('Build the Q3 board pack')
-    ep, a, b = conversation.ep, '2026-11-19 07:23:00', '2026-11-19 07:25:00'
-    out = [{'id': 'l1', 'kind': 'line', 'at': a}, {'id': 't1', 'kind': 'turn', 'at': a, 'started': ep(a) + 0.4, 'ended': ep(a) + 60},
-           {'id': 'l2', 'kind': 'line', 'at': b}, {'id': 't2', 'kind': 'turn', 'at': a, 'started': ep(a) + 0.4, 'ended': None}]
-    conversation_legacy.dated(s, tid, out)
-    assert (out[1]['started'], out[3]['at'], out[3]['started']) == (ep(a) + 0.4, b, ep(b)), out
-    out[3].update(at=a, started=ep(a) + 0.4, ended=ep(b) + 30); conversation_legacy.dated(s, tid, out)          # ...and the same once it is done
-    assert (out[3]['at'], out[3]['started']) == (b, ep(b)), 'ran 30s, never 2m 30s'
-
-
 def test_a_lists_number_is_no_sentence_said_twice():
     """The goal walk, 2026-11-22: a turn's second message opened "1." as its first had; the "1." was cut as said already and the ten results
     drew as one run-on paragraph (Markdown starts no list at "2.")."""
@@ -1787,12 +1724,16 @@ def test_a_turn_whose_cli_is_up_reads_thinking_never_waiting_for_its_agent_to_st
 def test_a_turn_that_stops_starting_is_news_to_a_page_that_asks_if_anything_changed():
     """The owner, 2026-11-22: "Waiting for the agent to start" for 39 s. The page asked every 3 s and was told the chat was the same - its `rev`
     names the log, and the turn's starting is read fresh off its session - so it drew "Waiting" 15 s after its agent was at work."""
-    from taskuary import server
-    starting = {'rev': 'r7', 'items': [{'kind': 'turn', 'state': 'working', 'opening': True}]}
-    held = server._revisioned(starting)['rev']
-    at_work = {'rev': 'r7', 'items': [{'kind': 'turn', 'state': 'working'}]}
-    assert server._revisioned(at_work, held).get('same') is not True
-    assert server._revisioned(starting, held) == {'rev': held, 'same': True}
+    from types import SimpleNamespace
+    from taskuary import chatlog, general
+    s = MemoryStore()
+    tid = s.create_task({'Title': 'Draft the Q3 note', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    ses = SimpleNamespace(trace=[{'type': 'start'}, {'type': 'opening', 'name': 'claude'}], busy=True)
+    with mock.patch.object(general, '_live_of', return_value=ses), mock.patch.object(general, 'session_for', return_value=ses):
+        with mock.patch.object(general, 'cold', return_value=True): starting = chatlog.stamp(s, tid)
+        with mock.patch.object(general, 'cold', return_value=False): at_work = chatlog.stamp(s, tid)
+        with mock.patch.object(general, 'cold', return_value=True): assert chatlog.stamp(s, tid) == starting, 'nothing moved: the same name'
+    assert starting != at_work, 'its CLI came up: a new name, though no row of the log moved'
 
 
 def test_a_result_he_shares_is_never_drawn_as_mail_he_sent():

@@ -14,12 +14,13 @@ surface reads (decide) live here too, at the end.
 
 A sentence is only a checkable fact the card does not show, never one explaining a button ("buttons do the talking", the owner)."""
 import contextlib, contextvars, hashlib, json, re
+from .card import waiting_row
 from datetime import date, datetime, timedelta
 from loguru import logger
 from . import buttons, concierge, words
 
 RULES = words.ADVICE_RULE
-CHASE_DAYS = 3           # a wait past 3 working days is late (waiting_late): its agent is woken to chase (checkback.late), else Chase is lit
+CHASE_DAYS = 3           # a wait past 3 working days is late (waiting_late): its agent is woken to chase (checkback.late)
 # a failure is the fact whatever is lit: its sentence stands on the strip beside it (decide)
 FAILED = frozenset({'failed', 'failed_cause', 'report_failed'})
 EV = '_evidence'         # a fact's own ids (usual.py), carried beside the line's facts and handed on as the decision's evidence
@@ -208,7 +209,10 @@ def state(store, item: dict, verbs: list) -> tuple:
     from . import card
     if tid and (r := card.pending(store, tid, 'acts')):
         h = card.of_review(store, r); return 'action_held', {'what': h['what'], EV: [h['id']]}
-    if lane == 'working' or (tid and _at_work(store, 'task', tid)): return 'working', {}
+    # ...AT WORK BY THE TASK'S ONE READING (taskstate.working): its continue writes no event until the prompt lands, so "the agent stopped and is
+    # waiting on you" stood over an agent already continued (2026-10-13); a row with no task has its lane
+    from . import taskstate
+    if (taskstate.working(store, tid) if tid else lane == 'working'): return 'working', {}
     if kind == 'agent' and (it.get('asking') or lane == 'blocked'): return 'agent_asking', {}
     # ...and a run that ENDED on a question to the owner - a restart cut it off at "go ahead?" - is still asking, not stopped: the finish
     # check read it as stopped work and lit Reply to the sender over the agent's ask (the owner, 2026-11-03)
@@ -230,7 +234,7 @@ def state(store, item: dict, verbs: list) -> tuple:
     if (wb := watch.back(t)) == 'handled': return 'watch_handled', {'who': _name((_inbound(store, it) or [{}])[-1])}
     if wb == 'quiet': return 'watch_quiet', {}
     # ...and ONE STILL WATCHED says what it waits for (watch.line; the owner, 2026-11-25: its row read "<sender> asked 2 hours ago")
-    if watch.watching(t) and not store.waiting_on_owner(t['TaskId']): return 'watching', {'back': (b := watch.back_when(t))[:1].upper() + b[1:]}
+    if watch.watching(t) and not waiting_row(store, t['TaskId']): return 'watching', {'back': (b := watch.back_when(t))[:1].upper() + b[1:]}
     # THE WRITER SAID WHAT IT NEEDS (store.set_review_draft_needs): no failure - the work is an agent's, so Continue the one that worked it,
     # else Send to agent. Its reason is on the card already, so nothing is said (walk 2026-10-29: it lit "New task to fix this")
     if draft_needs(store, it) or reply_unwritten(store, it): return 'needs_agent', {}
@@ -271,16 +275,16 @@ def state(store, item: dict, verbs: list) -> tuple:
         elif waits: return 'agent_done', {'what': '', 'when': ''}
     if kind in ('agentdone', 'wrapup') and lane != 'theirs':
         # ...its reason the newest of what ended it - the agent's last word, or the owner's reply that went - with nothing come in since
-        try: sent = store.sent_reply(task_id=int(tid)) if tid else None
-        except Exception: sent = None
         # ...sent from here, or TYPED OUTSIDE TASKUARY (channels.ingest_own_message: the owner's own line, Direction out): a Teams answer is
-        # as much the reply as a Send here, and with neither counted the wrap card of a task answered in Teams lit nothing
-        try: own = (store._one("SELECT MAX(IFNULL(SentAt,CreatedAt)) AS at FROM message WHERE TaskId=? AND Direction='out'", (int(tid),)) or {}).get('at') if tid else None
-        except Exception: own = None
-        went = max(str((sent or {}).get('DecidedAt') or '')[:19], str(own or '').replace('T', ' ')[:19])
+        # as much the reply as a Send here, and with neither counted the wrap card of a task answered in Teams lit nothing. A reply where it
+        # answered somebody, else his message (taskstate.went - the one fact)
+        from . import taskstate
+        try: w = taskstate.went(store, int(tid)) if tid else {}
+        except Exception: w = {}
+        went = w.get('at') or ''
         work = str(last_word(store, tid) or '')[:19] if tid else ''
         if not tid or not (went or work): return 'agent_done', {'what': '', 'when': ''}
-        if went > work: return 'agent_done', {'what': 'Your reply went', 'when': finished_quiet(store, tid, went)}
+        if went > work: return 'agent_done', {'what': 'Your reply went' if w['reply'] else 'Your message went', 'when': finished_quiet(store, tid, went)}
         return 'agent_done', {'what': 'Finished', 'when': finished_quiet(store, tid, work)}
     # an agent stopped, saved, or paused when Taskuary stopped - its card, or the task's own row in an agent's stopped lane: its work is kept
     if kind == 'agent' or (tid and lane in ('stopped', 'saved')):
@@ -328,7 +332,8 @@ def state(store, item: dict, verbs: list) -> tuple:
         # THE OWNER ALREADY ANSWERED (trust audit A3, 2026-10-28): their own reply went after the sender's newest message, so nobody is
         # waiting - Mark done, as the model's prompt says ("someone is waiting only when they wrote again after it"); Reply lit there
         # offered to say twice what was said
-        if (went := answered(store, it, ins[-1])): return 'answered', {'when': when(went)}
+        went, reply = went_after(store, it, ins[-1])
+        if went: return 'answered', {'what': 'Your reply went' if reply else 'Your message went', 'when': when(went)}
         return 'asked', {'who': _name(ins[-1]), 'ago': ago(ins[-1].get('SentAt') or ins[-1].get('CreatedAt'))}
     if t and (cl := _checklist(t)) and all(c.get('done') for c in cl): return 'done_list', {'n': len(cl)}
     return 'own', {}
@@ -371,19 +376,27 @@ def answered(store, item: dict, last_in: dict):
     """When the owner's own reply - one sent from here (its review) or typed anywhere (an outgoing message) - went after `last_in`, the
     newest such; None when none did. An answer with no words is one too (walk 25, 2026-11-26: Accept on an invite told the calendar, and
     the task read "asked you" on): a card of the task that went, whatever it carried - never an agent's act or a routine's email."""
+    return went_after(store, item, last_in)[0]
+
+
+def went_after(store, item: dict, last_in: dict) -> tuple:
+    """(when, reply) of the newest of his that went after `last_in` - (None, False) where none did. `reply`: it answered a mail of the item (a
+    card's answered mail; his message on a thread something came in on), else it was a message of his own (walk 35: a new email to six
+    customers read "Your reply went"). The same reads as answered always made."""
     tid, mid = item.get('tid'), item.get('mid')
     # ...a task's every card that went, with words or none, in ONE read (sent_reply's receipt is among them): the rail asks this per task
     try: r = None if tid else store.sent_reply(message_id=int(mid)) if mid else None
     except Exception: r = None
-    try: outs = [m for m in _msgs(store, item, 'task' if tid else 'message', tid or mid) if str(m.get('Direction') or 'in') == 'out']
-    except Exception: outs = []
+    try: ms = _msgs(store, item, 'task' if tid else 'message', tid or mid)
+    except Exception: ms = []
+    outs = [m for m in ms if str(m.get('Direction') or 'in') == 'out']
+    convs = {m.get('ConversationId') for m in ms if str(m.get('Direction') or 'in') != 'out' and m.get('Status') not in ('context', 'history')} - {None, ''}
     last = _dt(last_in.get('SentAt') or last_in.get('CreatedAt'))
-    try: took = store._rows("SELECT DecidedAt, CreatedAt FROM review WHERE TaskId=? AND (DeliveryState='sent' OR (DeliveryState IS NULL AND Status IN"
-                            " ('approved','edited','sent'))) AND Kind NOT IN ('action','slot')", (int(tid),)) if tid else []
+    try: took = store.sent_replies(task_id=int(tid), words=False) if tid else []
     except Exception: took = []
-    ats = [_dt((x or {}).get('DecidedAt') or (x or {}).get('CreatedAt')) for x in (r, *took)] + [_dt(m.get('SentAt') or m.get('CreatedAt')) for m in outs]
-    went = [a for a in ats if a and last and a > last]
-    return max(went) if went else None
+    xs = [(_dt(x.get('DecidedAt') or x.get('CreatedAt')), bool(x.get('MessageId') or x.get('AnswersMid'))) for x in (r, *took) if x] +          [(_dt(m.get('SentAt') or m.get('CreatedAt')), m.get('ConversationId') in convs) for m in outs]
+    went = [x for x in xs if x[0] and last and x[0] > last]
+    return max(went, key=lambda x: x[0]) if went else (None, False)
 
 
 def slipped(store, item: dict, t: dict) -> tuple:
@@ -456,7 +469,7 @@ def _recommended(store, it: dict, verbs: list | None, f: dict | None, unlit: boo
     pick = lambda *vs: next((v for v in vs if v in on), None)
     if st in QUIET or st in FAILED: v = None              # ...what failed is never sent again as it stood
     elif st == 'action_held': v = None if unconnected(store, it) else pick('approve', 'send_close')
-    elif st == 'draft_ready' or ((w := store.waiting_on_owner(int(tid)) if tid else None) and (w.get('FinalText') or w.get('DraftText'))):
+    elif st == 'draft_ready' or ((w := waiting_row(store, int(tid)) if tid else None) and (w.get('FinalText') or w.get('DraftText'))):
         v = None if unconnected(store, it) else pick('send_close', 'approve')
     elif tid and (said := agent_word(store, tid)) is not None: v, why = (pick('close'), NOTHING_LEFT) if said == 'nothing_left' else (None, why)
     # ...an agent that writes no summary (a coding agent's terminal) says it by ending its work: its own last word, never the owner's reply
@@ -490,39 +503,6 @@ def recommended_task(store, tid, known: dict = None) -> dict | None:
         return recommended(store, item, verbs, unlit=True)
 
 
-def chase_thread(store, item: dict) -> dict | None:
-    """WHERE A CHASE GOES for a wait the rule calls late but no follow-up ledger slipped (the 'theirs' lane past CHASE_DAYS working
-    days, a goal step past its day): {tid, who, mid} - the task the wait is on (the goal's late step, not the goal), the address it
-    waits on, and their newest mail on it to answer (mid None: the chase is a new message to them from the task). None when nobody's
-    address is known: a Chase with nobody to write to is a button that can only be refused (the dead-end sweep, 2026-10-23), so it is
-    not lit. The slipped lane keeps its own road (server task.chase)."""
-    it = item or {}
-    tid = it.get('tid')
-    t = store.get_task(int(tid)) if tid else None
-    if not t: return None
-    if str(it.get('kind') or '').startswith('goal') or is_goal(t):
-        today, best = date.today(), None
-        for x in store.goal_steps(int(t['TaskId'])):
-            c = x.get('child') or {}
-            try: late = (today - date.fromisoformat(str(c.get('DueAt') or '')[:10])).days
-            except ValueError: continue
-            if not x['done'] and c.get('TaskId') and late > 0 and (not best or late > best[1]): best = (c, late)
-        if not best: return None
-        t = best[0]
-    tid = int(t['TaskId'])
-    held = next((str(x).split(':', 1)[-1] for x in (t.get('WaitingOn'), t.get('Assignee')) if '@' in str(x or '')), '').strip().lower()
-    me = str(store.get_setting('owner_email') or '').strip().lower()
-    # ...from somebody who reads a reply (wrapup.reads_replies, the stress round 2026-11-10): a signing service's "viewed" or a list's digest
-    # filed on the task since was the newest mail, and Chase named the machine
-    from .wrapup import reads_replies
-    m = next((x for x in store._rows("SELECT MessageId, FromEmail, Channel, SenderClass, Status FROM message WHERE TaskId=? AND IFNULL(Direction,'in')<>'out' "
-                                     "AND Status!='context' AND IFNULL(FromEmail,'')<>'' AND lower(FromEmail)<>? AND (?='' OR lower(FromEmail)=?) "
-                                     'ORDER BY IFNULL(SentAt,CreatedAt) DESC LIMIT 50', (tid, me, held, held)) if reads_replies(x)), None)
-    who = str((m or {}).get('FromEmail') or held or '').lower()
-    return {'tid': tid, 'who': who, 'mid': int(m['MessageId']) if m else None} if '@' in who else None
-
-
-
 def _plain_why(*said, default: str = 'it stopped without saying why') -> str:
     """The first reason that is the owner's words: a raw refusal ("needs a repository first - working directory ...") is ours, said
     on the card's own failure box where its fix is - the line says what failed in plain words, or nothing it cannot say plainly."""
@@ -537,16 +517,10 @@ def quiet_watch(store, item: dict) -> bool:
 
 
 def adds(store, item: dict) -> list:
-    """The verbs the row draws only when they are its lit move: Chase on every waiting lane and goal with somebody to write to (the
-    design's "Chase (offered on every waiting lane)" and "(added to goals)") - lit once the wait is late (LATE) and no agent was woken to
-    chase it; Let it go on a watch back after a quiet week. The task's row draws a lit Chase (TaskPage's `chase` verb); the phone already
-    carries it on the slipped lane."""
+    """The verbs the row draws only when they are its move: Let it go on a watch back after a quiet week. A late wait lights nothing here:
+    it wakes the task's agent (checkback.late), which raises the nudge as its card (the owner, 2026-11-27)."""
     it = item or {}
-    lane, kind = it.get('lane'), str(it.get('kind') or '')
-    if it.get('tid') and quiet_watch(store, it): return (['chase'] if chase_thread(store, it) else []) + ['let_go']
-    if lane not in ('theirs', 'forgotten') and not kind.startswith('goal'): return []
-    try: return ['chase'] if lane == 'forgotten' or chase_thread(store, it) else []
-    except Exception: return []
+    return ['let_go'] if it.get('tid') and quiet_watch(store, it) else []
 
 
 # ── THE ROW'S REAL BUTTONS AND THE ONE DECISION EVERY SURFACE READS (moved from advisor.py, 2026-11-15) ──────────────────────────────────
@@ -602,8 +576,8 @@ def _acted(store, target_kind, target_id) -> str:
     """What the owner's acts left on the target: each draft - there or not, how it was decided, whether it went - and the newest
     operation that ran on it, done, failed or declined (a chat's proposed operation still waiting for its yes is no act yet - but a step
     held for the owner's Approve is a pending review, so it is in the reviews read here, and the revision moves when one lands: the
-    2026-11-02 audit). DeliveryState alone skipped every NULL, so a reply sent with no delivery receipt (Status approved, DeliveryState
-    NULL) changed nothing it saw."""
+    2026-11-02 audit). A send's receipt alone skipped every row without one, so a reply sent with no delivery receipt changed nothing it
+    saw (store.reviews_revision reads them all)."""
     col = 'TaskId' if target_kind == 'task' else 'MessageId'
     if target_kind == 'idea':                         # an idea carries no draft; its acts are its own operations
         op = store._one("SELECT OpId, Status FROM operation WHERE TargetKind='idea' AND TargetId=? AND Status<>'proposed' ORDER BY rowid DESC LIMIT 1", (int(target_id),)) or {}
@@ -611,8 +585,7 @@ def _acted(store, target_kind, target_id) -> str:
     # ...and whether its draft could not be written: a Reply whose draft failed left the line it was judged before standing (2026-10-19)
     # ...and THE DRAFT'S OWN WORDS: a redraft keeps its review, so "Redraft: it promises an invite" stood over the redraft that had
     # already dropped the promise - the draft was never read again (walk 2026-10-29). The revision is hashed, so the text costs nothing
-    rv = store._one(f"SELECT GROUP_CONCAT(ReviewId || ':' || IFNULL(Status,'') || ':' || IFNULL(DeliveryState,'') || ':' || (IFNULL(DraftError,'')<>'') || (IFNULL(DraftNeeds,'')<>'')"
-                    f" || ':' || IFNULL(FinalText, IFNULL(DraftText,'')), ',') AS d FROM (SELECT * FROM review WHERE {col}=? ORDER BY ReviewId)", (int(target_id),)) or {}
+    rv = {'d': store.reviews_revision(col, int(target_id))}
     op = store._one("SELECT OpId, Status FROM operation WHERE TargetKind=? AND TargetId=? AND Status<>'proposed' ORDER BY rowid DESC LIMIT 1",
                     (target_kind, int(target_id))) or {}
     return f"{rv.get('d') or ''}/{op.get('OpId') or ''}:{op.get('Status') or ''}"
@@ -693,7 +666,7 @@ def _msgs(store, item, target_kind, target_id) -> list:
 def _draft(store, item, target_kind, target_id):
     """The draft waiting for the owner's yes on this item, or None."""
     r = store.get_review(int(item['rid'])) if item.get('rid') else None
-    if not r and target_kind == 'task': r = store.waiting_on_owner(int(target_id))
+    if not r and target_kind == 'task': r = waiting_row(store, int(target_id))
     if not r and target_kind == 'message': r = store._one("SELECT * FROM review WHERE MessageId=? AND Status='pending' ORDER BY ReviewId DESC LIMIT 1", (int(target_id),))
     return r if r and r.get('Status') in ('pending', 'held') and (r.get('FinalText') or r.get('DraftText')) else None
 
@@ -748,12 +721,13 @@ def failure(store, item: dict) -> dict | None:
         from .failures import classify
         c = classify(str(r['DraftError']))
         return {'what': 'the reply could not be drafted', 'why': c['sentence'], 'fix': ok(c['fix']), 'unknown': False, 'kind': 'draft'}
-    if r.get('DeliveryState') in ('failed', 'unknown'):
+    from .card import delivery
+    if (d := delivery(r)) in ('failed', 'unknown'):
         try: env = json.loads(r.get('Deliver') or '{}') or {}
         except (TypeError, ValueError): env = {}
         why = re.sub(r'^Not sent:\s*', '', str(r.get('Reason') or '')).rstrip('.')
-        return {'what': 'the reply was not sent' if r['DeliveryState'] == 'failed' else 'the reply may not have gone',
-                'why': why, 'fix': ok(env.get('fix')) if isinstance(env, dict) else None, 'unknown': r['DeliveryState'] == 'unknown', 'kind': 'send'}
+        return {'what': 'the reply was not sent' if d == 'failed' else 'the reply may not have gone',
+                'why': why, 'fix': ok(env.get('fix')) if isinstance(env, dict) else None, 'unknown': d == 'unknown', 'kind': 'send'}
     # ...and a report's card or a connection's row has no task: its failure lives on the report or the connector (failures.standing)
     from . import failures
     if (on := failures.target_of(item)) and (f := failures.standing(store, *on)): return f
@@ -814,7 +788,8 @@ def delivery_fix(store, item: dict) -> dict | None:
     r = (store.get_review(int(item['rid'])) if item.get('rid') else None) or {}
     try: env = json.loads(r.get('Deliver') or '{}') or {}
     except (TypeError, ValueError): env = {}
-    if isinstance(env, dict) and (r.get('DeliveryState') or env.get('delivery')) == 'failed' and ok(env.get('fix')): return ok(env['fix'])
+    from .card import delivery
+    if isinstance(env, dict) and (delivery(r) or env.get('delivery')) == 'failed' and ok(env.get('fix')): return ok(env['fix'])
     try: ops = store.operations_for(item.get('tid'), [item['mid']] if item.get('mid') else [])
     except Exception: ops = []
     last = ops[-1] if ops else {}
@@ -836,7 +811,7 @@ def offered(store, item: dict, known: dict = None) -> list:
     THE BUTTONS THE ROW ACTUALLY DRAWS (the design, phase A, 2026-10-23): the verbs came from chips_for while the row drew row_buttons -
     why Review changes, Chase and Accept could never be lit, and why "Not ours" was picked on a task whose row has no Not ours. Only
     the row's moves count: its pickers (who does it, priority, assignee, the code's place), Attach and Close with a note set a field or
-    add to a move, and are never the move. Chase joins on a wait with somebody to write to (rulebook.adds); Next is added by the callers."""
+    add to a move, and are never the move. Let it go joins on a quiet watch (rulebook.adds); Next is added by the callers."""
     verbs = [buttons.chip(b['verb']) | {'label': b['label']} for b in concierge.row_buttons(store, item, known) if b['verb'] not in NOT_MOVES]
     # ...in the item's own order (its vocabulary, chips_for - a draft's Send first), the row's other moves after it
     first = [c['verb'] for c in concierge.chips_for(store, item)]
@@ -870,18 +845,8 @@ def offered(store, item: dict, known: dict = None) -> list:
 
 
 
-def _at_work(store, target_kind: str, target_id) -> bool:
-    """An agent at work on the task is nothing for the owner to do. Its continue writes no event the revision sees until the
-    prompt lands, so "the agent stopped and is waiting on you" stood over an agent already continued (the owner, 2026-10-13)."""
-    if target_kind != 'task': return False
-    from . import workerstate
-    try: return workerstate.status(store, int(target_id)).get('state') == 'working'
-    except Exception: return False
-
-
-
 def _label(verbs: list, verb: str, item: dict) -> str:
-    if verb == 'next': return buttons.label('next', 'batch') if (item or {}).get('kind') == 'fyis' else buttons.label('next')
+    if verb == 'next': return buttons.label('next', 'batch') if concierge.all_read(item) else buttons.label('next')
     return next((v['label'] for v in verbs if v['verb'] == verb), None) or buttons.label(verb) or verb
 def decide(store, key: str) -> dict:
     """The one filled button of the item keyed `key`, in the shape every surface reads: {key, state, verb, label, line, by, revision, ...};
@@ -919,7 +884,7 @@ def _agent_ready(store, item: dict) -> str:
 def unconnected(store, item: dict) -> bool:
     "Whether the card waiting on the item says Connect <X> instead of its Send."
     from . import outbound
-    r = (store.get_review(int(item['rid'])) if item.get('rid') else None) or (store.waiting_on_owner(int(item['tid'])) if item.get('tid') else None)
+    r = (store.get_review(int(item['rid'])) if item.get('rid') else None) or (waiting_row(store, int(item['tid'])) if item.get('tid') else None)
     return bool(r) and r.get('Status') == 'pending' and bool(outbound.review_connect(store, r))
 
 

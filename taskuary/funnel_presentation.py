@@ -89,6 +89,69 @@ def display_revision(payload: dict) -> str:
     return _digest({"schema": _PILE_SCHEMA, "payload": stable})
 
 
+# A RAIL READ SAYS ONLY WHAT MOVED (speed A1, the owner's GO 2026-11-29): every press and every 5-minute read sent the whole rail - ~1 MB on a
+# full home - for a press that moved one row. Each rail as sent is kept by its display_revision; a page that names the one it holds (`since`)
+# is answered with what differs from it, which it applies to what it holds (website/src/funnelPile.js applyRail). The rail is still built
+# whole, by its one road - this only says it shorter. A revision not kept (a restart, another tab's many reads) is answered whole.
+# ...AND A TASK'S CHAT THE SAME WAY (chatlog.stamp; the judge, round 3: a changed poll sent the whole chat): its rows by `id`, applied by the
+# page's one applySince
+KEEP = 8                                    # rails kept a store: two tabs, each with a read in flight, and room
+SPACES = 64                                 # the chats kept a store, the newest read: one per task a page has open
+_SENT = weakref.WeakKeyDictionary()         # store -> {'rail' | ('chat', tid): {its revision: what was sent}, oldest first}
+_SENT_LOCK = threading.Lock()
+
+
+def _keyed(old: list, new: list, key) -> dict | None:
+    """`new` said against `old`: the rows whose content differs, by key, and - only where the keys moved - their order, as runs of old
+    positions [start, n] with a key alone where a row is new or moved. None when a key is missing or repeated: that list goes whole."""
+    ok, nk = [key(o) for o in old], [key(o) for o in new]
+    if None in ok or None in nk or len(set(ok)) < len(ok) or len(set(nk)) < len(nk): return None
+    at, was = {k: i for i, k in enumerate(ok)}, dict(zip(ok, old))
+    out = {'rows': {k: o for k, o in zip(nk, new) if k not in was or was[k] != o}}
+    if ok == nk: return out
+    order = []
+    for k in nk:
+        i = at.get(k)
+        if i is None: order.append(k)
+        elif order and isinstance(order[-1], list) and sum(order[-1]) == i: order[-1][1] += 1
+        else: order.append([i, 1])
+    return {**out, 'order': order}
+
+
+def _row_key(o): return o.get('key') if isinstance(o, dict) else None
+def _tail_key(o): return o[0] if isinstance(o, list) and o else None
+_MISSING = object()
+
+
+def since(store, rail: dict, rev: str | None = None, space='rail', field='display_revision', key=None, transient=None) -> dict:
+    """The rail as sent to a page holding `rev`: whole when it holds none this store kept; else {'since': rev, 'same': <nothing moved>,
+    'set': fields that differ, 'drop': fields gone, 'items' / 'tail': rows that differ (_keyed)}. `rail` is kept for the next read.
+    A task's chat is said the same way: `space` ('chat', tid), named by `field` 'rev', its rows by `key` (their id)."""
+    now, key, transient = rail.get(field), key or _row_key, _TRANSIENT_PILE_FIELDS if transient is None else transient
+    if not now: return rail
+    with _SENT_LOCK:
+        books = _SENT.setdefault(store, {})
+        book = books.pop(space, None) or {}; books[space] = book
+        for k in [k for k in books if k != 'rail'][:-SPACES]: books.pop(k, None)
+        base = book.get(rev) if rev else None
+        book.pop(now, None); book[now] = rail
+        for k in list(book)[:-KEEP]: book.pop(k, None)
+    if base is None: return rail
+    out, put = {'since': rev, field: now, 'same': rev == now}, {}
+    for k, v in rail.items():
+        # ...the read's own stamps always: the page's copy of a revision may be an earlier read of it than the one kept here
+        if k in transient or k == field:
+            if k != field: put[k] = v
+            continue
+        # ...and the same revision is the same rows and words (display_revision)
+        if out['same'] or (b := base.get(k, _MISSING)) == v: continue
+        if k == 'items' and isinstance(b, list) and isinstance(v, list) and (d := _keyed(b, v, key)) is not None: out['items'] = d
+        elif (k == 'fyi_tail' and isinstance(b, dict) and isinstance(v, dict) and {**b, 'rows': None} == {**v, 'rows': None}
+              and (d := _keyed(b.get('rows') or [], v.get('rows') or [], _tail_key)) is not None): out['tail'] = d
+        else: put[k] = v
+    return {**out, 'set': put, 'drop': sorted(k for k in {*base, *transient} if k not in rail)}
+
+
 def _ids(item: dict) -> dict[str, set]:
     ids = {"message": set(), "task": set(), "review": set(), "idea": set()}
     for value in [item, *(item.get("items") or [])]:
@@ -469,7 +532,6 @@ def present(store, payload: dict) -> dict:
 # phone and the lane's word on the desk. Each card now carries `shows` - {who, state, move} - and both surfaces read it.
 # Every word is a pure function of the card, so its stamp (item_revision) stays one too: no clock in it. When a row
 # comes back (back_in) is the exception - it counts down, so it is worked out where it is drawn.
-_LANE_WORDS = {k: l['word'] for k, l in lanes.LANE.items()}
 _AGENT_LANES = {'blocked', 'stopped', 'saved', 'queued', 'working', 'broken', 'unjudged'}
 # A SERVICE'S MAIL names the service, not the display name it borrowed: GitHub sends a failed run from notifications@github.com
 # under the name of whoever pushed - the owner - so the FYI band read the owner's own first name (2026-10-13)
@@ -512,9 +574,9 @@ def state_of(i: dict) -> str:
     # ...and so does a finished run's row (processing_unread), its line "the assistant finished" - the pill said "on you" over it (2026-11-08)
     if i.get('kind') == 'agentdone' or (i.get('finished') and i.get('lane') == 'yours' and not i.get('chat_done')): return lanes.word('agentdone')
 
-    # ...and a chat task's waiting move says "agent ready for you" (funnel.lane_word), as its rail row does
-    word = (lanes.word('chat_done') if i.get('chat_done') else lanes.word('chat_ready') if i.get('chat') and i.get('lane') in ('blocked', 'approve')
-            else _LANE_WORDS.get(str(i.get('lane') or ''))) or _LANE_WORDS['fyi']
+    # ...and its task's own word (State), a chat task's waiting move "agent ready for you" - the row's one word (funnel.lane_word)
+    from .funnel import lane_word
+    word = lane_word(i) or lanes.word('fyi')
     return 'wants a yes' if i.get('lane') == 'approve' and i.get('kind') == 'action' and not i.get('closeout') and not i.get('chat') else word
 
 

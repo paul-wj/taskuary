@@ -1,8 +1,11 @@
 // ONE CARD FOR A BULK JOB (taskuary/bulkcard.py; the owner, 2026-11-16: "For a job that is a bulk process you should be able to review a few of
 // them and then send them all out ... On the bulk version, the send should show a progress bar in the action card"). The reading of it, kept
 // apart from BulkCard.jsx so it is tested alone: a row in a line, the press's words, where the run stands.
+import { handed, rowState, running } from "./cardView.js";
+export { rowState, running };
 import { actionFor } from "./actionCard.js";
 import { proposalFrom } from "./reviewProposal.js";
+import { drawnEnvelope } from "./replyDelivery.js";
 import { plural } from "./timeWords.js";
 
 const env = (r) => { try { return JSON.parse(r?.Deliver || "{}") || {}; } catch { return {}; } };
@@ -18,6 +21,8 @@ export const rowOf = (r) => {
   // ...an act that names nobody goes to its system, by the name its card has (a post: "LinkedIn") - never the tool's own id
   return { id: r.ReviewId, target: target || actionFor(p.type)?.title || p.type || p.action || "", line: one(p.title || p.comment || p.body || p.text || p.what || r.Reason), flags: [] };
 };
+// a row as the card drew it, sent with the one press (taskuary/bulkcard.unlike_drawn): what one card's press sends as `shown`, and its words
+export const drawnRow = (r) => (r.Kind === "action" ? { card: proposalFrom(r) } : { card: drawnEnvelope(r), text: r.DraftText ?? "" });
 // the press, by the act's own words: "Send 24 emails", "Close 37 issues" (a catalogue press of verb and noun), else "Approve all 5"
 export const pressOf = (rows, n) => {
   const r = rows[0] || {};
@@ -33,18 +38,6 @@ export const countOf = (rows) => {
   const act = actionFor(proposalFrom(r)?.type), rest = (act?.press || "").split(" ").slice(1);
   return plural(n, rest.length === 1 ? rest[0] : act?.kind === "post" ? "post" : "step");
 };
-const SET_ASIDE = "set aside when you moved on";
-// where each row stands: done, failed (its error), left out, set aside as the chat moved on, or waiting
-export const rowState = (r, run) => {
-  const said = run?.rows?.[String(r.ReviewId)];
-  if (said === "ok" || ["approved", "edited", "sent"].includes(r.Status)) return { done: true };
-  if (said === "left") return { left: true };
-  // ...a send that did not go still waits on the card (bulkcard.summary): once the run is over, ticked for the next press, its error beside it
-  if (said) return r.Status === "pending" && !running(run) ? { waiting: true, failed: said } : { failed: said };
-  if (r.Status === "superseded" && r.DecideNote === SET_ASIDE) return { aside: true };
-  if (r.Status === "superseded" && r.ActError) return { failed: r.ActError };
-  return r.Status === "pending" ? { waiting: true } : { left: true };
-};
 // ...WHICH ROWS STAND OPEN in their own card: the first few, to review, and any he opened - never one he shut (`open`: ids he opened, a shut one
 // its negative). WAITING, AT WORK OR SETTLED ALIKE (the owner, 2026-11-26: "cards or anything generated on chat never go away"): a row he
 // pressed or dismissed in its own card stays open there, saying what came of it, and the ones open stay open through the run - they folded to
@@ -52,13 +45,18 @@ export const rowState = (r, run) => {
 export const rowOpens = (id, i, { open, sample = 2 }) => open.has(id) || (i < sample && !open.has(-id));
 // ...AND A SET UNDER TABS (taskuary/cardqueue.py sets - each of its rows carries its tab's name, `Tab`): [{key, name, done, no, front}] in the
 // order they were raised, the first that waits in front - null for the list card. `step`: the step held on one tab's browser road
-// (chatlog.advance, its `card` the tab's review) - that tab waits for his press again, however it read before
+// (chatlog.advance, its `card` the tab's review) - that tab waits for his press again, however it read before. And one his press HANDED to its
+// agent for the site is not done until it went (cardqueue.handed, as the server's `sets` reads it): the card stays on it till then
 export const tabsOf = (rows, run, step = null) => {
   if (!(rows || []).length || !rows.every((r) => r.Tab)) return null;
-  const st = rows.map((r) => (step && step.card === r.ReviewId ? { waiting: true } : rowState(r, run))), front = st.findIndex((s) => s.waiting);
-  return rows.map((r, i) => ({ key: String(r.ReviewId), name: r.Tab, done: !st[i].waiting, front: i === front, ...(st[i].waiting || st[i].done ? {} : { no: true }) }));
+  const st = rows.map((r) => ((step && step.card === r.ReviewId) || handed(r) ? { waiting: true } : rowState(r, run))), w = st.findIndex((s) => s.waiting);
+  // ...and one that is over shows the tab its last press settled (round-3 walk, F4: after a reload it showed the last in the row instead)
+  // ...when it went up, for a post handed for the site (cardqueue.went_up: its result's `at`), else his press
+  const at = (r) => { try { return String(JSON.parse(r.FinalText || "{}")?.result?.at || r.DecidedAt || ""); } catch { return String(r.DecidedAt || ""); } };
+  const front = w >= 0 ? w : rows.reduce((b, r, i) => (at(r) >= at(rows[b]) ? i : b), 0);
+  return rows.map((r, i) => ({ key: String(r.ReviewId), name: r.Tab, done: !st[i].waiting, front: i === front, ...(st[i].waiting || st[i].done ? {} : { no: true }),
+    ...(st[i].failed && !st[i].waiting ? { failed: true } : {}) }));
 };
-export const running = (run) => ["running", "cancelling"].includes(run?.state);
 // the bar: what of this run is over, of its total
 export const progress = (run) => (run?.total ? Math.round((100 * ((run.done || 0) + (run.failed || 0) + (run.left || 0))) / run.total) : 0);
 // HOW TALL ITS ROWS STAND before they scroll in their own box: a long list of lines stays a short one; with a row OPEN to review, most of the

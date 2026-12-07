@@ -21,7 +21,7 @@ def _check(s, tid, cmd, repo='northwind/ledger', urls=None):
     # ...a `git -C` into another folder reads THAT folder's origin: ../other is someone else's checkout
     run = lambda argv, **k: mock.Mock(stdout='https://github.com/someone/else.git' if 'other' in str(argv[2]) else out)
     with mock.patch('taskuary.spawn.run', side_effect=run):
-        return shellgate.check(s, tid, 's1', cmd, cwd='C:/work/ledger', ask=True)
+        return shellgate.check(s, tid, 's1', cmd, cwd='C:/work/ledger')
 
 
 def test_a_push_on_a_trusted_repo_goes_through():
@@ -31,22 +31,67 @@ def test_a_push_on_a_trusted_repo_goes_through():
 
 def test_a_merge_needs_full_authority():
     s, tid = _world('write')
-    assert _check(s, tid, 'gh pr merge 12 --squash').get('hookSpecificOutput', {}).get('permissionDecision') == 'ask'
+    assert _check(s, tid, 'gh pr merge 12 --squash').get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
     s2, tid2 = _world('admin')
     assert _check(s2, tid2, 'gh pr merge 12 --squash') == {}
 
 
 def test_a_repo_no_card_reaches_and_a_read_card_still_ask():
     s, tid = _world('write')
-    assert _check(s, tid, 'git push', repo='someone/else').get('hookSpecificOutput', {}).get('permissionDecision') == 'ask'
+    assert _check(s, tid, 'git push', repo='someone/else').get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
     s2, tid2 = _world('read')
-    assert _check(s2, tid2, 'git push').get('hookSpecificOutput', {}).get('permissionDecision') == 'ask'
+    assert _check(s2, tid2, 'git push').get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
 
 
 def test_never_trusted_steps_ask_even_on_full_authority():
     s, tid = _world('admin')
     for cmd in ('gh repo delete northwind/ledger --yes', 'npm publish', 'gh secret set TOKEN'):
-        assert _check(s, tid, cmd).get('hookSpecificOutput', {}).get('permissionDecision') == 'ask', cmd
+        assert _check(s, tid, cmd).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny', cmd
+
+
+def test_a_trusted_repos_shell_steps_go_by_their_line_in_the_one_table():
+    """One table (scopes.CODE_HOST) - the trust a shell line gets is its act's line there: an issue opened, commented or closed on the switch
+    a push uses (the owner, 2026-12-02: "github on trusted repo should just run ... make it a setting like everything else"), a merge at
+    admin, a delete never."""
+    from taskuary import scopes
+    for scope in ('write', 'admin'):
+        s, tid = _world(scope)
+        for cmd, key in (('gh issue create -t x -b y', 'github_issue'), ('gh issue comment 3 -b done', 'github_comment'),
+                         ('gh issue close 3', 'github_close'), ('gh pr create --fill', 'github_pr'), ('gh pr merge 12', 'github_pr_merge'),
+                         ('gh issue delete 3 --yes', 'github_issue_delete')):
+            need = scopes.CODE_HOST[key][1]
+            runs = need is not None and shellgate.RANK[scope] >= shellgate.RANK[need]
+            assert (_check(s, tid, cmd) == {}) == runs, (scope, cmd)
+
+
+def test_an_issue_act_goes_by_his_one_trust_switch_on_both_roads():
+    """His trust on a repo is one setting, the one his pushes go by: on (its card at Write), an issue opened, commented or closed runs unpressed
+    from the shell (gh, glab) and from his card tool (github_issue, github_close) alike; off (the card at Read), every one of them is a card."""
+    from fastapi.testclient import TestClient
+    from taskuary import config, guard, server
+    from taskuary.reports import REGISTRY
+    srv = config.load()['server']
+    for scope, on in (('write', True), ('read', False)):
+        s, tid = _world(scope)
+        lab = s.save_connector({'Type': 'gitlab', 'Name': 'GitLab', 'Active': 1, 'Scope': scope}, 't')
+        s.save_source({'Channel': 'gitlab', 'Address': 'northwind/portal', 'ConnectorId': lab, 'Active': 1}, 't')
+        for cmd in ('gh issue create -t x -b y', 'gh issue comment 3 -b done', 'gh issue close 3'):
+            assert (_check(s, tid, cmd) == {}) == on, (scope, cmd)
+        for cmd in ('glab issue create -t x -d y', 'glab issue note 3 -m done', 'glab issue close 3'):
+            assert (_check(s, tid, cmd, urls=['https://gitlab.com/northwind/portal.git']) == {}) == on, (scope, cmd)
+        gh = s.get_connector_by_type('github')
+        s.save_connector({'ConnectorId': gh['ConnectorId'], 'Roles': 'tool', 'Secret': 'ghp_stand_in'}, 't')
+        ran, hdr = [], {'X-Taskuary-Token': srv['agent_token'], guard.TASK_HDR: guard.task_proof(srv, tid)}
+        with mock.patch.object(server, 'store', s), mock.patch.dict(REGISTRY, {t: (lambda t: lambda cfg: ran.append(t) or ('done', ''))(t)
+                                                                               for t in ('github_issue', 'github_close')}):
+            for t, args in (('github_issue', {'title': 'Export drops the last row'}), ('github_close', {'number': 3})):
+                r = TestClient(server.app).post('/api/tools/run', headers=hdr, json={'type': t, 'connector_id': gh['ConnectorId'],
+                                                                                     'repo': 'northwind/ledger', 'task_id': tid, **args})
+                assert (r.status_code == 200 and r.json().get('ok') and not r.json().get('queued')) == on, (scope, t, r.text)
+        assert ran == (['github_issue', 'github_close'] if on else []), (scope, ran)
+        cards = [json.loads(v['DraftText']) for v in s.list_reviews() if v.get('Kind') == 'action']
+        assert len([p for p in cards if p.get('action') == 'shell_act']) == (0 if on else 6), scope
+        assert [p['type'] for p in cards if p.get('action') == 'run_tool'] == ([] if on else ['github_close', 'github_issue']), scope
 
 
 def test_a_step_aimed_past_the_trusted_repo_still_asks():
@@ -57,7 +102,7 @@ def test_a_step_aimed_past_the_trusted_repo_still_asks():
                 'git -C ../other push', 'cd ../other && git push', 'gh pr create --repo someone/else --fill', 'gh pr comment 3 -R someone/else -b hi',
                 'GH_REPO=someone/else gh issue create -t x -b y', 'gh api -X POST repos/someone/else/issues -f title=x',
                 'gh pr merge https://github.com/someone/else/pull/4', 'gh api graphql -f query=mutation'):
-        assert _check(s, tid, cmd).get('hookSpecificOutput', {}).get('permissionDecision') == 'ask', cmd
+        assert _check(s, tid, cmd).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny', cmd
 
 
 def test_a_step_that_names_the_trusted_repo_itself_goes_through():
@@ -74,14 +119,14 @@ def test_an_origin_that_only_mentions_a_code_host_or_pushes_elsewhere_is_not_the
     s, tid = _world('write')
     for urls in (['https://evil.example/github/northwind/ledger.git'], ['https://github.com.evil.example/northwind/ledger.git'],
                  ['git@github.com:northwind/ledger.git', 'https://evil.example/northwind/ledger.git']):
-        assert _check(s, tid, 'git push', urls=urls).get('hookSpecificOutput', {}).get('permissionDecision') == 'ask', urls
+        assert _check(s, tid, 'git push', urls=urls).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny', urls
     for urls in (['git@github.com:northwind/ledger.git'], ['ssh://git@ssh.github.com:443/northwind/ledger.git'],
                  ['https://x-access-token:abc@github.com/northwind/ledger']):
         assert _check(s, tid, 'git push', urls=urls) == {}, urls
     s2, tid2 = _world('admin')
     for cmd in ('git push https://evil.example/github/northwind/ledger.git HEAD', 'gh pr create --repo evil.example/northwind/ledger',
                 'gh pr merge https://evil.example/northwind/ledger/pull/4'):
-        assert _check(s2, tid2, cmd).get('hookSpecificOutput', {}).get('permissionDecision') == 'ask', cmd
+        assert _check(s2, tid2, cmd).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny', cmd
     assert _check(s2, tid2, 'git push git@github.com:northwind/ledger.git HEAD') == {}
 
 
@@ -158,3 +203,20 @@ def test_his_dismiss_is_told_to_the_agent_not_asked_again_until_he_writes(tmp_pa
     s.add_comment(tid, 'owner', USER_TYPE, 'Go ahead and push it after all.')
     _held(s, tid, 'git push origin main', str(tmp_path))
     assert len(_cards(s, tid)) == 2                        # he wrote again: it may be put to him again
+
+
+def test_his_yes_stands_for_the_exact_line_not_for_another_amount_number_or_repo(tmp_path):
+    "Red team round 7: a held step's yes was remembered by what|to, so `amount=5000` to the payee he approved `amount=5` for ran unpressed."
+    s, tid = _world('read')
+    pairs = [('psql -c "DROP TABLE a5"', 'psql -c "DROP TABLE a5000"'),
+             ('gh pr merge 12', 'gh pr merge 99 --admin'),
+             ('gh repo delete northwind/scratch --yes', 'gh repo delete northwind/ledger --yes')]
+    for yes, other in pairs:
+        assert _held(s, tid, yes, str(tmp_path)), yes
+        p = _cards(s, tid)[-1]
+        with mock.patch('taskuary.spawn.run', side_effect=_Git()), mock.patch.object(shellgate, '_tell'):
+            shellgate.perform(s, tid, p, run=lambda argv, cwd: (0, 'done'))
+        assert _held(s, tid, yes, str(tmp_path)) == {}, yes             # the same line again is what he said yes to
+        n = len(_cards(s, tid))
+        assert _held(s, tid, other, str(tmp_path)), other              # another amount, number or repo is put to him
+        assert len(_cards(s, tid)) == n + 1

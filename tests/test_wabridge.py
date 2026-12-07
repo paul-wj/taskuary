@@ -4,6 +4,7 @@ import json, os, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 from fastapi.testclient import TestClient
+from tests.waiting import stays, until
 from taskuary import server, wabridge
 from taskuary.store import MemoryStore
 
@@ -93,8 +94,12 @@ class BridgeManagerTests(unittest.TestCase):
         s.save_source({'Channel': 'whatsapp', 'Address': 'off@g.us', 'ConnectorId': wa['ConnectorId'], 'Active': 0}, 'o')
         s.set_connector_config(wa['ConnectorId'], {'notify_chat': 'alerts@s.whatsapp.net',
                                                     'assistant_chat': 'me@s.whatsapp.net'})
-        self.assertEqual(wabridge.filter_policy(s, wa['ConnectorId']), {
-            'allDirect': True, 'jids': ['alerts@s.whatsapp.net', 'me@s.whatsapp.net', 'picked@g.us']})
+        # ...and a chat bound to an agent: the poll's list had it and the launch's did not, so what waited for it at a restart was turned
+        # away before the first poll (2026-12-01). One list now; a '*' row is inert in both.
+        from taskuary import agentchannels
+        with mock.patch.object(agentchannels, 'chats', return_value=['team@g.us']):
+            self.assertEqual(wabridge.filter_policy(s, wa['ConnectorId']), {
+                'allDirect': False, 'jids': ['alerts@s.whatsapp.net', 'me@s.whatsapp.net', 'picked@g.us', 'team@g.us']})
 
     def test_an_off_or_external_whatsapp_card_does_not_start_a_local_bridge(self):
         s = MemoryStore(); wa = s.get_connector_by_type('whatsapp')
@@ -494,8 +499,7 @@ class LaunchGraceIsSpentByThePollTests(unittest.TestCase):
             first = threading.Thread(target=wabridge.ready); first.start()
             assert inside.wait(5)                     # the first poller is IN its grace (a slow runner took longer than a sleep)
             second = threading.Thread(target=lambda: seen.append(wabridge.ready())); second.start()
-            time.sleep(.2)
-            self.assertEqual(seen, [], 'the second poller went ahead while the bridge was still starting')
+            self.assertTrue(stays(lambda: seen == [], .2), 'the second poller went ahead while the bridge was still starting')
             release.set(); first.join(5); second.join(5)
         self.assertEqual(seen, [True])
 
@@ -662,6 +666,18 @@ class HomeStagingTests(unittest.TestCase):
             self.launch(lambda: wabridge.start(wait=True))
         self.assertEqual(len(calls), 1, 'matching modules are not installed again')
 
+    def test_an_override_pinned_by_version_is_a_pin_too(self):
+        """2026-12-02: Baileys 7.0 takes libsignal from npm, pinned in overrides by its version, not a commit - a home holding another
+        libsignal under the right Baileys is not the pinned bridge."""
+        pins = wabridge._pins()
+        self.assertRegex(pins.get('libsignal', ''), r'^\d+\.\d+\.\d+$', 'libsignal is pinned by an exact version')
+        self.home.mkdir(parents=True); self.installed(pins['@whiskeysockets/baileys'])
+        p = self.home / 'node_modules' / 'libsignal'; p.mkdir(parents=True)
+        (p / 'package.json').write_text(json.dumps({'name': 'libsignal', 'version': '2.0.1'}))
+        wabridge.stage(); self.assertEqual(wabridge.drift(self.home), f"libsignal 2.0.1, not {pins['libsignal']}")
+        (p / 'package.json').write_text(json.dumps({'name': 'libsignal', 'version': pins['libsignal']}))
+        self.assertEqual(wabridge.drift(self.home), '')
+
     def test_an_update_that_fails_leaves_the_old_modules_running_and_says_so_once(self):
         self.home.mkdir(parents=True); self.installed('6.7.10')
         calls, run = self.npm(ok=False)
@@ -687,31 +703,42 @@ class HomeStagingTests(unittest.TestCase):
 class LinkCheckTests(unittest.TestCase):
     """TQ-1283: the bridge answered every poll while WhatsApp itself was down - a switched-on group took in nothing for nine days."""
     C = {'ConnectorId': 7, 'ConfigJson': '{}'}
-    def setUp(self): wabridge._LINK.update(at=0.0, down=0.0, restarted=0.0, err=None)
+    def setUp(self): wabridge._LINK.update(at=0.0, down=0.0, idle=0.0, restarted=0.0, err=None)
     def check(self, st, now):
         with mock.patch.object(wabridge, 'filter_policy', return_value={}): return wabridge.check_link(None, self.C, read=lambda: st, now=now)
 
     def test_connected_is_quiet(self):
         self.assertIsNone(self.check({'connected': True}, 1000))
 
-    def test_a_paused_bridge_is_restarted_once_per_window(self):
+    def test_a_bridge_that_is_trying_is_left_to_try(self):
+        """The owner's log, 2026-12-01: "stopped reconnecting - restarting it" every 13 minutes all afternoon. A bridge with a reconnect
+        due is never restarted from here - a restart ended it with what it had read and not handed over."""
         with mock.patch.object(wabridge, 'restart') as rs, mock.patch.object(wabridge, 'managed', return_value=True):
-            st = {'connected': False, 'reconnect': {'paused': True}}
+            for i in range(20):
+                self.check({'connected': False, 'reconnect': {'at': 1, 'reason': 'Connection Failure (405)'}}, 1000 + i * wabridge.LINK_EVERY)
+            self.assertTrue(stays(lambda: rs.call_count == 0, 0.05), rs.call_count)
+
+    def test_a_bridge_not_trying_is_restarted_once_per_grace(self):
+        """...but one with no reconnect due on two reads a minute apart (an older bridge that paused, a wedged socket) has nothing else
+        to bring it back."""
+        with mock.patch.object(wabridge, 'restart') as rs, mock.patch.object(wabridge, 'managed', return_value=True):
+            st = {'connected': False, 'reconnect': {'paused': True, 'at': 0}}
             self.assertIsNone(self.check(st, 1000))
-            for _ in range(50):
-                if rs.called: break
-                time.sleep(0.01)
+            self.assertTrue(stays(lambda: rs.call_count == 0, 0.05), 'one read is not yet "not trying"')
+            self.check(st, 1000 + wabridge.LINK_EVERY)
+            until(lambda: rs.called, 2)
             self.assertEqual(rs.call_count, 1)
-            self.check(st, 1000 + wabridge.LINK_EVERY)                         # inside the restart window: not again
-            time.sleep(0.05); self.assertEqual(rs.call_count, 1)
+            for i in range(2, 6): self.check(st, 1000 + i * wabridge.LINK_EVERY)       # inside the grace: not again
+            self.assertTrue(stays(lambda: rs.call_count == 1, 0.05), rs.call_count)
 
     def test_logged_out_says_pair_again_at_once(self):
         self.assertIn('Pair again', self.check({'connected': False, 'loggedOut': True, 'reconnect': {'paused': True}}, 1000))
 
     def test_down_past_the_grace_says_so_and_clears_when_back(self):
-        st = {'connected': False, 'reconnect': {'paused': False}}
+        st = {'connected': False, 'reconnect': {'paused': False, 'at': 1, 'reason': 'Connection Failure (405)'}}
         self.assertIsNone(self.check(st, 1000))
-        self.assertIn('nothing is coming in', self.check(st, 1000 + wabridge.LINK_GRACE))
+        err = self.check(st, 1000 + wabridge.LINK_GRACE)
+        self.assertIn('nothing is coming in', err); self.assertIn('Connection Failure (405)', err, 'what WhatsApp said is said')
         self.assertIsNone(self.check({'connected': True}, 1000 + wabridge.LINK_GRACE + wabridge.LINK_EVERY))
 
     def test_linked_but_reading_nothing_says_pair_again_and_a_readable_message_clears_it(self):
@@ -736,7 +763,7 @@ def test_a_bridge_that_cannot_resolve_whatsapp_says_it_is_the_network_not_a_rest
     """A user's bridge, 2026-11-05: "WebSocket Error (getaddrinfo ENOTFOUND web.whatsapp.com)". Restart bridge fixes nothing there."""
     from taskuary import wabridge
     wabridge._LINK.update(at=0.0, down=0.0, restarted=0.0, err=None)
-    st = {'connected': False, 'reconnect': {'reason': 'WebSocket Error (getaddrinfo ENOTFOUND web.whatsapp.com)'}}
+    st = {'connected': False, 'reconnect': {'at': 1, 'reason': 'WebSocket Error (getaddrinfo ENOTFOUND web.whatsapp.com)'}}
     assert wabridge.check_link(None, {'ConnectorId': 1}, read=lambda: st, now=1000.0) is None, 'inside the grace: nothing yet'
     err = wabridge.check_link(None, {'ConnectorId': 1}, read=lambda: st, now=1000.0 + wabridge.LINK_GRACE + wabridge.LINK_EVERY)
     assert 'cannot reach WhatsApp' in err and 'company network' in err and 'Restart bridge' not in err

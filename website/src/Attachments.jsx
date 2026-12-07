@@ -4,10 +4,10 @@
 import React, { useEffect, useState } from "react";
 import { Box, CircularProgress, Typography } from "@mui/material";
 import AttachFileIcon from "@mui/icons-material/AttachFile";
-import DownloadIcon from "@mui/icons-material/Download";
 import GraphicEqIcon from "@mui/icons-material/GraphicEq";
 import api from "./api";
 import { attUrl, useSave } from "./fileSave.js";
+import ExportMenu from "./ExportMenu.jsx";
 import { bareLine } from "./mailLinks.js";
 import { FileDialog, FileView } from "./PublishedPages.jsx";
 import { AttachChip, AttachRow } from "./promptImages.jsx";
@@ -36,16 +36,19 @@ export const mentionsPicture = (body) => /\[(image|cid|inline image)|cid:/i.test
 // `skip`: what the item already draws itself (a report's chart, drawn live from its rows - madeTask.reportView `owns`): never drawn again
 // `bare`: { remote } when the message has no words of its own (mailLinks.bareLine) - a picture-only mail. Its pictures are the message, so
 // a small inline one is drawn, not chipped as a signature's logo; and the panel says what it is, never a blank
-export const Attachments = ({ messageId, canFetch, dense, original, skip = null, bare = null }) => {
+// Files already read for this message stay visible while the next read refreshes them.
+const lastRead = new Map();
+export const Attachments = ({ messageId, canFetch, dense, original, skip = null, bare = null, rows = null }) => {
   useLocale();
-  const [got, setItems] = useState(null), items = got && skip ? got.filter((a) => !skip(a)) : got;
+  const [got, setGot] = useState(() => rows || lastRead.get(messageId) || null), items = got && skip ? got.filter((a) => !skip(a)) : got;
+  const setItems = (xs) => { if (xs) lastRead.set(messageId, xs); setGot(xs); };
   const [big, setBig] = useState(null), [open, setOpen] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [saveErr, save, saved] = useSave();
   const load = () => api.get(`/api/messages/${messageId}/attachments`)
-    .then(({ data }) => setItems(data.data || [])).catch(() => setItems([]));
-  useEffect(() => { setItems(null); setBig(null); setOpen(null); setErr(""); load(); }, [messageId]);
+    .then(({ data }) => setItems(data.data || [])).catch(() => setGot((g) => g ?? []));
+  useEffect(() => { setGot(rows || lastRead.get(messageId) || null); setBig(null); setOpen(null); setErr(""); if (!rows) load(); }, [messageId, rows]);
   // mail that arrived before Taskuary kept attachments - and the retry after a Graph hiccup
   const fetchNow = async () => {
     setBusy(true); setErr("");
@@ -105,10 +108,7 @@ export const Attachments = ({ messageId, canFetch, dense, original, skip = null,
                 <GraphicEqIcon sx={{ fontSize: 13, color: "var(--tq-success, #6f8a6e)" }} />
                 <Typography variant="caption" sx={{ color: INK, flex: 1, minWidth: 0 }} noWrap title={a.name}>{clipName(a)}</Typography>
                 <Typography variant="caption" sx={{ color: FAINT, fontSize: 9.5 }}>{kb(a.size)}</Typography>
-                <Box component="a" href={attUrl(a, true)} title={t("save the audio")}
-                  sx={{ display: "inline-flex", color: FAINT, "&:hover": { color: INK } }}>
-                  <DownloadIcon sx={{ fontSize: 14 }} />
-                </Box>
+                <ExportMenu icon file={a} save={save} sx={{ p: 0.25 }} />
               </Box>
               {/* preload="none": a day of chat rows must not pull every clip off disk on render */}
               <Box component="audio" controls preload="none" src={attUrl(a)}
@@ -138,11 +138,12 @@ export const Attachments = ({ messageId, canFetch, dense, original, skip = null,
               sx={{ opacity: href ? 1 : 0.6, cursor: href ? "pointer" : "default" }} />;
           })}
         </AttachRow>
-        {saveErr && <Typography variant="caption" data-tq-file-error="" sx={{ display: "block", mt: 0.5, color: DIM }}>{saveErr}</Typography>}
-        {saved && <Typography variant="caption" data-tq-file-saved="" sx={{ display: "block", mt: 0.5, color: DIM }}>{saved}</Typography>}
         {open && files.some((a) => a.id === open.id) && <FileView key={open.id} file={open} onClose={() => setOpen(null)} />}
         </Box>
       )}
+      {/* ...what a chip's or a clip's save came to, under them both */}
+      {saveErr && <Typography variant="caption" data-tq-file-error="" sx={{ display: "block", mt: 0.5, color: DIM }}>{saveErr}</Typography>}
+      {saved && <Typography variant="caption" data-tq-file-saved="" sx={{ display: "block", mt: 0.5, color: DIM }}>{saved}</Typography>}
       {/* full size, on top of everything - a screenshot of a spreadsheet is unreadable inline - in the one file dialog (FileDialog), the mail's other pictures a step away */}
       <FileDialog file={big} files={imgs} onClose={() => setBig(null)} />
     </Box>

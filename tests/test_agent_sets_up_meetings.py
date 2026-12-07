@@ -60,6 +60,43 @@ def test_a_meeting_the_agent_sets_up_is_an_invite_card_with_a_teams_link_sent_on
     assert body['isOnlineMeeting'] is True and body['onlineMeetingProvider'] == 'teamsForBusiness' and body['subject'] == 'Q4 review'
 
 
+def test_a_meeting_from_who_can_make_which_times_takes_the_best_slot_and_its_card_carries_the_grid():
+    """The design audit, 2026-11-27: every road drew the availability view, then worked the slot out again by hand for start/end (three date
+    formats) and put prose in `guessed`. set_up_meeting takes the view's own shape - people and their ranges - and Taskuary picks the slot the
+    view bands: the most people for `minutes`, then the longer shared stretch, then the earlier. The invite card draws that grid."""
+    from test_calendar_write import D
+    s = outlook_store(); tid = s.create_task({'Title': 'Plan the Q4 review', 'Kind': 'general', 'Status': 'open'}, 'owner')
+    people = [{'name': ERIN, 'ranges': [{'day': D, 'from': '13:00', 'to': '17:00'}]},
+              {'name': GAIL, 'guessed': True, 'ranges': [{'day': D, 'from': '14:00', 'to': '17:30'}]},
+              {'name': 'ray@northwind.example'}]
+    with mock.patch.object(server, 'store', s), mock.patch.object(calwrite, 'busy', return_value=BUSY), \
+            mock.patch.object(calwrite, 'their_busy', return_value=([], [ERIN], [])), mock.patch.object(calwrite, 'requests', Fake()):
+        got, bad = call(tid, 'set_up_meeting', people=people, title='Q4 review', minutes=60, note='Walking the Q4 numbers.')
+        assert not bad, got
+        e = env(s, got['review'])
+        assert (e['start'], e['end']) == (f'{D} 15:00', f'{D} 16:00') and e['to'] == [ERIN, GAIL, 'ray@northwind.example']
+        # ...HIM COUNTED (walk 38: "3 of 3 can make it" on a four-person invite): his free time off his calendar inside their hours, first -
+        # his Budget review at 14:00 moves the slot Erin and Gail alone would have had to 15:00, when all three can make it
+        me = {'name': calwrite.YOU, 'ranges': [{'day': D, 'from': '13:00', 'to': '14:00'}, {'day': D, 'from': '15:00', 'to': '17:30'}]}
+        assert e['grid'] == {'minutes': 60, 'people': [me, *people]}
+        assert 'guessed' in s.get_review(got['review'])['Reason'] and GAIL in s.get_review(got['review'])['Reason']
+        # ...a day only a label names cannot go on a calendar: said with the fix, and nothing raised
+        said, bad = call(tid, 'set_up_meeting', people=[{'name': ERIN, 'ranges': [{'day': 'Tuesday', 'from': '10:00', 'to': '11:00'}]}], title='Q4 review')
+        assert bad and 'date' in said and 'YYYY-MM-DD' in said
+
+
+def test_the_slot_booked_is_the_one_the_view_bands():
+    "One arithmetic, two places: the team website/test/availability.test.mjs pins (overlap's best) gives the invite the same slot here."
+    r = lambda day, a, b: {'day': day, 'from': a, 'to': b}
+    TUE, WED = '2026-12-01', '2026-12-02'
+    team = [{'name': 'Erin Blake', 'ranges': [r(TUE, '14:00', '16:00')]}, {'name': 'Gail Moreno', 'ranges': [r(TUE, '15:00', '17:00')]},
+            {'name': 'Ray Colton', 'ranges': [r(WED, '10:00', '12:00'), r(TUE, '15:00', '16:00')]},
+            {'name': 'Marcus Reed', 'ranges': [r(TUE, '13:00', '16:00'), r(WED, '09:00', '11:00')]},
+            {'name': 'Paula Vance', 'ranges': [r(WED, '10:00', '11:00')]}, {'name': 'Omar Keller'}]
+    b = calwrite.best_slot(team, 60)
+    assert (b['day'], b['from'], b['to'], b['who']) == (TUE, 900, 960, ['Erin Blake', 'Gail Moreno', 'Ray Colton', 'Marcus Reed'])
+
+
 def test_a_name_nobody_can_place_comes_back_to_the_agent_never_guessed():
     s = outlook_store(); tid = s.create_task({'Title': 'Plan the Q4 review', 'Kind': 'general', 'Status': 'open'}, 'owner')
     with mock.patch.object(server, 'store', s):
@@ -92,7 +129,7 @@ def test_an_invite_goes_to_the_agent_where_one_may_start_by_itself():
     t = s.get_task(out['task_id'])
     assert t['Kind'] == 'general'
     (fn, _, tid, job), = [a for a in started if a[0] is ingest._auto_general]          # one agent per task: no second, deeper start
-    assert tid == t['TaskId'] and 'answer_invite' in job and INVITE['subject'] in job
+    assert tid == t['TaskId'] and 'MEETING INVITE' in job and INVITE['subject'] in job   # the fact; the agent's tools say how to answer it
 
 
 def test_with_no_agent_to_start_an_invite_stays_the_owners_reply():
@@ -132,12 +169,14 @@ def test_a_meeting_for_next_week_is_offered_next_weeks_days_and_raised_again_it_
         mon = date.today() + timedelta(days=7 - date.today().weekday())
         days = {(mon + timedelta(days=i)).strftime('%b %#d' if __import__('os').name == 'nt' else '%b %-d') for i in range(5)}
         assert all(any(d in line for d in days) for line in s.get_review(first['review'])['DraftText'].splitlines() if line.startswith('- ')), s.get_review(first['review'])['DraftText']
+        # ...the same meeting again is the card that stands (a letter is new only with other words, or `replaces` - the card-tool design)
         again, bad = call(tid, 'set_up_meeting', **ask)
-        assert not bad and again['ok'] and again['review'] != first['review'], again
+        assert not bad and again['ok'] and again['review'] == first['review'], again
     done = next(i for i in slots.all_(s, tid) if i.get('rid') == first['review'])
     s.tick_checklist_item(tid, done['id'], True, 'owner')
-    no = slots.draft(s, tid, 'Another time?', 'ray@northwind.example', 'Meeting next week', done['id'], 'agent')
-    assert not no['ok'] and 'slot: "new"' in no['why'], no
+    # ...and a letter on a line already done is a new card of its own, never a refusal
+    more = slots.draft(s, tid, 'Another time?', 'ray@northwind.example', 'Meeting next week', done['id'], 'agent')
+    assert more['ok'] and more.get('review') != first['review'], more
 
 
 def test_with_no_calendar_a_meeting_is_an_email_proposing_the_time_and_a_person_he_named_on_another_task_is_known():

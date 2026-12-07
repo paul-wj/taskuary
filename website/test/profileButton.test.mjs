@@ -23,7 +23,6 @@ test("the corner draws the avatar About you keeps, the initials where there is n
   assert.equal(profileFace({ avatar: "not an svg" }).pic, "");
 });
 
-
 test("the sidebar has no About you, and #about still opens the page", async () => {
   const { SIDE_NAV } = await import("../src/sideNav.js");
   assert.ok(!SIDE_NAV.some((n) => n.key === "about" || /About you/.test(n.label)));

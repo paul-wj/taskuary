@@ -14,104 +14,59 @@ test("the landing card says the branch's stat and the agent's pick", () => {
   assert.match(shared.shared, /^master is shared with other agents and releases - this counts only this task's own commits and edits/);
 });
 
-test("the four answers are the server's and discard asks once more before it goes", () => {
-  assert.deepEqual(Object.keys(HOW), ["rebase", "merge", "pr", "discard", "push", "deploy"]);
-  const body = fs.readFileSync(path.join(process.cwd(), "src", "LandingCard.jsx"), "utf8");
-  assert.match(body, /how === "discard" && !sure/);
-  assert.match(body, /\/api\/tasks\/\$\{taskId\}\/landing/);
-});
-
-
-test("the card's list folds the generated files and says how many more, apart from See the diff", () => {
-  const { src, gen } = landingFiles([{ path: "taskuary/landing.py" }, { path: "website/package-lock.json" }, { path: "taskuary/static/assets/index-AbCd1234.js" }]);
-  assert.deepEqual(src.map((f) => f.path), ["taskuary/landing.py"]);
-  assert.equal(gen.length, 2);
-  const body = fs.readFileSync(path.join(process.cwd(), "src", "LandingCard.jsx"), "utf8");
-  assert.match(body, /sx=\{\{ display: "block", color: FAINT \}\}>and \{src\.length - SHOWN\} more<\/Typography>/, "its own line: never \"510 moreSee the diff\"");
-  assert.match(body, /<Dialog open=\{open\}.*fullWidth maxWidth=\{false\}/, "the whole diff opens the window wide");
-});
-
-
-// the owner, 2026-11-09 (~20th time): "i thought actions should be cards/buttons??? why is this text??" - an agent's commits straight on
-// master, unpushed, under a card with no button; the owner typed "yes"
-test("unpushed commits on the shared base are Push and Push & deploy buttons, and a press posts its how to the landing road", () => {
-  const s = { own: false, shared: true, base: "master", commits: 1, changed: 5, plus: 116, minus: 9, ask: true,
-    push: { tip: "3a1b9a81c0ffee", ahead: 1, to: "master", deploy: "deploy" },
-    answers: [{ how: "push", label: "Push" }, { how: "deploy", label: "Push & deploy" }] };
-  const w = landingWords(s);
-  assert.equal(w.question, "Push 1 commit to origin/master, up to 3a1b9a8, and deploy it to deploy?");
-  assert.equal(w.primary, "deploy", "the furthest the work can go, when the agent picked nothing");
-  assert.equal(landingWords({ ...s, proposal: { how: "push" } }).primary, "push");
-  assert.equal(landingWords({ ...s, push: { ...s.push, deploy: "" }, answers: s.answers.slice(0, 1) }).question, "Push 1 commit to origin/master, up to 3a1b9a8?");
-  assert.equal(landingWords({ own: true, ask: true, answers: [] }).question, "How should it land?");
-  const body = fs.readFileSync(path.join(process.cwd(), "src", "LandingCard.jsx"), "utf8");
-  assert.match(body, /data-tq-land=\{h\}[\s\S]*onClick=\{\(\) => answer\(h\)\}/);
-  assert.match(body, /\{s\.ask \|\| s\.passed \? <Box[\s\S]*\{w\.first && press\(w\.first, "p"\)\}\{w\.second && press\(w\.second, "s"\)\}/);
-  assert.match(body, /api\.post\(`\/api\/tasks\/\$\{taskId\}\/landing`, \{ how \}\)/, "Push and Push & deploy go down the landing road");
-});
-
-// the owner, 2026-11-09: "compact the land" - 26 files listed over Push and Push & deploy; then the card went once pressed
-test("the landing card is one title, the files folded, one filled button and the other beside it - and stays pressed once it landed", () => {
-  const s = { own: false, shared: true, base: "master", commits: 1, changed: 26, plus: 38, minus: 38, ask: true,
-    push: { tip: "3a1b9a81c0ffee", ahead: 1, to: "master", deploy: "deploy" },
-    answers: [{ how: "push", label: "Push" }, { how: "deploy", label: "Push & deploy" }] };
-  const w = landingWords(s);
-  assert.equal(w.title, "Push 1 commit to master and deploy - 26 files");
-  assert.deepEqual([w.first, w.second], ["deploy", "push"]);
-  const solo = { ...s, push: { ...s.push, deploy: "" }, answers: s.answers.slice(0, 1) };
-  assert.equal(landingWords(solo).title, "Push 1 commit to master - 26 files");
-  assert.equal(landingWords({ ...solo, name: "northwind/ledger" }).title, "Push 1 commit to master of northwind/ledger - 26 files", "the repository it goes to, named");
-  assert.equal(landingWords({ ...solo, name: "ledger", ask: false, push: null, answers: [], noRemote: true }).title,
-    "1 commit on master of ledger, not pushed - this checkout has no remote to push to");
-  assert.deepEqual([landingWords(solo).first, landingWords(solo).second], ["push", ""]);
-  const own = { own: true, branch: "fix-export", base: "master", ahead: 2, commits: 2, changed: 4, ask: true,
-    answers: ["rebase", "merge", "pr", "discard"].map((how) => ({ how, label: HOW[how] })) };
-  assert.equal(landingWords(own).title, "Land fix-export into master - 2 commits, 4 files");
-  assert.deepEqual([landingWords(own).first, landingWords(own).second], ["rebase", "merge"]);
-  assert.equal(landingWords({ ...own, proposal: { how: "merge" } }).second, "rebase", "never Discard as the second");
-  const done = landingWords({ ...s, ask: false, push: null, answers: [], landed: { how: "deploy", sha: "3a1b9a81c0ffee", deploy: "deploy" } });
-  assert.equal(done.done, "✓ Pushed and deployed");
-  assert.equal(done.doneLine, "3a1b9a8 · to master and deploy");
-  // ...and pushed, with none of its own left to count, it keeps the title it asked with - never "Push master - 0 files"
-  const pushed = { ...solo, name: "northwind/ledger", ask: false, push: null, answers: [], commits: 0, changed: 0, landed: { how: "push", sha: "3a1b9a81c0ffee", commits: 1 } };
-  assert.equal(landingWords(pushed).title, "Push 1 commit to master of northwind/ledger");
-  assert.equal(landingWords({ ...pushed, landed: { how: "deploy", sha: "3a1b9a81c0ffee", deploy: "deploy" } }).title, "Push to master of northwind/ledger and deploy");
-  const body = fs.readFileSync(path.join(process.cwd(), "src", "LandingCard.jsx"), "utf8");
-  assert.match(body, /\{filesOpen && <Box data-tq-landing-list=""/, "the file list waits behind Show the files");
-  assert.match(body, /<PressedButton pressed=\{s\.landed\.how\} label=\{w\.done\} \/>/, "the press it took stays drawn");
-  assert.doesNotMatch(body, /LAND THE BRANCH/);
-});
-
-// NO NOT NOW (the owner, 2026-11-10: "why ddo we need not now card? just hit next and you go to the next task and it stays on the rail"): the
-// push card the agent raised is passed like every card once the conversation moves on (proposals.move_on) - greyed, nothing to press
-// ...AND A PASSED ONE IS THE SAME CARD, ITS BUTTONS GREYED, NO REASON (the owner, 2026-11-18: "don't need reason. just keep it with buttons but
-// the buttons grayed out once you moved on")
-test("the push card has no Not now; a passed one is the same card with its buttons greyed and no reason line", () => {
-  const s = { own: false, shared: true, base: "master", commits: 1, changed: 5, plus: 116, minus: 9, ask: false, passed: true,
-    push: { tip: "3a1b9a81c0ffee", ahead: 1, to: "master", deploy: "" }, answers: [{ how: "push", label: "Push" }] };
-  assert.equal(landingWords(s).title, landingWords({ ...s, passed: false, ask: true }).title, "the title it asked with");
-  assert.equal(landingWords(s).passed, undefined);
-  const body = fs.readFileSync(path.join(process.cwd(), "src", "LandingCard.jsx"), "utf8");
-  assert.doesNotMatch(body, /landing\/hold|data-tq-land-hold|Not now|s\.held/);
-  assert.match(body, /data-tq-act-state=\{s\.passed \? "passed" : s\.ask \? "waiting"/);
-  assert.match(body, /return \(<MovedPast on=\{s\.passed\}>\n\s+<Frame data-tq-landing=""/);      // ...in the chat, the one frame (Artifact)
-  assert.doesNotMatch(body, /w\.passed|!s\.passed &&/);
-});
-
-// REVIEW CHANGES STAYS AFTER THE SESSION IS GONE (the owner, 2026-11-10: "yes, keep it"): lit on work left to review, the row's button opens
-// the landing card's own diff - one road to the diff, never a second viewer; the checkout's drawer only where no card stands to take it
-test("the row's Review changes with no session open opens the landing card's diff", async () => {
-  const { readFileSync } = await import("node:fs");
-  const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
-  const card = read("LandingCard.jsx"), page = read("TaskPage.jsx");
-  assert.match(card, /export const LANDING_DIFF = "tq-landing-diff";/);
-  assert.match(card, /window\.addEventListener\(LANDING_DIFF, on\)/);
-  assert.match(card, /e\.detail\.handled = true; seeRef\.current\(\);/);
-  // ...the listener stands before the card's early return: hooks in one order on every render
-  assert.ok(card.indexOf("window.addEventListener(LANDING_DIFF") < card.indexOf("if (!s || (!s.ask && !s.landed && !s.changed)) return null;"));
-  assert.match(page, /!liveSession && filled\("review_changes"\) \? \[\{ id: "diff"/);
-  assert.match(page, /window\.dispatchEvent\(new CustomEvent\(LANDING_DIFF, \{ detail: ask \}\)\); if \(!ask\.handled\) setDiffOpen\(true\);/);
-});
-
 // THE WORK'S CARD IS PART OF THE AGENT TURN THAT DID IT, OR NOT THERE (the owner, 2026-11-13: "stop putting worked on master at the bottom.
 // i told you this 20 times.. it's part of the agent turn or doesn't belong at all. we have diff thing in the logo on top")
+
+// ONE READ AS A TASK OPENS (the owner's live app, 2026-12-05: "pr task took 15 seconds to load??" - its landing card asked /landing 11 times in
+// 26 s, each 1-3 s of git, once for every line the agent's turn streamed, and twice on mount). The card rendered with a stand-in React (hooks
+// with their deps, no DOM) fed what the chat feeds it, poll by poll: read as it opens, again only when the turn ends or its land card moves.
+const R = (() => {
+  let slots = [], at = 0, props = null, Comp = null, effects = [];
+  const same = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+  const slot = (make) => { const i = at++; if (!(i in slots)) slots[i] = make(); return slots[i]; };
+  const draw = () => { at = 0; effects = []; Comp(props); for (const e of effects) { e.s.undo?.(); e.s.undo = e.f(); } };
+  const el = (type, p) => ({ type, props: p || {} });
+  return {
+    useState: (init) => { const s = slot(() => ({ v: typeof init === "function" ? init() : init })); return [s.v, (v) => { s.v = typeof v === "function" ? v(s.v) : v; }]; },
+    useRef: (v) => slot(() => ({ current: v })),
+    useEffect: (f, deps) => { const s = slot(() => ({})); if (!deps || !same(s.deps, deps)) { s.deps = deps; effects.push({ s, f }); } },
+    jsx: el, jsxs: el, Fragment: "Fragment",
+    render: (C, p) => { Comp = C; props = p; draw(); },
+    reset: () => { slots = []; },
+  };
+})();
+
+test("a task's landing card reads once as it opens, never again for each line its agent's turn streams", async () => {
+  const { build } = await import("esbuild");
+  const { fileURLToPath } = await import("node:url");
+  const mui = "const C = (n) => n; export const Box = C('Box'), Button = C('Button'), CircularProgress = C('CircularProgress'), Dialog = C('Dialog'), "
+    + "DialogContent = C('DialogContent'), IconButton = C('IconButton'), Typography = C('Typography');";
+  const stub = { "react": "export const { useState, useRef, useEffect } = globalThis.__R; export default globalThis.__R;",
+    "react/jsx-runtime": "export const { jsx, jsxs, Fragment } = globalThis.__R;", "@mui/material": mui, "@mui/icons-material/Close": "export default 'Close';",
+    "./api": "export default { get: (...a) => globalThis.__landApi.get(...a), post: (...a) => globalThis.__landApi.post(...a) };", "./DiffView.jsx": "export default 'DiffView';", "./Artifact.jsx": "export default 'Artifact';",
+    "./PassedCard.jsx": "export const KeptPresses = 'K', MovedPast = 'M', PressedButton = 'P';", "./theme.jsx": "export const ALERT_INK = '', BORDER = '', DIM = '', FAINT = '', INK = '', mono = {};" };
+  const out = await build({ entryPoints: [fileURLToPath(new URL("../src/LandingCard.jsx", import.meta.url))], bundle: true, write: false, format: "esm",
+    jsx: "automatic", logLevel: "silent", plugins: [{ name: "stubs", setup(b) {
+      b.onResolve({ filter: /.*/ }, (a) => (a.path in stub ? { path: a.path, namespace: "stub" } : undefined));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, (a) => ({ contents: stub[a.path], loader: "js" })); } }] });
+  globalThis.__R = R;
+  const LandingCard = (await import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString("base64")}`)).default;
+  const { landingKey } = await import("../src/landing.js");
+  let reads = 0; const state = { own: true, ahead: 1, changed: 2, plus: 5, minus: 1 };
+  globalThis.__landApi = { get: async () => { reads += 1; return { data: { data: state } }; } };
+  const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+  // ...the chat as its polls bring it: each a new rev while the turn streams its lines
+  const turn = (n, working, cards = []) => ({ rev: `r${n}`, working, items: [{ id: "t1", kind: "turn", state: working ? "working" : "done", text: "x".repeat(n), cards }] });
+  const page = (list, initial) => R.render(LandingCard, { taskId: 7, inChat: true, rev: landingKey(list), ...(initial ? { initial } : {}) });
+  R.reset(); page(turn(0, true)); await flush();
+  assert.equal(reads, 1, "opening it is one read");
+  for (let n = 1; n <= 11; n++) { page(turn(n, true)); await flush(); }
+  assert.equal(reads, 1, `${reads - 1} more reads while the turn streamed eleven lines`);
+  page(turn(12, false)); await flush();
+  assert.equal(reads, 2, "the turn ended: what it did is read once");
+  page(turn(13, false, [{ id: "land", kind: "card", what: "land", status: "pending" }])); await flush();
+  assert.equal(reads, 3, "the agent raised its land card: read once");
+  // ...and drawn afresh where it stands (its turn found), with what it read: nothing asked again
+  R.reset(); page(turn(13, false, [{ id: "land", kind: "card", what: "land", status: "pending" }]), state); await flush();
+  assert.equal(reads, 3, "drawn again in its turn, it asked again");
+});

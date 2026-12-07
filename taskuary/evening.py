@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from .categories import category_of, team_domains_of
 from .processing_order import level
 from .counsel import is_invite
+from . import shipped
 
 
 HOURS = 8
@@ -24,7 +25,8 @@ HOURS = 8
 # The brief says only what the data bears out. The old text named "top 3" in two headings and asked for a closing
 # line "acknowledging progress", so a quiet day with one open item read "top 3 priorities: 1) ..." and "Good
 # progress today" (2026-09-29). A count is the data's to give, and praise needs something completed.
-PROMPT = (
+# ...its words until 2026-11-27, kept so an unedited report still upgrades (OLD_PROMPTS)
+_OLD_PROMPT_2026_11_27 = (
     'Give me an executive and concise end-of-day brief over the last 8 hours: what came in and what I did '
     'across every source in the data, and my own Taskuary tasks and agent work.\n\n'
     'Start with exactly two one-sentence roll-ups:\n'
@@ -47,6 +49,7 @@ PROMPT = (
     'End with one short, plain closing sentence that the data bears out: speak of progress only when something '
     'was completed; on a quiet day, say what is left instead. No preamble, table, or extra sections.'
 )
+PROMPT = shipped.prompt('evening')
 
 # shipped instructions an unedited report still runs - store.py moves it to PROMPT; an owner-edited one is never touched
 OLD_PROMPTS = (
@@ -106,18 +109,11 @@ OLD_PROMPTS = (
     'archived, or still open unless the data says so. Do not mention excluded items or missing groups. '
     'End with one short motivational sentence acknowledging progress, such as “Great progress today—tomorrow’s '
     'priorities are clear!” No preamble, table, or extra sections.',
+    _OLD_PROMPT_2026_11_27,
 )
 
 
-CONTRACT = (
-    '\n\nYOU ARE WRITING THE END OF DAY BRIEF. Follow the report instruction exactly. Plain text '
-    'only: the two named roll-ups, then the named groups and bullets, then one short closing sentence. '
-    'Never claim more items, or more progress, than the rows show. '
-    'The supplied rows are the complete eligible Taskuary slice for the stated window - every connected source, '
-    'and the owner\'s own tasks and agent runs - unless a block explicitly says it was capped. A source the data '
-    'says could not be read is unknown, not quiet. Never promote an excluded row into the brief, never call an '
-    'automatic filing a user accomplishment, and never invent flags or actions that are not present in the data.'
-)
+CONTRACT = shipped.prompt('evening-contract')
 
 
 # A receipt is a system's mail, and the verdict already says so (sender_class "automated" -> the category dropped
@@ -266,7 +262,7 @@ def collect(store, hours: int = HOURS) -> dict:
     for row in eligible:
         if (tid := row.get('TaskId')):
             if row.get('TaskStatus') in ('done', 'dropped') or not (t := store.get_task(tid)): continue
-            if tid not in on: on[tid] = f'on {task_ref(tid)}: {owed(store, t, since)}'
+            if tid not in on: on[tid] = f'on {task_ref(tid)}: {stands(store, t, since)}'
             on_tasks.append(_row_line(row, on[tid])); continue
         # ...AN INVITE IS ONE THAT CAME IN, never one "handled" because triage knew it for an invite (walk 21: "handled one meeting invite" with
         # none answered): his answer is a reply like any other, above; one he has not answered is still his to answer
@@ -312,7 +308,7 @@ def collect(store, hours: int = HOURS) -> dict:
     from .context import asked
     def task_line(t, state):
         return f"src=📌 | state={state} | task={task_ref(t['TaskId'])} | asked={_one_line(asked(t) or t.get('Title'), 140)} | priority={level(t.get('Priority'))}"
-    def open_line(t): return task_line(t, owed(store, t, since))
+    def open_line(t): return task_line(t, stands(store, t, since))
     def run_line(r):
         bits = ['src=🤖', f"agent={_one_line(r.get('AgentName'), 60)}", f"status={r.get('Status') or 'running'}"]
         if r.get('TaskId'): bits.append(f"task={task_ref(r['TaskId'])} {_one_line(r.get('Title'), 120)}")
@@ -323,13 +319,13 @@ def collect(store, hours: int = HOURS) -> dict:
             'runs': [run_line(r) for r in runs]}
 
 
-def owed(store, t: dict, since: str) -> str:
+def stands(store, t: dict, since: str) -> str:
     """WHERE ONE OPEN TASK STANDS, from the facts every surface reads - never a rule of the brief's own: its status as the rail says it
     (taskstate.status), where it stands (taskstate.standing: whose input it waits for, and what), and what went and
     what he turned down in the window."""
     from . import taskstate
     tid = int(t['TaskId']); now = taskstate.said(taskstate.standing(store, tid))
-    try: word = taskstate.status(store, t)['word']
+    try: word = taskstate.status_of(store, t['TaskId'])['word']
     except Exception: word = str(t.get('Status') or 'open')
     bits = ['' if now.startswith(word) else word, now]
     from . import ledger
@@ -340,10 +336,9 @@ def owed(store, t: dict, since: str) -> str:
     if (made := ledger.rows(store, 'account', task=tid, since=since)): bits.append(f"made: {'; '.join(ledger.said(r) for r in made[:3])}")
     # ...and what he turned down today, as the cards stand NOW (walk 13: "the post goes out only when you press the card" told after he had
     # declined it) - what still waits for his press is where it stands, above
-    from . import cardqueue
-    from .conversation import _card
-    his = lambda r: (st := _card(r)['status']) == 'rejected' or st == 'closed_unsent' and r.get('DecidedBy') not in ('agent', 'assistant', 'taskuary')
-    no = [r for r in store._rows("SELECT * FROM review WHERE TaskId=? AND DecidedAt>=? ORDER BY DecidedAt", (tid, since)) if his(r)]
+    from . import card, cardqueue
+    no = [r for r in store._rows("SELECT * FROM review WHERE TaskId=? AND DecidedAt>=? ORDER BY DecidedAt", (tid, since))
+          if card.state_of(r) == 'done' and card.VERBS.get(r['Status']) == 'no']        # ...his no, as its card marks it (card.view: dismissed)
     if no: bits.append(f"he turned down: {'; '.join(cardqueue.what(store, {'rids': [r['ReviewId']], 'rows': [r]}) for r in no[:3])}")
     return ' · '.join(b for b in bits if b)
 
@@ -363,7 +358,7 @@ def _text(ev: dict, read=(), unread=()) -> str:
         f"WINDOW: {since[:16]} through {datetime.now().strftime('%Y-%m-%d %H:%M')} ({hours} rolling hours)",
         f"SCOPE: {_and([*read, 'Taskuary tasks and agent runs'])}; of a mailbox, its Inbox (Focused and Other together) and Sent copies only.",
         *([f"COULD NOT READ THIS RUN: {'; '.join(f'{l} ({w})' for l, w in unread)}. Its rows below are only what Taskuary "
-           'already held - never say nothing came in from it.'] if unread else []),
+           'already held.'] if unread else []),
         'EXCLUSIONS APPLIED: blocked/ignored/withdrawn, bulk/marketing, system notifications, and receipts.',
         '',
         f"ACCOMPLISHED EVIDENCE ({len(accomplished)} rows; newest first):",

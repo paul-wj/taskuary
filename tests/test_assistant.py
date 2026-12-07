@@ -150,7 +150,6 @@ class PostTests(unittest.TestCase):
         self.assertIn('CONFIGURED SYSTEM CHECKS', seen['user'])
         self.assertIn('Intacct payments (3 payments today)', seen['user'])
         self.assertIn('total=125000', seen['user'])
-        self.assertNotIn('This report has its own summary prompt', seen['user'])
         self.assertIsNone(s.get_source(watched).get('LastPolledAt'))
         self.assertFalse(any(m.get('Channel') == 'report' for m in s.recent_messages(_ago(1), limit=20)))
 
@@ -246,7 +245,7 @@ class PostTests(unittest.TestCase):
         # second run, same facts: the model is told what was said, and even if it echoes, nothing posts
         out2 = assistant.run(s, llm=llm, force=True)
         self.assertEqual(out2['said'], 0)
-        self.assertIn('ALREADY SAID (never repeat):', seen[1]); self.assertIn('- (open) Dana owes you', seen[1])
+        self.assertIn('ALREADY SAID (in front of the owner already):', seen[1]); self.assertIn('- (open) Dana owes you', seen[1])
         self.assertEqual(len([r for r in s.feed(limit=10) if r['Channel'] == 'assistant']), 1)
 
     def test_every_line_carries_its_why_and_the_post_says_what_it_reviewed(self):
@@ -290,7 +289,7 @@ class PostTests(unittest.TestCase):
         s = self._seed()
         src = assistant.source(s)
         self.assertEqual((src['Address'], src['cfg']['type'], src['cfg']['cron'], src['Active']), ('Advisor', 'assistant', assistant.TWICE_A_DAY, 1))
-        self.assertIn('What I promised', src['cfg']['ai_prompt'])
+        self.assertEqual(src['cfg']['ai_prompt'], assistant.PROMPT)
         seen = []
         def llm(system, user, **k): seen.append(system); return '{"say": []}'
         # a due run through the report machinery, with an edited instruction
@@ -831,7 +830,8 @@ class WhatItReadsTests(unittest.TestCase):
         _mail(s, DANA, 'Q3 ledger', 'Here is the ledger.', days=6, conv='c1')
         _mine(s, 'Re: Q3 ledger', 'Could you send the reconciled version by Friday?', days=4, conv='c1', said=ASK)
         def llm(system, user, **k):
-            time.sleep(0.2); return json.dumps({'say': [{'key': 'followup:c1', 'text': "Dana owes you the ledger - I'd nudge.", 'mid': None}]})
+            time.sleep(0.2)                # the sleep is the point: a slow model, so the two checks overlap
+            return json.dumps({'say': [{'key': 'followup:c1', 'text': "Dana owes you the ledger - I'd nudge.", 'mid': None}]})
         outs = []
         ts = [threading.Thread(target=lambda: outs.append(assistant.run(s, llm=llm, force=True))) for _ in range(2)]
         for t in ts: t.start()

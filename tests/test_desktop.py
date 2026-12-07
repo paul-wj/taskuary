@@ -159,6 +159,23 @@ def test_a_right_click_on_a_typo_reaches_the_web_views_own_menu_again():
     with mock.patch.object(desktop.sys, 'platform', 'linux'): assert desktop.allow_text_menus() == ''
 
 
+def test_his_own_lines_in_a_chat_can_be_selected_and_copied_in_the_window():
+    """"we can't copy text in the agent from prompts input" (2026-12-02): the window was made with pywebview's default text_select=False,
+    whose page script puts `body {user-select: none}` on the app - his lines in a chat could not be selected at all. The window main() opens
+    is made with selection on, as a browser tab has it."""
+    import pytest
+    from unittest import mock
+    webview = pytest.importorskip('webview')
+    made = {}
+    def create_window(title, **kw): made.update(kw); raise SystemExit      # stop main() at the window: nothing boots, nothing opens
+    with mock.patch.object(webview, 'create_window', create_window), mock.patch.object(desktop, 'splash'), \
+         mock.patch.object(desktop, 'already_serving', return_value=None), mock.patch.object(desktop, 'held_elsewhere', return_value=None), \
+         mock.patch.object(desktop, 'allow_downloads'), mock.patch('taskuary.logs.setup'), mock.patch('threading.Thread'), \
+         mock.patch.object(desktop.sys, 'argv', ['taskuary']), pytest.raises(SystemExit):
+        desktop.main()
+    assert made.get('text_select') is True
+
+
 def test_the_windows_own_page_hears_the_microphone_without_webview2s_pop_up():
     """"press the mic ... no words show up" (2026-11-09): pywebview left the ask to WebView2's pop-up, back at every private launch. The
     app's own page on this computer gets the microphone; another page, or another permission, still gets the pop-up."""
@@ -201,11 +218,59 @@ def test_an_agents_launcher_run_by_the_app_runs_its_command_and_never_starts_the
     from unittest import mock
     script = str(pathlib.Path(desktop.__file__).resolve())
     class Started(Exception): pass
+    # ...counted on THIS thread alone: the patch is process-wide, and a thread an earlier test left running in the same worker opened
+    # connections of its own while it stood (CI, 2026-11-29: (2, 4) where the launcher had asked nothing)
+    import threading
+    me, mine = threading.get_ident(), []
+    def probe(*a, **k):
+        if threading.get_ident() == me: mine.append(a); raise Started('the running app was asked')
+        raise ConnectionRefusedError('no network in this test')
+
     def run(*argv):
-        with mock.patch.object(sys, 'argv', [script, *argv]), mock.patch('taskuary.logs.setup', side_effect=Started('the app started')),                 mock.patch.object(http.client, 'HTTPConnection', side_effect=Started('the running app was asked')) as asked:
+        mine.clear()
+        with mock.patch.object(sys, 'argv', [script, *argv]), mock.patch('taskuary.logs.setup', side_effect=Started('the app started')),                 mock.patch.object(http.client, 'HTTPConnection', side_effect=probe) as asked:
             try: runpy.run_path(script, run_name='__main__')
-            except SystemExit as e: return e.code, asked.call_count
-        return None, asked.call_count
+            except SystemExit as e: return e.code, len(mine)
+        return None, len(mine)
     assert run('-m', 'taskuary.cli', '--version') == (0, 0)
     assert capsys.readouterr().out.startswith('taskuary ')
     assert run('-m', 'http.server') == (2, 0)            # ...and nothing but the launchers' own modules
+
+
+def test_an_agents_launcher_draws_no_splash_over_his_screen():
+    """The owner, 2026-11-27: an agent made a GIF by a script that took screenshots, and "the whole page flickered" - his recording shows the
+    packaged app's "Starting up" splash flashing over the chat at each command. Every launcher on an agent's PATH runs Taskuary.exe, whose
+    bootloader draws that splash before any of our code runs. A task's session tells the bootloader not to (PyInstaller 6:
+    PYINSTALLER_SUPPRESS_SPLASH_SCREEN=1), so every launcher and anything else it starts inherits it; the double-clicked app keeps its splash."""
+    import os
+    from taskuary import terminal
+    env = terminal.session_env('assistant', 7, sid='s1')
+    assert env['PYINSTALLER_SUPPRESS_SPLASH_SCREEN'] == '1'
+    assert os.environ.get('PYINSTALLER_SUPPRESS_SPLASH_SCREEN') is None, "the app's own environment - its own start - is left as it was"
+    assert env['PATH'].split(os.pathsep)[0] and terminal.session_env('assistant', 7, sid='s1', stranger=True)['PYINSTALLER_SUPPRESS_SPLASH_SCREEN'] == '1'
+
+
+def test_a_page_dropping_its_connection_logs_nothing_and_every_other_loop_error_still_shows():
+    """The owner's live log (2026-12-01): Python 3.10's Windows proactor loop printed "Exception in callback
+    _ProactorBasePipeTransport._call_connection_lost(None) ... ConnectionResetError: [WinError 10054]" each time a page closed a socket.
+    Exactly that one is let go (server.quiet_resets); a reset anywhere else, and any other error, reaches the handler the loop had."""
+    import asyncio
+    from taskuary import server
+    loop, seen = asyncio.new_event_loop(), []
+    try:
+        loop.set_exception_handler(lambda lp, ctx: seen.append(ctx))
+        server.quiet_resets(loop)
+        class Handle:
+            def __init__(self, what): self.what = what
+            def __repr__(self): return f'<Handle {self.what}>'
+        drop = {'message': 'Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)',
+                'exception': ConnectionResetError(10054, 'An existing connection was forcibly closed by the remote host'),
+                'handle': Handle('_ProactorBasePipeTransport._call_connection_lost(None)')}
+        loop.call_exception_handler(drop)
+        assert seen == []
+        other = [{**drop, 'exception': ValueError('a real bug')},
+                 {'message': 'Exception in callback poll()', 'exception': ConnectionResetError('reset'), 'handle': Handle('poll()')},
+                 {'message': 'Task exception was never retrieved', 'exception': RuntimeError('lost')}]
+        for ctx in other: loop.call_exception_handler(ctx)
+        assert seen == other
+    finally: loop.close()

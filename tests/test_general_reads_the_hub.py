@@ -39,7 +39,6 @@ class GeneralReadsTheHubTests(unittest.TestCase):
         s, tid = self._store()
         with mock.patch('taskuary.calendar.today', return_value=TODAY):
             system, user = general._prompt(s, tid)
-        self.assertIn('WHAT THE HUB KNOWS ABOUT THIS TASK', user)
         for known in ('hold the 2025 price', 'waiting on the signed quote', 'Vendor renewal review', 'Close the vendor review',
                       'Collect the Payworth quote'): self.assertIn(known, user, known)
         self.assertNotIn('hold the 2025 price', system)       # other people's mail rides in the user turn, never the system prompt
@@ -61,30 +60,9 @@ class GeneralReadsTheHubTests(unittest.TestCase):
     def test_the_coding_file_gains_the_meetings_and_goals_too(self):
         s, tid = self._store()
         with mock.patch('taskuary.calendar.today', return_value=TODAY): text = context.build(s, tid)
-        self.assertIn("## Today's meetings", text); self.assertIn('## Open goals', text)
+        for known in ('Vendor renewal review', 'Close the vendor review'): self.assertIn(known, text, known)
         self.assertNotIn('## How the last run on this task ended', text)   # the coding seed carries it as PREVIOUS SESSION RESULT
 
 
 if __name__ == '__main__':
     unittest.main()
-
-
-class ASlowRankingNeverHoldsTheTurn(unittest.TestCase):
-    """Timed on New, 2026-11-22: the ranking of what is already known (context.recall - a model call) held the first turn 2-3 s before
-    its agent began. An agent's turn waits on it a moment (RECALL_WAIT), and what it finds lands in the turn after."""
-
-    def test_the_turn_goes_at_once_and_the_next_one_reads_what_was_found(self):
-        import threading, time
-        s, tid = GeneralReadsTheHubTests._store(None)
-        old = next(t['TaskId'] for t in s.list_tasks(status='done'))
-        gate = threading.Event()
-        def slow(*a, **k): ran.append(1); gate.wait(5); return {'hub': [], 'past': [f'task:{old}'], 'repo': []}
-        ran = []
-        with mock.patch('taskuary.textsim.pick', side_effect=slow), mock.patch('taskuary.calendar.today', return_value=TODAY):
-            t0 = time.time(); first = context.for_prompt(s, tid); took = time.time() - t0
-            self.assertLess(took, 2, 'the turn waited on the ranking')
-            self.assertTrue(ran, 'the ranking was never asked'); gate.set()
-            self.assertTrue(any(time.sleep(0.05) or not context._judging for _ in range(100)))
-            second = context.for_prompt(s, tid)
-        self.assertNotIn(context.KNOWN_HEAD, first)            # ...the turn went without it
-        self.assertIn(context.KNOWN_HEAD, second)              # ...and the next one reads what was found

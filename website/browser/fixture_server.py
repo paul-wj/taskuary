@@ -50,8 +50,16 @@ LOOPBACK = os.environ.get("TASKUARY_FIXTURE_LOOPBACK") == "1"
 # the guard is put on, are let through - and nothing else of the outside world. Never set in CI.
 # ...`*`: a walk of the whole app (real-run.mjs), where an agent researches and signs up on the web as it would for the owner - never in CI
 _ALLOW = os.environ.get("TASKUARY_FIXTURE_ALLOW", "")
-ALLOW = {a[4][0] for h in _ALLOW.split(",") if h and h != "*" for a in socket.getaddrinfo(h, 443)}
-def _local(host) -> bool: return LOOPBACK and str(host) in ("127.0.0.1", "localhost", "::1") or str(host) in ALLOW or "*" in _ALLOW.split(",")
+def _resolve() -> set: return {a[4][0] for h in _ALLOW.split(",") if h and h != "*" for a in socket.getaddrinfo(h, 443)}
+ALLOW = _resolve()
+# ...looked up again when an address is not among them (walk 27: the gateway's DNS moved mid-walk, its new address was blocked, and six turns
+# failed as the harness's fault - read as the product's)
+def _allowed(host) -> bool:
+    if str(host) in ALLOW: return True
+    try: ALLOW.update(_resolve())
+    except OSError: return False
+    return str(host) in ALLOW
+def _local(host) -> bool: return LOOPBACK and str(host) in ("127.0.0.1", "localhost", "::1") or "*" in _ALLOW.split(",") or bool(_ALLOW) and _allowed(host)
 
 
 class NoOutboundSocket(socket.socket):
@@ -85,6 +93,23 @@ def _install_fresh_routes(app, store):
         threading.Thread(target=start, daemon=True).start()
         return {"opening": True}
 
+    @app.post("/api/fixture/signin-cli")
+    def fixture_signin_cli(body: dict = Body(...)):
+        """Every CLI's sign-in is the stand-in login (tests/fake_login_cli.py: a wrapped link, then a code prompt - `device`: a code shown to him),
+        and what Taskuary opens in his browser is kept in a list here, never opened on this machine (browser/signin-rec.mjs)."""
+        from taskuary import clisetup
+        fake, opened = str(Path(__file__).resolve().parents[2] / "tests" / "fake_login_cli.py"), []
+        clisetup.command = lambda name, login=False: [sys.executable, fake, *(["--device"] if body.get("device") else [])]
+        clisetup.agent_env = lambda: {}
+        import taskuary.acpadapter as acp; acp.start = lambda name: False
+        clisetup.webbrowser = type("Opened", (), {"open": staticmethod(opened.append), "seen": opened})
+        return {"ok": True}
+
+    @app.get("/api/fixture/signin-opened")
+    def fixture_signin_opened():
+        from taskuary import clisetup
+        return {"opened": list(getattr(clisetup.webbrowser, "seen", []))}
+
     @app.post("/api/fixture/coding")
     def fixture_coding(body: dict = Body(...)):
         """A coding task on a repository of the home's own, its agent the stand-in ACP adapter (tests/fake_acp_server.py), Developer mode on -
@@ -96,7 +121,6 @@ def _install_fresh_routes(app, store):
         git = lambda *a: subprocess.run([body.get("git") or "git", "-C", str(repo), *a], check=True, capture_output=True)
         git("init", "-q"); git("config", "user.name", "Alex Doyle"); git("config", "user.email", "alex@northwind.example"); git("add", "."); git("commit", "-qm", "start", "--allow-empty")       # ...a second coding task of one home: nothing new to commit
         store.set_setting(agents.DEV_MODE, "1", "owner")
-        if "pty" in body: store.set_setting(agents.ACP_SETTING, "0" if body["pty"] else "1", "owner")      # ...in its terminal, not over ACP
         fake = str(Path(__file__).resolve().parents[2] / "tests" / "fake_acp_server.py")
         # ...under the CLI's own name too: a conversation reopened after a restart starts its session by the name it kept (waitroom.reopen_coding)
         # ...`real`: the CLI on PATH through its own adapter, not the stand-in (a recorded walk with TASKUARY_BROWSER_REAL_CLI)
@@ -107,7 +131,7 @@ def _install_fresh_routes(app, store):
         if body.get("conversation"):
             store.set_setting("owner_name", "Alex Doyle", "owner"); store.set_setting("owner_email", "alex@northwind.example", "owner")
             store.add_message({"TaskId": tid, "ExternalId": f"fx-coding-{tid}", "ConversationId": body["conversation"], "Channel": "email", "FromName": "Gail Moreno",
-                               "FromEmail": "gail@northwind.example", "ToEmail": "alex@northwind.example", "Subject": "Ledger totals", "Status": "routed",
+                               "FromEmail": "gail@northwind.example", "ToEmail": "alex@northwind.example", "SourceName": "alex@northwind.example", "Subject": "Ledger totals", "Status": "routed",
                                "BodyText": "Hi Alex, could someone comment the totals function in the ledger? Thanks, Gail"})
         return {"taskId": tid, "repo": str(repo)}
 
@@ -143,16 +167,22 @@ def _install_fresh_routes(app, store):
         """A task from a mail of Erin Blake's with a reply already drafted for it - the arrival road's draft, waiting (browser/cards-in-their-turn).
         `kind`: the task's kind (general by default; `coding` on the stand-in ACP agent, after /api/fixture/coding); `title` and `sent`: another
         mail of its own, at its own time (browser/walk-presses: an arrival mid-walk)."""
+        # ...`watched`: no reply drafted on it, as triage leaves a thread somebody else handles
         # ...the owner named, so a colleague on his own domain is no stranger (senders.own_domains)
         store.set_setting("owner_name", "Alex Doyle", "owner"); store.set_setting("owner_email", "alex@northwind.example", "owner")
         tid = store.create_task({"Title": body.get("title") or "Vendor review for Erin", "Kind": body.get("kind") or "general", "Status": "open",
                                  "Summary": "Erin Blake asks for our review of the vendor tool"}, "owner")
+        # ...`watched`: triage read it as somebody else's to handle - under Watching, a plain to-do no agent works (browser trust on a watched task)
+        if body.get("watched"):
+            from taskuary import watch
+            watch.watch(store, tid, "triage")
         who, addr = ("Paula Vance", "paula@vendor.example") if body.get("stranger") else ("Erin Blake", "erin@northwind.example")
         ch = body.get("channel") or "email"           # ...a chat channel's task (teams, whatsapp): its reply is copied, never sent from here
         mid = store.add_message({"TaskId": tid, "ExternalId": f"fx-{tid}", "Channel": ch, "FromName": who, "FromEmail": addr,
-                                 "ToEmail": "alex@northwind.example", "Subject": body.get("title") or "Your review of the tool?", "SentAt": body.get("sent") or "2026-11-10 08:00:00",
+                                 "ToEmail": "alex@northwind.example", **({"SourceName": "alex@northwind.example"} if ch == "email" else {}), "Subject": body.get("title") or "Your review of the tool?", "SentAt": body.get("sent") or "2026-11-10 08:00:00",
                                  "ConversationId": body.get("conversation"),
                                  "BodyText": f"Hi Alex, could you send me your review of the tool? Thanks, {who.split()[0]}", "Status": "routed"})
+        if body.get("watched"): return {"taskId": tid, "messageId": mid}
         # ...`owed`: the reply as arrival opens it - no words yet, the agent's to write (ingest: reply_to_agent); `needs`: and its drafter said why not
         if body.get("owed"):
             rid = store.add_review({"TaskId": tid, "MessageId": mid, "Kind": "draft", "Status": "pending", "Origin": "triage", "Channel": "email",
@@ -162,15 +192,6 @@ def _install_fresh_routes(app, store):
         rid = store.add_review({"TaskId": tid, "MessageId": mid, "Kind": "draft_reply", "Status": "pending", "Channel": ch,
                                 "DraftText": body.get("draft") or "Hi Erin, here is a long review of every flaw we found in the tool, one by one. Alex"})
         return {"taskId": tid, "reviewId": rid, "messageId": mid}
-
-    @app.post("/api/fixture/skill")
-    def fixture_skill(body: dict = Body(...)):
-        "A skill proposal on task `taskId`, as a job's ending drafts it - beside the reply that waits (browser/send-and-close over a skill)."
-        from taskuary import proposals
-        made = proposals.queue(store, int(body["taskId"]), {"action": "save_skill", "slug": body.get("slug") or "vendor-review",
-                               "text": "# Review a vendor tool\n\nWhen: a colleague asks for our review of a vendor tool.\n\n1. Collect the flaws.\n2. Send the review.\n",
-                               "why": "colleagues ask for vendor reviews every month"}, "assistant")
-        return {"reviewId": (made or {}).get("reviewId")}
 
     @app.post("/api/fixture/draft")
     def fixture_draft(body: dict = Body(...)):
@@ -246,14 +267,30 @@ def _install_fresh_routes(app, store):
         funnel._SOURCES["at"] = 0
         return {"messageId": mid, "sourceId": sid, "key": f"report:{mid}"}
 
+    # ...A BIG HOME'S SLOW READ (the owner's live app, 2026-12-03: a task's read took 7-18 s): `secs` added to every read of a task's detail
+    slow = {"secs": 0.0}
+    @app.post("/api/fixture/slow-reads")
+    def fixture_slow_reads(body: dict = Body(...)):
+        slow["secs"] = float(body.get("secs") or 0); return {"secs": slow["secs"]}
+    @app.middleware("http")
+    async def slow_reads(request, call_next):
+        import asyncio, re
+        if slow["secs"] and request.method == "GET" and re.fullmatch(r"/api/tasks/\d+", request.url.path): await asyncio.sleep(slow["secs"])
+        return await call_next(request)
+
     @app.post("/api/fixture/incoming")
     def fixture_incoming(body: dict = Body(...)):
-        "A mail from anyone (`from_email`, `from_name`, `subject`, `body`) taken in on the real arrival road, triage and all - a site's code, a vendor's answer."
+        """A mail from anyone (`from_email`, `from_name`, `subject`, `body`) taken in on the real arrival road, triage and all - a site's code, a vendor's answer.
+        `conversation`: on that thread (a reply on a task's own); `verdict`: triage scripted to it, no model."""
+        import contextlib, json
+        from unittest import mock
         from taskuary import server
         ext = f"fx-in:{time.time()}"
-        return ingest.ingest_message(store, {"external_id": ext, "channel": "email", "subject": body.get("subject") or "", "body": body.get("body") or "", "conversation_id": ext,
-                                             "from_name": body.get("from_name") or "", "from_email": body["from_email"], "to": ["alex@northwind.example"],
-                                             "source_name": "alex@northwind.example"}, llm=server._llm())
+        llm = (lambda *a, **k: json.dumps(body["verdict"])) if body.get("verdict") else server._llm()
+        with mock.patch.object(ingest, "_spawn") if body.get("verdict") else contextlib.nullcontext():
+            return ingest.ingest_message(store, {"external_id": ext, "channel": "email", "subject": body.get("subject") or "", "body": body.get("body") or "",
+                                                 "conversation_id": body.get("conversation") or ext, "from_name": body.get("from_name") or "", "from_email": body["from_email"],
+                                                 "to": ["alex@northwind.example"], "source_name": "alex@northwind.example"}, llm=llm)
 
     @app.post("/api/fixture/press-page")
     def fixture_press_page(body: dict = Body(...)):
@@ -420,17 +457,15 @@ def _install_fresh_routes(app, store):
                                  "SourceRef": body.get("source") or None}, "owner")
         mid = store.add_message({"TaskId": tid, "ExternalId": f"fx-rows-{tid}", "Channel": body.get("channel") or "email", "FromName": "Erin Blake",
                                  "FromEmail": "erin@northwind.example", "ToEmail": "alex@northwind.example", "Subject": body.get("subject") or "Vendor plans",
+                                 **({"SourceName": "alex@northwind.example"} if (body.get("channel") or "email") == "email" else {}),      # ...the mailbox a poll stores it under: his Trust is kept per mailbox (senders.vouch)
                                  "SentAt": "2026-11-24 08:00:00", "BodyText": body.get("mail") or "Hi Alex, could you send me the plans? Thanks, Erin", "Status": "routed",
+                                 "ConversationId": body.get("conversation") or f"fx-rows-{tid}",       # ...her thread, a later mail on it joins the task (/api/fixture/incoming)
                                  # ...`meta`: what the poller kept on it - the line it quotes (ingest.with_parent), a one-to-one mark
                                  **({"MailMetaJson": json.dumps(body["meta"])} if body.get("meta") else {})})
         if body.get("github"):
             from taskuary import ci, github
             github.comment_issue = lambda *a, **k: "https://github.example/northwind/ledger/issues/12#issuecomment-1"
             ci._conn = lambda *a, **k: {"Secret": "fixture-token"}
-        if body.get("refuses"):
-            from taskuary import reports
-            def refused(_cfg): raise RuntimeError("LinkedIn refused the post: the token has expired - sign in again on its card.")
-            reports.REGISTRY[body["refuses"]] = refused
         # ...`connect`: the network's card connected, its act landing on a stand-in that answers with where it went
         # ...several at once (a list): each post goes on its own network's card (browser/card-line.mjs)
         cids = {}
@@ -439,6 +474,11 @@ def _install_fresh_routes(app, store):
             c = store.get_connector_by_type(net)
             cids[net] = store.save_connector({"ConnectorId": c["ConnectorId"], "Active": 1, "Secret": "fixture-token", "Roles": "tool"}, "owner")
             reports.REGISTRY[f"{net}_post"] = lambda cfg: {"rows": [{"url": "https://social.example/alex/posts/1"}], "columns": ["url"]}
+        # ...after `connect`: a connected network whose press fails
+        if body.get("refuses"):
+            from taskuary import reports
+            def refused(_cfg): raise RuntimeError("LinkedIn refused the post: the token has expired - sign in again on its card.")
+            reports.REGISTRY[body["refuses"]] = refused
         # ...`stands_in`: a network never set up whose Test and post answer from a stand-in - its setup filled under the card passes for real
         if body.get("stands_in"):
             from taskuary import reports
@@ -493,7 +533,7 @@ def _install_fresh_routes(app, store):
         store.set_setting("owner_name", "Alex Doyle", "owner"); store.set_setting("owner_email", "alex@northwind.example", "owner")
         tid = store.create_task({"Title": "Vendor portal access for Gail", "Kind": "general", "Status": "in_progress", "OriginBase": "owner"}, "owner")
         mail = lambda n, at, text: store.add_message({"TaskId": tid, "ExternalId": f"fx-{tid}-{n}", "Channel": "email", "FromName": "Gail Moreno",
-            "FromEmail": "gail@northwind.example", "ToEmail": "alex@northwind.example", "Subject": "Portal access?", "SentAt": at, "BodyText": text, "Status": "routed"})
+            "FromEmail": "gail@northwind.example", "ToEmail": "alex@northwind.example", "SourceName": "alex@northwind.example", "Subject": "Portal access?", "SentAt": at, "BodyText": text, "Status": "routed"})
         # ...her first mail was answered already: a reply that went, a round before (the live shape's task had one)
         first = mail(1, "2026-11-18 08:00:00", "Hi Alex, do we have the vendor portal yet? Gail")
         sent = store.add_review({"TaskId": tid, "MessageId": first, "Kind": "draft_reply", "Status": "pending", "Channel": "email", "DraftText": "Hi Gail, not yet - on it today. Alex"})
@@ -526,11 +566,6 @@ def _install_fresh_routes(app, store):
         rv = proposals.queue(store, tid, {"action": "change_routine", "routine": cfg["title"], "prompt": body["now"], "why": body.get("why") or "Make future posts short",
                                           **(body.get("change") or {})})
         out = {"taskId": tid, "sourceId": sid, "review": rv}
-        for i, e in enumerate(body.get("skill_edits") or []):
-            t2 = store.create_task({"Title": e.get("title") or "Make the posts punchier", "Kind": "general", "Status": "open"}, "owner")
-            store.add_comment(t2, general.BRIEF_ACTOR, general.USER_TYPE, e.get("ask") or "Make my social posts punchier.")
-            store.add_comment(t2, "assistant", general.ASSISTANT_TYPE, e.get("said") or "How your posts are written lives in the skill - the card below changes it on your press.")
-            out[f"skill{i}"] = {"taskId": t2, "review": proposals.queue(store, t2, {"action": "save_skill", "slug": e["name"], "text": e["text"], "why": e.get("why") or ""})}
         return out
 
     @app.post("/api/fixture/routine")
@@ -542,6 +577,44 @@ def _install_fresh_routes(app, store):
         cfg = {"type": "agent", "access": "write", **body["cfg"]}
         # ...by the editor's own save: a new routine starts on its next slot, never on the next tick (workflows.save)
         return {"sourceId": workflows.save(store, {"Channel": "report", "Address": cfg["title"], "Owner": "owner", "Active": 1, "ConfigJson": json.dumps(cfg)}, "owner")}
+
+    @app.post("/api/fixture/routine-runs")
+    def fixture_routine_runs(body: dict = Body(None)):
+        """A routine run on two days on its one task (browser/routine-fresh.mjs): each day its agent - stood in here, no model - asks the same
+        question for the day's idea, and the first day also left a post for his press. What the page must draw: the second day open, with its own
+        live questions card, and the first day folded above it as "Earlier runs (1)"."""
+        import json
+        from unittest import mock
+        from taskuary import general, ingest, workflows, workerstate as ws
+        store.set_setting("owner_name", "Alex Doyle", "owner"); store.set_setting("owner_email", "alex@northwind.example", "owner")
+        cfg = {"type": "agent", "access": "write", "title": "Social post drafts", "cron": "0 8 * * *",
+               "prompt": "Draft today's social posts for Northwind. Ask once for the day's idea if I have not given one."}
+        sid = workflows.save(store, {"Channel": "report", "Address": cfg["title"], "Owner": "owner", "Active": 1, "ConfigJson": json.dumps(cfg)}, "owner")
+        q = "What idea would you like today's Northwind posts to focus on?"
+        def day(n, said, post):
+            def agent(st, tid, brief=None):
+                st.add_comment(tid, general.BRIEF_ACTOR, general.USER_TYPE, brief)
+                time.sleep(1.1)
+                st.add_comment(tid, "assistant", general.ASSISTANT_TYPE, said)
+                ws.record(st, tid, f"fx-day-{n}", "input_needed", request_id=ws.request_id_for(q), text=q, source="api")
+                if post: st.add_review({"TaskId": tid, "Kind": "action", "Status": "pending", "Origin": "agent", "Reason": "the post you asked for",
+                                        "DraftText": json.dumps({"action": "run_tool", "type": "x_post", "text": post})})
+            with mock.patch.object(ingest, "_auto_general", agent): return workflows.run(store, store.get_source(sid), background=False)["task_id"]
+        tid = day(1, f"Yesterday's draft is below for your press. {q}", "Fresh sourdough at Northwind Bakery - three flavors, from Friday.")
+        from taskuary import chatlog
+        # ...its log the record, as on his home that was frozen long ago (chatlog.migrate): never rebuilt from the old list at the page's first read
+        with store.lock:
+            store.cx.execute("INSERT INTO chatlog_task (TaskId, Rev, Migrated) VALUES (?, 1, datetime('now')) ON CONFLICT(TaskId) DO UPDATE SET Migrated=excluded.Migrated", (tid,))
+            store.cx.commit()
+        chatlog.read(store, tid)
+        # ...`closed`: the first day's post went at his press and he marked the day done - the second run opens the task again (workflows.land)
+        if (body or {}).get("closed"):
+            for r in store._rows("SELECT ReviewId FROM review WHERE TaskId=? AND Status='pending'", (tid,)):
+                store.decide_review(r["ReviewId"], "approved", None, "owner")
+            store.update_task(tid, {"Status": "done"}, "owner")
+        time.sleep(2.2)
+        day(2, f"Today's drafts wait on your topic. {q}", None)
+        return {"taskId": tid, "sourceId": sid}
 
     @app.get("/api/fixture/skill/{name}")
     def fixture_skill_page(name: str):
@@ -578,6 +651,21 @@ def _install_fresh_routes(app, store):
         import json
         return json.loads((store.get_source(sid) or {}).get("ConfigJson") or "{}")
 
+    @app.post("/api/fixture/waiting-call")
+    def fixture_waiting_call(body: dict = Body(...)):
+        """A turn at work on one call that has waited `secs` seconds (browser/waiting-call.mjs): the browser opening a video search - the
+        shape another owner's turn stood in for five minutes with no word (2026-11-29)."""
+        from taskuary import chatlog
+        tid = store.create_task({"Title": "What about the MSO", "Kind": "general", "Status": "open"}, "owner")
+        store.add_comment(tid, "owner", "user", "what about the MSO")
+        n = chatlog.step(store, tid, "fx-wait", "c1", {"k": "tool", "name": "mcp__taskuary__browser", "text": "open",
+                                                       "args": {"act": "open", "url": "https://www.youtube.example/results?search_query=MSO+explained"}})
+        with store.lock: store.cx.execute("UPDATE chatlog SET At=At-? WHERE Id=?", (float(body.get("secs") or 25), n)); store.cx.commit()
+        # ...and the task at work, as it is while its call runs (no session of a real agent: OPENING alone says it)
+        from taskuary import general
+        general.OPENING.add(tid)
+        return {"taskId": tid}
+
     @app.post("/api/fixture/agent-says")
     def fixture_agent_says(body: dict = Body(...)):
         """The task's agent says `text` in a later turn - as one woken on the task does (browser/cards-stay.mjs: its words while a card still
@@ -589,7 +677,71 @@ def _install_fresh_routes(app, store):
                                   **{k: (json.dumps(v) if k in ("DraftText", "Deliver") and not isinstance(v, str) else v) for k, v in r.items()}})
                 for r in body.get("rows") or []]
         if body.get("text"): store.add_comment(tid, "assistant", general.ASSISTANT_TYPE, body["text"])
+        # ...`end`: and its turn ends there, as a worker records it (browser/queue-rec.mjs C: the tabs moved off a card come back after it)
+        if body.get("end"):
+            from taskuary import workerstate
+            workerstate.record(store, tid, "run1", "turn_end", text=body.get("text") or "", source="api")
         return {"ok": True, "reviewIds": rids}
+
+    @app.post("/api/fixture/chat-step")
+    def fixture_chat_step(body: dict = Body(...)):
+        """One step of a turn at work, as its agent's trace and tools write it (browser/order-rec.mjs - the owner's live app, 2026-12-02: a page
+        shown, then a question, then a video made while it waited): `start` a task with his line and a turn at work; `show` a picture of the
+        task's folder handed over by the show tool; `ask` its question card; `say` its words; `work` a command it ran; `end` the turn. His answer goes by the page's own route (/api/reviews/{id}/decide)."""
+        import base64, json, time
+        from taskuary import agenttools, chatlog, general, outputs, proposals
+        if body.get("start"):
+            tid = store.create_task({"Title": body["start"], "Kind": "general", "Status": "open"}, "owner")
+            store.add_comment(tid, "owner", general.USER_TYPE, body.get("line") or body["start"])
+            chatlog.put(store, tid, "turn", "t:1", {"started": time.time()}, state="working")
+            return {"taskId": tid}
+        tid, op = int(body["taskId"]), body.get("op")
+        if op == "show":
+            p = outputs.folder(tid) / body.get("name", "page.png"); p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))
+            return {"said": agenttools.call(store, tid, "show", {"files": [str(p)]}, {})}
+        if op == "ask":
+            p, why = proposals.asks_card("", [{"question": body.get("question") or "Which one should the post name?", "choices": ["The first", "The second"]}])
+            proposals.queue(store, tid, p, "agent")
+            rid = store._one("SELECT MAX(ReviewId) AS m FROM review WHERE TaskId=?", (tid,))["m"]
+            return {"reviewId": rid, "shown": json.loads(store.get_review(rid)["DraftText"])}
+        if op == "say":       # ...its words between its steps, as its trace writes them (sampler.js counts them beside a card)
+            chatlog.step(store, tid, "fx-say", f"m-{time.time_ns()}", {"k": "said", "text": body.get("text") or "I'll put it on a card for you."}, state="completed")
+            return {"ok": True}
+        if op == "work":
+            chatlog.step(store, tid, "fx-run", f"c-{time.time_ns()}", {"k": "tool", "name": "Bash", "detail": body.get("detail") or "ffmpeg -i frames clip.mp4"}, state="completed")
+            return {"ok": True}
+        if op == "end":       # ...the turn ends, as its agent's last call files it (transientOverlay: nothing in the chat moves as it does)
+            chatlog.put(store, tid, "turn", "t:1", {"ended": time.time()}, state="done")
+            return {"ok": True}
+        return {"ok": False, "why": f"no op {op!r}"}
+
+    @app.post("/api/fixture/page-step")
+    def fixture_page_step(body: dict = Body(...)):
+        """A chat task's agent at work with its browser open, a step handed to him on its page and its hand_over call held there (browser/
+        pane-fold-rec.mjs): `start` the task (no AI runs - the session is the chat's own, standing); `aside` his line moves the chat past the
+        step, as typed in the box (general.take_line): set aside where it stood, its request closed, the held call answered once."""
+        import threading
+        from unittest import mock
+        from taskuary import agenttools, browserview, chatlog, pagestep, terminal
+        if body.get("start"):
+            tid = store.create_task({"Title": body["start"], "Kind": "general", "Status": "open"}, "owner")
+            store.add_comment(tid, "owner", general.USER_TYPE, body.get("line") or body["start"])
+            chatlog.put(store, tid, "turn", "t:1", {"started": time.time()}, state="working")
+            s = general.GeneralSession(store, tid); s.alive, s.busy = True, True
+            terminal.SESSIONS[s.sid] = s
+            fixture_browser_page({"taskId": tid, "url": body.get("url") or "https://portal.vendor.example/login"})
+            req = browserview.your_turn(store, tid, s.sid, body.get("what") or "sign in to the vendor portal", watch=None)
+            pagestep.sync(store, tid)
+            rid = pagestep.card_id(store, tid, req)
+            threading.Thread(target=lambda: agenttools.wait_for(store, tid, [rid]), daemon=True).start()
+            return {"taskId": tid, "sid": s.sid, "reviewId": rid}
+        tid = int(body["taskId"])
+        if body.get("aside"):
+            with mock.patch.object(general, "_start_behind", lambda *a, **k: None), mock.patch.object(general, "_start_line", lambda *a, **k: None):
+                out = general.take_line(store, tid, body["aside"], wait=False)
+            return {"ok": True, "out": {k: v for k, v in (out or {}).items() if isinstance(v, (str, int, bool))}}
+        return {"ok": False}
 
     @app.post("/api/fixture/no-readonly")
     def fixture_no_readonly(body: dict = Body(...)):
@@ -661,9 +813,21 @@ async def run() -> None:
     if FRESH and os.environ.get("TASKUARY_FIXTURE_GALLERY") == "1":
         from fixture_gallery import install as install_gallery
         install_gallery(app, store)
+    # ...the eval set (evals/README.md): a task's stand-in world and the records its scorer reads, never set in CI
+    if FRESH and os.environ.get("TASKUARY_FIXTURE_EVALS") == "1":
+        from evals.world import install as install_evals
+        install_evals(app, store)
+    # ...the fold walk (fold-walk.mjs): the stand-in CLIs on a road, its turns scripted, never set in CI
+    if FRESH and os.environ.get("TASKUARY_FIXTURE_WALK") == "1":
+        from fixture_walk import install as install_walk
+        install_walk(app, store)
     if not FRESH:
         from fixture_changes import install_processing_changes
         install_processing_changes(app, store)
+    # ...a start from an item with a stand-in agent (item-start.mjs), never set in CI
+    if not FRESH and os.environ.get("TASKUARY_FIXTURE_ITEMS") == "1":
+        from fixture_items import install as install_items
+        install_items(app, store)
 
     config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning")
     server = uvicorn.Server(config)

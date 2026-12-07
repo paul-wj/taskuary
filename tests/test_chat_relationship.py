@@ -54,8 +54,6 @@ class OneVerdictTests(unittest.TestCase):
         cands = seen[0]['user']['same_day_lines']
         self.assertEqual([c['id'] for c in cands], [self.first['message_id']])
         self.assertIn('dashboard', cands[0]['text']); self.assertEqual(cands[0]['task_id'], self.first['task_id'])
-        self.assertIn('relationship', seen[0]['system'])
-        self.assertNotIn('is NEW part of the ask already open', seen[0]['system'])   # the separate classifier is gone
 
     def test_continues_joins_the_related_lines_task(self):
         out = line(self.s, 'still broken by the way', f'{TODAY} 10:00:00', verdict(relationship='continues', related=[self.first['message_id']]))
@@ -137,7 +135,6 @@ class SameDayTests(unittest.TestCase):
     def test_an_old_task_in_the_room_is_never_joined_on_the_room_id_alone(self):
         s = MemoryStore()
         old = line(s, 'the agent isnt working on my dashboard', '2026-08-20 09:00:00', verdict())
-        s.set_setting('intent_classify_enabled', '0', 'owner')
         out = line(s, 'Also, a completely different thing', f'{TODAY} 09:00:00', None)
         self.assertNotEqual(out['task_id'], old['task_id'])
 

@@ -32,8 +32,9 @@ def _collect(*names):
 
 # the interactive terminal needs pywinpty's binaries too (conpty.dll, winpty-agent.exe...); pyte
 # renders session transcripts (terminal.render) and wcwidth, which it uses, ships data tables;
-# pip rides along so the Install button works on the exe as well (deps._pip_here)
-datas, bins, hidden = _collect('winpty', 'wcwidth', 'pip', *BUNDLE)
+# pip rides along so the Install button works on the exe as well (deps._pip_here); imageio_ffmpeg with its ffmpeg binary, a data
+# file of imageio_ffmpeg.binaries that get_ffmpeg_exe() looks for (as PyInstaller's own hook collects it): a post's video made MP4
+datas, bins, hidden = _collect('winpty', 'wcwidth', 'pip', 'imageio_ffmpeg', *BUNDLE)
 
 a = Analysis(['taskuary/desktop.py'],
              # templates/ too: the operator documents (SOUL.md, CODING.md, TRIAGE.md...) seed the store
@@ -52,7 +53,7 @@ a = Analysis(['taskuary/desktop.py'],
                     # answer how Taskuary itself works (TQ-1251: "Taskuary doesnt know about itself")
                     ('docs/site/*.md', 'docs/site'), *datas],
              binaries=bins,
-             hiddenimports=['taskuary.server', 'taskuary.gate', 'taskuary.cli',   # ...the modules an agent's launchers run (desktop.as_module)
+             hiddenimports=['taskuary.server', 'taskuary.gate', 'taskuary.cli', 'taskuary.sandbox_win', 'taskuary.sandboxsetup', 'taskuary.ptyrelay',   # ...the modules an agent's launchers run (desktop.as_module)
                             'webview.platforms.edgechromium', 'webview.platforms.winforms',
                             'websockets', 'uvicorn.protocols.websockets.websockets_impl', 'pyte', *hidden],
              excludes=['tkinter', 'matplotlib', 'PIL'])

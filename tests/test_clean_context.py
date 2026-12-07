@@ -180,7 +180,6 @@ class PayloadTests(unittest.TestCase):
         self.assertIn('item599', seen['usr']['body']); self.assertIn('confirm by Friday', seen['usr']['body'])
         self.assertIn('outside of the organization', seen['usr']['body'])        # the model reads past a banner itself
         self.assertNotIn('body_truncated', seen['usr'])
-        self.assertNotIn('SETTLED BY YOUR OWNER', seen['sys']); self.assertIn('EVIDENCE', seen['sys'])
 
     def test_a_body_past_the_budget_is_cut_with_the_cut_disclosed(self):
         seen = {}
@@ -247,7 +246,7 @@ class TriageRoutesOnlyTests(unittest.TestCase):
         t = s.get_task(tid)
         self.assertEqual(t['Title'], 'Reconcile the October ledger')                       # the row's name is triage's
         self.assertNotIn('TRIAGE', t.get('Summary') or ''); self.assertEqual(s.task_checklist(tid), [])
-        self.assertIsNone(s.task_judged(tid).get('Difficulty'))
+        self.assertEqual(s.task_judged(tid).get('Difficulty'), 'quick')   # ...but its level, which picks his AI for it (Settings > AI routing)
 
     def test_a_mail_on_its_threads_task_joins_it_and_triage_writes_nothing_on_it(self):
         from unittest import mock

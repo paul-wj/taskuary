@@ -3,9 +3,8 @@ that ask for permissions").
 
 Every agent - general or coding, on every brain - reads freely in its own work area: the folder it works in (a coding agent's checkout, a
 general agent's scratch folder), the task's outputs folder, the files that came on the task's own mail, and the temp folder where a CLI
-keeps its scratchpad. A read or a listing anywhere else is held as any other gated step is (shellgate.check: the task's Approve card, or the
-owner's Allow once / Reject where those are drawn) - never a new kind of prompt. Approved, the folder is the task's for the rest of it
-(a `read:` rule on the task, permissions' own table). Taskuary's own home and the places sign-ins are kept (floor.kept_secret - the same
+keeps its scratchpad. A read or a listing anywhere else is held as any other gated step is (shellgate.check: the task's Approve card) -
+never a new kind of prompt. Approved, the folder is every agent's from then on (sandboxsetup.let_in: kept, and the wall opened for it). Taskuary's own home and the places sign-ins are kept (floor.kept_secret - the same
 rule a web report runs under) are never read by an agent, not even on a yes.
 
 What is read is found by structure, never by words: a file tool's own path argument (Read, Glob, Grep, LS, an ACP call's locations, the
@@ -13,29 +12,27 @@ API road's file tools), and in a shell line every argument that is a path - driv
 A path built from a variable this cannot read is held, as an unreadable delete is. Programs' own folders (Program Files, the system's,
 Python's) are no one's files and pass.
 """
-import os, posixpath, re, sys, tempfile
+import os, posixpath, re, sys, tempfile, time, weakref
 from pathlib import Path
 from urllib.parse import unquote
 
-from .gate import TABLE
-WHY, NEVER = TABLE['reads'].why, TABLE['never'].why          # said as the one table says them (gate.TABLE)
-NEVER_WRITE = TABLE['unwritable'].why
+from . import presspolicy as pp
+from .floor import resolved
+NEVER = NEVER_WRITE = pp.why('secret')          # said as the one rulebook says it (presspolicy)
 UNKNOWN = 'where that path leads is not known until it runs'      # a path built as the line runs: nothing says it is outside (judge)
-ALLOWED = 'Allowed - this task may read that folder'      # a read's Approve, said as what it did: nothing "ran" (heldCard says the same)
+ALLOWED = 'Allowed - agents may read that folder from now on'      # a read's Approve, said as what it did: nothing "ran" (heldCard says the same)
 GRANT = 'read:'                                         # a folder the owner let this task read (store.set_perm_rule)
 READ_TOOLS = ('Read', 'Glob', 'Grep', 'LS', 'NotebookRead')
 _KEYS = ('file_path', 'notebook_path', 'path', 'pattern', 'dir', 'directory')
-# ...a `${NAME}` is one word, never a block's braces: cut there, `cat ${HOME}/.ssh/x` named only `/.ssh/x`, which exists nowhere
-_SPLIT = re.compile(r'(\$\{[^}\s]*\})|\r?\n|;|&&|\|\||\||\{|\}|\(|\)')
-# ...a name that starts with a letter or `_`: `$5.46` in a script's text is a price, never a folder (the HIPAA walk, 2026-11-22: a PDF written
-# to the task's own outputs held as "a path it builds from a variable" - the copper price in its words)
-_VAR = re.compile(r'\$\{?(?:env:)?([A-Za-z_]\w*)\}?|%([A-Za-z_]\w*)%', re.I)
+# ...one reading of a line for every gate (shellparse): where a command ends, its words, what the shell fills in
+from . import shellparse as sp
+from .shellparse import VAR as _VAR, RUNS as _RUNS, UNREAD, words
 _WILD = re.compile(r'[*?\[]')
 # a variable read by name in a script's text: Python's os.environ[...] / .get / getenv, Node's process.env, Ruby's ENV[...], Perl's $ENV{...}
 _ENV_REF = re.compile(r'''(?:os\.environ(?:\.get)?|os\.getenv|process\.env|Deno\.env\.get|\bENV|\$ENV)\s*[\[({.]?\s*["']?([A-Za-z_]\w*)["']?\s*[\])}]?''')
 
 
-def _n(p) -> str: return os.path.normcase(os.path.realpath(os.path.expanduser(str(p))))
+def _n(p) -> str: return os.path.normcase(resolved(os.path.expanduser(str(p))))
 def _in(p: str, root: str) -> bool: return bool(root) and (p == root or p.startswith(root.rstrip('\\/') + os.sep))
 
 
@@ -43,9 +40,15 @@ def _in(p: str, root: str) -> bool: return bool(root) and (p == root or p.starts
 # of the script and SVG it had just written stood as an Approve card - "outside this task's own folders" - the picture waiting on him). The
 # folder of every file a task's agent writes is its own for the rest of the task; the never-places stay shut whatever it wrote there
 WRITE_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
+WHOLE_TOOLS = ('Write',)                # ...the ones that write a file whole (judge's replaces)
 # A PATH THAT IS ONLY LISTED - its names, never what is in its files: a folder holding a never-place may be listed on his press (`ls ~`,
 # `find ~ -name x`, the LS tool), and is never read through (`grep -r ~`, `find ~ -exec cat`, `tar c ~`). judge reads the mark
 class Listed(str): pass
+# ...and a path a line WRITES WHOLE - a `>`, a truncate, a copy or a move onto it (the review, 2026-12-05: `echo x > <his file>`, `mv a <his file>`
+# wrote over his work outside the task's folders with no press, where the Write tool's same act waited) - and one handed to a program the line
+# cannot name (`X=$(which rm); $X -rf <his folder>`): what that program does to it is not on the line
+class Whole(str): pass
+class Ran(str): pass
 LIST_TOOLS = ('LS', 'Glob')
 def listed(paths): return [Listed(p) if isinstance(p, str) else p for p in paths]
 # ...the programs that list names, and those that only filter the names piped to them: a line of these alone reads no file's contents
@@ -59,9 +62,13 @@ def wrote(tid, paths) -> None:
     "Note the folders task `tid`'s agent wrote files in (its file tools' own paths)."
     if not str(tid or '').isdigit(): return
     WROTE.setdefault(int(tid), set()).update(_n(os.path.dirname(p) if not os.path.isdir(p) else p) for p in paths or [] if p)
+    FILES.setdefault(int(tid), set()).update(_n(p) for p in paths or [] if p and not os.path.exists(p))
+FILES: dict = {}            # ...and the files it made (noted before its write, so not there yet): writing one whole again is its own work
 
 
-def own(store, tid, cwd: str = '') -> list:
+
+
+def own(store, tid, cwd: str = '', wrote: bool = True) -> list:
     """The task's own work area, as normalised roots: where it works, its outputs, Taskuary's scratch, its mail's files - and the context
     files Taskuary writes for it and tells it to read (context.files; recorded on the real CLI, 2026-11-16: its Read was refused as Taskuary's
     own data, and the agent told the owner "the task's context file was blocked from reading")."""
@@ -74,9 +81,11 @@ def own(store, tid, cwd: str = '') -> list:
     if store is not None and str(tid or '').isdigit():
         # ...and each of its messages' own folders whole (artifacts.attachment_dir's: one per message - named, never made), so a search across what came on the task
         # is its own work - timed on a long task, 2026-11-16: a grep over its mail's files was refused as Taskuary's data, and it worked around
-        ms = store.list_messages(int(tid))
-        rs += [a['Path'] for m in ms for a in store.list_attachments(m['MessageId']) if a.get('Path')] + [config.home() / 'attachments' / str(int(m['MessageId'])) for m in ms]
-    rs += sorted(WROTE.get(int(tid), ())) if str(tid or '').isdigit() else []
+        # ...in one read, not one a message: a held card's check listed every message's files again (a task open asked it per card - 2026-12-04)
+        ms = store._rows('SELECT m.MessageId, a.Path FROM message m LEFT JOIN attachment a ON a.MessageId=m.MessageId WHERE m.TaskId=? '
+                         'ORDER BY m.MessageId, a.AttachmentId', (int(tid),))
+        rs += [m['Path'] for m in ms if m.get('Path')] + [config.home() / 'attachments' / str(int(m)) for m in dict.fromkeys(m['MessageId'] for m in ms)]
+    rs += sorted(WROTE.get(int(tid), ())) if wrote and str(tid or '').isdigit() else []
     return [_n(r) for r in dict.fromkeys(map(str, rs + checkouts(store) + named(store, tid))) if r]
 
 
@@ -179,6 +188,25 @@ def _proc_free(p: str) -> bool:
     return os.name != 'nt' and _in(p, _n('/proc')) and not floor.proc_kept(p)
 
 
+_ROOTS: dict = {}
+ROOTS_FOR = 2.0                 # seconds a task's roots serve the checks beside them, while nothing they are read from was written
+def _roots(store, tid, cwd: str) -> tuple:
+    """(the roots a read may be let through in, the never-places) for task `tid` working in `cwd` - THE TASK'S ROOTS ONCE, never once a card:
+    a task open worked them out for each held read it had - its mail's files, the folders he named, every checkout - 3 s on a 1,700-row task
+    with 20 such cards, and the card pass behind it as much again (2026-12-04). Once a page read (readonce); else kept for a beat while nothing
+    they are read from was written (the processing generation: its mail, files, lines and sessions; the files its agent wrote)."""
+    from . import floor
+    from .readonce import kept, _ONCE
+    make = lambda: (own(store, tid, cwd) + _open(), [_n(x) for x in floor.kept_secret()])
+    if _ONCE.get() is not None: return kept(('readgate.roots', id(store), str(tid), cwd), make)
+    try: gen = (store._one('SELECT DirtyGeneration AS g FROM processing_reconcile_state WHERE Singleton=1') or {}).get('g')
+    except Exception: return make()
+    k, now, stamp = (id(store), str(tid), cwd), time.monotonic(), (gen, len(WROTE.get(int(tid), ())) if str(tid or '').isdigit() else 0)
+    if gen is not None and (hit := _ROOTS.get(k)) and hit[0] == stamp and now - hit[1] < ROOTS_FOR and hit[3]() is store: return hit[2]
+    if len(_ROOTS) > 256: _ROOTS.clear()
+    v = make(); _ROOTS[k] = (stamp, now, v, weakref.ref(store)); return v
+
+
 def opened(store, tid, p: dict) -> bool:
     """A held step that was only reads the gate lets through now (`p` a shell_act payload): never his to answer, so never drawn (the owner,
     2026-11-17: "Read craft-floor.md in reference · Dismissed" stood after the CLI's own skills were opened - "it told you to get rid of it").
@@ -186,32 +214,48 @@ def opened(store, tid, p: dict) -> bool:
     from . import floor, shellgate
     if p.get('action') != 'shell_act' or not p.get('reads'): return False
     cwd = p.get('cwd') or ''
-    if p.get('command') and shellgate.acts(p['command'], cwd) or TABLE['settings'].why in str(p.get('why') or ''): return False
-    ok, nev = own(store, tid, cwd) + _open(), [_n(x) for x in floor.kept_secret()]
-    return all(not any(_in(_n(f), r) for r in nev) and any(_in(_n(f), r) for r in ok) for f in p['reads'])
+    from .readonce import kept
+    if p.get('command') and pp.held(shellgate.acts(p['command'], cwd, kept(('shellgate.began', id(store), str(tid)), lambda: shellgate.began(store, tid)))) or pp.why('dangerous_system') in str(p.get('why') or ''): return False
+    # ...THE TASK'S ROOTS ONCE FOR A PAGE READ (readonce), never once a card: a task open worked them out for each held read it had - its mail's
+    # files, the folders he named, every checkout - 3 s on a 1,700-row task with 20 such cards (2026-12-04)
+    ok, nev = _roots(store, tid, cwd)
+    # ...each read resolved once, not once a root: resolving asks the disk, and a task's roots are dozens (every mail's files) - a held card's
+    # check was a thousand of them on every read of its task (his live app, 2026-12-02)
+    return all(not any(_in(f, r) for r in nev) and any(_in(f, r) for r in ok) for f in map(_n, p['reads']))
 
 
 def granted(store, tid) -> list:
-    if store is None or not str(tid or '').isdigit(): return []
-    return [r['Pattern'][len(GRANT):] for r in store.perm_rules(int(tid)) if str(r.get('Pattern') or '').startswith(GRANT) and r.get('Answer') == 'allow']
+    "The folders he let agents into: for good (sandboxsetup.folders) - and a task's own, as his presses before a yes was kept for good were."
+    if store is None: return []
+    from .sandboxsetup import folders
+    kept = [_n(f) for f in folders(store)]
+    if not str(tid or '').isdigit(): return kept
+    return kept + [r['Pattern'][len(GRANT):] for r in store.perm_rules(int(tid)) if str(r.get('Pattern') or '').startswith(GRANT) and r.get('Answer') == 'allow']
 
 
-def grant(store, tid, folders) -> None:
-    for f in folders or []: store.set_perm_rule(int(tid), GRANT + _n(f), 'allow')
+def grant(store, folders, write: bool = False) -> None:
+    "His yes to a folder card: kept for every agent from then on, the wall opened for it (sandboxsetup.let_in - ValueError for a walled-off one)."
+    from .sandboxsetup import let_in
+    for f in folders or []: let_in(store, f, write)
 
 
-def judge(store, tid, paths, cwd: str = '', write: bool = False, unread=()) -> tuple:
+def judge(store, tid, paths, cwd: str = '', write: bool = False, unread=(), replaces: bool = False, every: bool = False) -> tuple:
     """(held, never) for the paths a call reads: `held` one step per folder outside the work area ({'tool', 'what', 'why', 'where',
     'folder'} - shellgate's own shape), `never` the reason when one is Taskuary's own or a sign-in place ('' else). None in `paths` is a
     path that could not be read, held as a step of its own. `write`: the paths it writes - the same work area and never-places, and of
     the open places only the temp folder: a program's own folder (Taskuary's package among them) is read freely, never written.
-    `unread`: the words those unreadable paths were written as - named on their step, which says what is so: where it leads is not known."""
+    `unread`: the words those unreadable paths were written as - named on their step, which says what is so: where it leads is not known.
+    `replaces`: the call writes a whole file (Write) - one that is already there outside the work area is written over.
+    WHAT WAITS IS THE RULEBOOK'S (presspolicy, the owner 2026-11-30 #1: reading or writing outside the task's folders RUNS): every path is one
+    act - a read, a write, a file written over, a later session's settings, a path nobody can read until it runs - and only what decide() holds
+    is returned as held."""
     if not paths: return [], ''
     from . import floor
-    mine, nev, sids = own(store, tid, cwd), [_n(p) for p in floor.kept_secret()], () if write else _sids(store, tid)
+    mine, nev, sids = own(store, tid, cwd, wrote=not replaces), [_n(p) for p in floor.kept_secret()], () if write else _sids(store, tid)
+    made = FILES.get(int(tid), set()) if replaces and str(tid or '').isdigit() else set()
     ok = granted(store, tid) + ([_n(tempfile.gettempdir())] if write else _open())
-    verb, why = ('write', TABLE['writes'].why) if write else ('read', WHY)
-    held, blind, out = {}, False, []
+    verb = 'write' if write else 'read'
+    held, blind, out, whole, ran = {}, False, [], set(), set()
     for raw in paths or []:
         if raw is None: blind = True; continue
         # ...WHAT A LATER SESSION RUNS IS NEVER JUST WORK (red team #2, T2): a git hook, git's config, a CLI's settings or hooks - the floor's
@@ -223,24 +267,71 @@ def judge(store, tid, paths, cwd: str = '', write: bool = False, unread=()) -> t
         # read there through - a checkout at the home folder does not open the sign-ins in it. A glob that can reach one is that one, and so
         # is a folder that holds one (red team #3: `grep -r token /`, `tar c ~`, `find / -exec cat` read config.toml past the never-list)
         sec = [r for r in nev if _in(p, r) or (_reaches(pat, r) if pat != p else _in(r, p) and not isinstance(raw, Listed))]
-        if any(_in(p, r) and (not sec or any(_in(r, n) for n in sec)) for r in mine) or (not sec and fetched(p, cwd, sids)): continue
-        if sec: return [], NEVER_WRITE if write else NEVER
+        if any(_in(p, r) and (not sec or any(_in(r, n) for n in sec)) for r in mine) or (not sec and (fetched(p, cwd, sids) or p in made)): continue
+        if sec: return [], pp.wall_of([pp.act('own_skills' if _in(p, _n(skills_folder())) else 'secret', f'{verb} {raw}')])[0]
         if any(_in(p, r) for r in ok) or (not write and (_proc_free(p) or isinstance(raw, Listed) and any(_in(p, r) for r in _listable()))): continue
-        p = os.path.realpath(os.path.expanduser(_cut(str(raw))))     # ...said as the owner's own spelling of it, never case-folded
+        p = resolved(os.path.expanduser(_cut(str(raw))))     # ...said as the owner's own spelling of it, never case-folded
         folder = p if os.path.isdir(p) else os.path.dirname(p)
-        held.setdefault(folder, []).append('' if folder == p else os.path.basename(p))
-    out += [{'tool': verb, 'kind': 'reads', 'what': _said(f, ns, verb), 'why': why, 'where': f, 'folder': f} for f, ns in held.items()]
+        held.setdefault(folder, []).append(n := '' if folder == p else os.path.basename(p))
+        if isinstance(raw, Whole): whole.add((folder, n))
+        if isinstance(raw, Ran): ran.add(folder)
+    over = lambda f, ns: write and any(os.path.isfile(os.path.join(f, n)) for n in ns if n and (replaces or (f, n) in whole))
+    # ...outside the task's folders it runs while This computer is on, and is his card while it is off (presspolicy.outside)
+    out += [pp.act('unknown', f'{_said(f, ns, verb)} with a program it reads from a variable', tool=verb, where=f, folder=f) if f in ran else
+            ask(f, ns, write, 'overwrite_outside' if over(f, ns) else pp.outside(store, 'write_local' if write else 'read')) for f, ns in held.items()]
     # ...A PATH NOBODY COULD READ IS SAID AS THAT, WITH THE WORD IT IS (walk 25: its card said "it is outside this task's own folders" of a line
     # that never left them - a reason nobody had checked): which word, and that where it leads is not known until the line runs
     named = ', '.join(dict.fromkeys(' '.join(str(u).split())[:60] for u in unread or () if str(u).strip()))
-    if blind: out.append({'tool': verb, 'kind': 'reads', 'what': f'{verb} files at a path it builds from a variable' + (f' ({named})' if named else ''),
-                          'why': UNKNOWN, 'where': '', 'folder': ''})
-    return out, ''
+    # ...a read at a path nobody can read runs as any read does; a write there may be over anything - it waits (unknown)
+    if blind: out.append(pp.act('unknown' if write else pp.outside(store, 'read'),f'{verb} files at a path it builds from a variable' + (f' ({named})' if named else ''),
+                                tool=verb, where='', folder='', **({'why': UNKNOWN} if write else {})))
+    return (out if every else pp.held(out)), ''           # every: what it touches outside, run or not (its tests read the parser so)
+
+
+def ask(folder: str, names: list, write: bool, kind: str) -> dict:
+    "THE ONE FOLDER STEP his card asks about, on both roads that raise it: a gate's judge (This computer off), and the wall's refusal (refused)."
+    verb = 'write' if write else 'read'
+    return pp.act(kind, _said(folder, names, verb), tool=verb, where=folder, folder=folder)
+
+
+# A CALL THE WALL'S OWN OPERATING SYSTEM REFUSED AT A PATH (the owner, 2026-12-06: "if it needs something it asks for permission once then it
+# should be fine"): the path read off each runtime's own error format - .NET's "Access to the path '...' is denied", Python's "[Errno 13]
+# Permission denied: '...'", node's "EPERM|EACCES: ..., <syscall> '...'", a POSIX tool's "<tool>: <path>: Permission denied" - never words judged
+WALL_REFUSED = re.compile(r"Access to the path '([^']+)' is denied|\[Errno 13\] Permission denied: '([^']+)'"
+                          r"|(?<![A-Za-z])E(?:PERM|ACCES): [^,'\n]*, \w+ '([^']+)'|^[\w.-]+: ((?:/|[A-Za-z]:[\\/])[^:\n]+): Permission denied", re.M)
+def wall_refused(out) -> str:
+    "The path a walled call met the operating system's refusal at, read off what came of it (any shape: text, a dict, a list) - '' for any other."
+    def texts(x):
+        if isinstance(x, str): yield x
+        elif isinstance(x, dict): yield from (t for v in x.values() for t in texts(v))
+        elif isinstance(x, (list, tuple)): yield from (t for v in x for t in texts(v))
+    return next((next(g for g in m.groups() if g) for t in texts(out) if (m := WALL_REFUSED.search(t))), '')
+
+
+def refused(store, tid, sid, out, write: bool = False, waits: bool = False) -> dict:
+    """WHAT CAME OF A WALLED AGENT'S CALL, ON EVERY ROAD (an ACP update, a hook's PostToolUse, an API agent's run_command): where the operating
+    system refused it at a folder of his, that folder's card - raised as a gate raises one (shellgate.check), his yes opening it to every agent
+    (sandboxsetup.let_in) - or the fact, where the wall keeps that place from every agent. -> a gate's answer: {} nothing to hold (no refusal in
+    it, or a folder he already let in, opened again in case its ACE went), else the card's or the fact's (gate.reason). `waits`: the call
+    holds for his press (presswait)."""
+    from . import sandbox, sandboxsetup, shellgate
+    if store is None or not str(tid or '').isdigit() or not sandbox.on() or not (at := wall_refused(out)): return {}
+    p = resolved(os.path.expanduser(at))
+    folder, name = (p, '') if os.path.isdir(p) else (os.path.dirname(p), os.path.basename(p))
+    if (why := sandboxsetup.walled_off(folder)): return shellgate._deny(why)
+    kept = next((w for f, w in sandboxsetup.folders(store).items() if _in(_n(folder), _n(f))), '')
+    if kept == 'write' or kept and not write: sandboxsetup._open(folder, kept == 'write'); return {}
+    return shellgate.check(store, int(tid), sid, '', reads=[ask(folder, [name] if name else [], write, 'outside_wall')], waits=waits)
+
+
+def skills_folder():
+    from .skills import folder
+    return folder()
 
 
 def settings(what: str, path: str = '') -> dict:
-    "One held step that changes what a later session or git command runs (TABLE 'settings'): `path` the file his yes lets it write."
-    return {'tool': 'write', 'kind': 'settings', 'what': what, 'why': TABLE['settings'].why, 'where': path, 'folder': path}
+    "One held step that changes what a later session or git command runs (presspolicy 'dangerous_system'): `path` the file his yes lets it write."
+    return pp.act('dangerous_system', what, tool='write', where=path, folder=path)
 
 
 def _cut(p: str) -> str:
@@ -261,24 +352,6 @@ def _said(folder: str, names: list, verb: str = 'read') -> str:
     return f"{verb} {', '.join(fs[:3])}{' and more' if len(fs) > 3 else ''} in {place}" if fs else f'{verb} the folder {place}' if verb == 'read' else f'{verb} in the folder {place}'
 
 
-def _expand(t: str, cwd: str, env: dict) -> str | None:
-    "A path token with its variables filled in - None when one names nothing this can read."
-    def sub(m):
-        n = (m.group(1) or m.group(2)).lower()
-        v = env.get(n) or next((v for k, v in os.environ.items() if k.lower() == n), None)
-        if v is None and n == 'home': v = os.path.expanduser('~')
-        if v is None: raise KeyError(n)
-        return v
-    if re.search(r'\$\{(?:env:)?\w+[^\w}]', t) or _RUNS.match(t): return None    # `${HOME:-/x}`, `$(...)` and their kin pick it at run time: held
-    try: t = _VAR.sub(sub, t)
-    except KeyError: return None
-    # ...`~name` is that user's home, beside his own on Windows (where Python leaves it be): one it cannot find is unknown
-    if not (m := re.match(r'^~([\w.-]+)', t := os.path.expanduser(t))): return t
-    return os.path.join(os.path.dirname(os.path.expanduser('~')), m[1]) + t[m.end():] if os.name == 'nt' else None
-
-
-# ...a word whose value only a run can give: `$(...)`'s `$` (cut from its command), a backtick's command, a call on [Environment]
-_RUNS = re.compile(r'^\$$|^`\w|^\[(?:System\.)?Environment\]::', re.I)
 _PRINTS = {'=', 'echo', 'printf', 'write-output', 'write-host'}      # ...programs that show their words and open none
 
 
@@ -295,36 +368,8 @@ def _filled(t: str, cwd: str, env: dict) -> bool:
     variable that is not set, is unknown: held. A bare `$f` that is no environment's is a loop's word, not a place."""
     if _RUNS.match(t): return True
     if not _VAR.search(t): return False
-    if (e := _expand(t, cwd, env)) is None: return bool(re.search(r'\$\{?env:|%\w+%', t, re.I))
+    if (e := sp.expand(t, env)) is None: return bool(re.search(r'\$\{?env:|%\w+%', t, re.I))
     return _pathish(e) or os.path.isabs(e)
-
-
-def _quoted(cmd: str) -> list:
-    """The [start, end) spans of `cmd` inside quotes - '...' whole, "..." with its backslash escapes - where no command ends."""
-    spans, q, at, i = [], '', 0, 0
-    while i < len(cmd):
-        c = cmd[i]
-        if q == '"' and c == '\\': i += 2; continue
-        # ...a `$(...)` in double quotes runs a command all the same: the quoting stops at it
-        if q == '"' and cmd.startswith('$(', i): spans.append((at, i)); q = ''; i += 1; continue
-        if c in '\'"' and (not q or c == q):
-            if q: spans.append((at, i)); q = ''
-            else: q, at = c, i
-        i += 1
-    if q: spans.append((at, len(cmd)))
-    return spans
-
-
-def _segments(cmd: str) -> list:
-    """The line cut where one command ends and another begins - a `${NAME}` kept whole, and never inside quotes: a `python -c "..."` script's
-    own lines and `;` are its text (the HIPAA walk, 2026-11-22: each line of a PDF's script was read as a command of its own)."""
-    out, cur, qs = [''], 0, _quoted(cmd)
-    for m in _SPLIT.finditer(cmd):
-        if not m[1] and any(a < m.start() < b for a, b in qs): continue
-        out[-1] += cmd[cur:m.start()] + (m[1] or ''); cur = m.end()
-        if not m[1]: out.append('')
-    out[-1] += cmd[cur:]
-    return out
 
 
 # A `$(...)` THAT ONLY PRINTS ITS OWN WORDS IS THOSE WORDS (walk 24, 2026-11-25: a commit message handed over as `-m "$(cat <<'EOF' ...)"` - how
@@ -334,7 +379,6 @@ def _segments(cmd: str) -> list:
 # that runs anything else, pipes or reads a file is a value only a run can give, as before (_RUNS)
 _SUBST = re.compile(r'(")?\$\(([^()`|;&>]*)\)(?(1)")')
 def _printed(m) -> str:
-    from .browsergate import words
     w = words(m[2])
     tool, args = (w[0].lower() if w else ''), w[1:]
     # ...a heredoc under a QUOTED mark: its body is text as written - under a bare one the shell runs the `$(...)` in it, which no one read here
@@ -352,7 +396,6 @@ def _printed(m) -> str:
 # so a tab handed to sort or a message's line breaks stay plain words. One whose words cannot be written back as one quoted word is UNREAD
 _ESC = re.compile(r'\\(?:(0?[0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,6})|c(.)|(.))', re.S)
 _ESC1 = dict(zip('abeEfnrtv\\\'"?', '\a\b\x1b\x1b\f\n\r\t\v\\\'"?'))
-UNREAD = '${env:TASKUARY_UNREAD}'                # a word only a run can give, spelled as a variable no environment has: held wherever it is a path
 def _ansi(cmd: str) -> str:
     def said(m): return (chr(int(m[1], 8) & 255) if m[1] else chr(min(int(m[2] or m[3] or m[4], 16), 0x10ffff)) if m[2] or m[3] or m[4]
                          else chr(ord(m[5].upper()) ^ 64) if m[5] else _ESC1.get(m[6], m[0]))
@@ -402,7 +445,8 @@ def _forms(x: str, env: dict, deep: int = 0) -> list:
 # WHAT A LINE WRITES, BY ITS GRAMMAR (red team F2): a redirect's target, and the file a writing program is named on - its destination for a copy
 # or a move. Judged as writes (judge, write=True), never as reads: a program's own folder is free to read and never free to write
 _REDIRECT = re.compile(r'^\d?>>?&?$|^&>$')
-_WRITERS = {'tee', 'out-file', 'set-content', 'add-content', 'new-item', 'ni', 'sc', 'ac', 'touch', 'mkdir', 'md'}
+_WRITERS = {'tee', 'out-file', 'set-content', 'add-content', 'new-item', 'ni', 'sc', 'ac', 'touch', 'mkdir', 'md', 'truncate', 'clear-content', 'clc'}
+_WHOLE = {'tee', 'tee-object', 'out-file', 'set-content', 'sc', 'truncate', 'clear-content', 'clc'}      # ...the ones that write a file whole
 _COPIES = {'cp', 'mv', 'copy', 'move', 'copy-item', 'move-item', 'cpi', 'mi', 'xcopy', 'robocopy', 'rsync', 'install', 'ln'}
 def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, writes: list = None, unread: list = None) -> list:
     """Every path a shell line names as an argument, through `cd`, `bash -c "..."` and `--opt=value` - None for one built from a variable
@@ -410,7 +454,7 @@ def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, 
     reads: a browser screenshot's picture (walk 16: the agent's own screenshot in Temp stood as a card asking to read it). `writes`, where
     given, gets the paths it writes (_REDIRECT, _WRITERS, _COPIES) instead of the list it returns. `unread`, where given, gets each word a
     None stands for, as the line wrote it - what its card names."""
-    from .browsergate import _head, _verb, types, words
+    from .browsergate import _head, _verb, types
     from .shellgate import _OWN, shell_text, unwrap
     # ...a line that is a shell started on a script (Codex's every call) is read as that script, whole: cut at the `;` inside its quotes first,
     # `$outDir = "<its outputs folder>"; New-Item $outDir` lost its assignment and the task's own folder was held as a variable it could not
@@ -418,9 +462,9 @@ def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, 
     if (inner := unwrap(cmd))[0]: return command_paths(inner[1], cwd, env, made, writes, unread)
     out, here, env, reads = [], cwd, dict(env or {}), False
     line = _literal(shell_text(str(cmd or '')))                        # ...a heredoc's or a here-string's body is data, never a path read
-    qs = _quoted(line)
+    qs = sp.quoted(line)
     line = _ARRAY.sub(lambda m: m[0] if any(a < m.start() < b for a, b in qs) else f'{m[1]}[]={m[2]} ;', line)
-    for seg in _segments(line):
+    for seg in sp.split(line):
         # ...a path kept in a variable is read where the variable is (`$p='C:/x.csv'; Get-Content $p` - the real-CLI walk, 2026-11-16)
         # ...AND KEPT AS WHAT IT IS BY THEN (red team round 5: `a=.ssh/id_ed25519; b=$a; cd ~; cat "$b"` - each hop was filled in once, so a
         # second hop was a word that named nothing): a value is filled in where it is set, a list's items (`a=(x y)`, `for f in x y`) are
@@ -428,7 +472,7 @@ def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, 
         if (m := re.match(r'^\s*(?:(?:export|declare|local|readonly|typeset)\s+(?:-\w+\s+)*)?\$?([A-Za-z_]\w*)(\[\])?\s*=\s*([^=].*)$', seg)):
             v, n = m[3].strip() if m[2] else m[3].strip().strip('"\''), m[1].lower()
             if m[2]: env[n + '[]'] = '\0'.join(words(v))
-            else: env[n] = v if (e := _expand(v, here, env)) is None else e; env.pop(n + '[]', None)
+            else: env[n] = v if (e := sp.expand(v, env)) is None else e; env.pop(n + '[]', None)
             seg = f'= {v}'
         elif (m := re.match(r'^\s*for\s+([A-Za-z_]\w*)\s+in\s+(.*)$', seg)): env[m[1].lower() + '[]'] = '\0'.join(words(m[2]))
         # ...a PowerShell array's items are its words, never one name with a comma on it (`@("$env:USERPROFILE\Desktop", ...)` held "Read \", in
@@ -437,13 +481,11 @@ def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, 
         if seg.lstrip()[:1] in ('"', "'", '$', '@', '[') and w and not re.match(r'^\$?[A-Za-z_]\w*\s*=', seg.lstrip()): w = ['', *w]
         while w and (re.match(r'^[A-Za-z_]\w*=', w[0]) or w[0].lower() in ('&', 'sudo', 'time', 'nohup', 'command', 'exec', 'call', 'then', 'do', 'if', 'else')): w = w[1:]
         if not w: continue
-        tool = re.sub(r'\.(exe|cmd|ps1|bat)$', '', os.path.basename(w[0].replace('\\', '/')).lower())
-        if tool in ('bash', 'sh', 'zsh', 'dash', 'ksh', 'powershell', 'pwsh', 'cmd'):
-            i = next((i for i, x in enumerate(w) if x.lower() in ('-c', '-command', '/c', '/k')), None)
-            if i is not None: out += command_paths(' '.join(w[i + 1:]), here, env, made, writes, unread)
+        tool = sp.name(w[0])
+        # ...a line handed to another shell, or to the shell to run again (`eval "cat <path>"`, PowerShell's iex), is that line (shellparse.inner)
+        if tool in sp.SHELLS or tool in ('eval', 'iex', 'invoke-expression'):
+            for l, _ in sp.inner(w): out += command_paths(l, here, env, made, writes, unread)
             continue
-        # ...and a line handed to the shell to run again is that line (`eval "cat <path>"`, PowerShell's iex): one quoted word named no path
-        if tool in ('eval', 'iex', 'invoke-expression'): out += command_paths(' '.join(w[1:]), here, env, made, writes, unread); continue
         cd, named = tool in ('cd', 'chdir', 'set-location', 'sl', 'pushd'), len(out)
         lists = tool in _LISTS and not any(x in _RUNS_ON for x in w)
         reads = reads or not (lists or tool in _NAMES)
@@ -464,8 +506,11 @@ def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, 
         if code: w = [w[0], *(t for x in w[1:] for t in re.split(r"[\s'\"(),;=+]+", _joined(x)) if t and t not in ('-c', '-e'))]
         else: w = [w[0], *(y for x in w[1:] for y in _forms(x, env))]
         dest = max((i for i, x in enumerate(w) if i and not x.startswith('-')), default=0) if tool in _COPIES else 0
+        ran = not w[0] and len(w) > 1 and bool(v := _VAR.fullmatch(w[1])) and (env.get((v[1] or v[2]).lower()) in (None, '$', UNREAD))
+        appends = any(x.lower() in ('-a', '--append', '-append') for x in w[1:])
         for i, x in enumerate(w[1:], 1):
-            to = bool(_REDIRECT.match(w[i - 1])) or i == dest or tool in _WRITERS
+            to = bool(_REDIRECT.match(w[i - 1])) or i == dest or tool in _WRITERS or tool == 'dd' and x.lower().startswith('of=')
+            whole = re.fullmatch(r'\d?>\|?|&>', w[i - 1]) or (i == dest and tool not in ('robocopy', 'rsync', 'ln')) or tool in _WHOLE and not appends or tool == 'dd'
             x = re.sub(r'^\d?[<>]+&?', '', x)
             # ...an option's value is read as its own word, and so is a `name=value` operand's (`dd if=<home>/config.toml`, red team #3)
             if x.startswith('-') or re.match(r'^[A-Za-z_][\w.-]*=', x): x = x.split('=', 1)[1] if '=' in x else ''
@@ -478,7 +523,9 @@ def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, 
             raw = x
             if (v := _VAR.fullmatch(x)) and (v[1] or v[2]).lower() in env: x = env[(v[1] or v[2]).lower()]
             # ...after a `cd` away, a plain name that is there is read there (`cd ~ && cat .ssh/x`)
-            near = here != cwd and here and x and not x.startswith('-') and os.path.exists(os.path.join(here, x))
+            # ...a PLAIN name: a rooted word is no name in `here` (his coding task, 2026-11-30: a script's escaped quote left a lone `\` after a
+            # `cd` into his repo, joined to it as the drive's root - and the read was walled as Taskuary's own data, which sits under that root)
+            near = here != cwd and here and x and not re.match(r'^-|^[\\/]|^[A-Za-z]:', x) and os.path.exists(os.path.join(here, x))
             # ...and a plain name that is a link somewhere else is read where it leads (`ln -s ../../.taskuary/config.toml c; cat c`)
             near = near or bool(x) and not x.startswith('-') and _linked(os.path.join(here or cwd or os.getcwd(), x))
             # ...a file:// address is the file it names (`curl file://$TASKUARY_HOME/config.toml`)
@@ -488,7 +535,7 @@ def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, 
             # ...and Taskuary's own address as a session is handed it ($TASKUARY_URL/api/...) is a web address, never a file: a read-only curl
             # of its own API was held as "a path it builds from a variable", a card each time the agent looked (the roads audit, 2026-11-19)
             if not x or '://' in x or _OWN.match(x) or re.match(r'^/\w$', x) or re.match(r'^(/dev/|\d$)', x) or not (near or _pathish(x) or tool not in _PRINTS and _filled(x, here, env)): continue
-            e = _expand(x, here, env)
+            e = sp.expand(x, env)
             if e is None:
                 if not code:                         # ...in a script's text a name it does not know is mostly not a path at all
                     out.append(None)
@@ -505,8 +552,8 @@ def command_paths(cmd: str, cwd: str = '', env: dict = None, made: list = None, 
             if code and not _WILD.search(e) and not os.path.lexists(e): continue
             if cd: here = _cut(e); break
             if shot and made is not None: made.append(e)
-            elif to and writes is not None: writes.append(e)
-            else: out.append(Listed(e) if lists else e)
+            elif to and writes is not None: writes.append(Ran(e) if ran else Whole(e) if whole else e)
+            else: out.append(Ran(e) if ran else Listed(e) if lists else e)
         else:
             if cd and len(w) == 1: here = os.path.expanduser('~')          # a bare `cd` goes home
         # ...a step that names no path reads where the line has moved to: `cd ~/Documents && ls`
@@ -544,13 +591,13 @@ def _linked(p: str) -> bool:
     except (OSError, ValueError): return False
 
 
-def of_command(store, tid, cmd: str, cwd: str = '') -> tuple:
+def of_command(store, tid, cmd: str, cwd: str = '', every: bool = False) -> tuple:
     "(held, never) for a shell line."
     from . import floor
     made, ws, un = [], [], []
     ps = command_paths(cmd, cwd, env_for(store, tid, cwd), made, ws, un)
     wrote(tid, made)                                  # ...the picture it takes is its own work, read back without asking (wrote)
-    (held, never), (wheld, wnever) = judge(store, tid, ps, cwd, unread=un), judge(store, tid, ws, cwd, write=True)
+    (held, never), (wheld, wnever) = judge(store, tid, ps, cwd, unread=un, every=every), judge(store, tid, ws, cwd, write=True, every=every)
     # ...and a line that writes one of them, or sets git's own config that runs a program - the floor's reading of a shell line (T2)
     conf = [settings(why.removeprefix('it ')) for why in [floor._write_hit(str(cmd or ''), cwd)] if why]
     return held + wheld + conf, never or wnever

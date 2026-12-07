@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from taskuary import concierge, demo, faults, server, terminal, workerstate
 from taskuary.store import SQLiteStore
+from tests.waiting import until
 
 # world state -> (the task list's and Board's key, the rail's lane)
 AGREE = {'working': ('working', 'working'), 'asking': ('blocked', 'blocked'), 'finished': ('agentdone', 'yours'),
@@ -25,7 +26,8 @@ class AgentStatesAgreeTests(unittest.TestCase):
             demo.seed(cls.s); cls.w = faults.world(cls.s)
         from taskuary import processing_startup
         processing_startup.initialize(cls.s)             # the rail reads the processing inventory, as the app's startup turns it on
-        import time; time.sleep(0.6)                     # the asking replays finish typing and park
+        asking = {cls.w['coding-asking'], cls.w['general-asking']}       # the asking replays finish typing and park
+        assert until(lambda: all(not r.busy for r in list(terminal.SESSIONS.values()) if getattr(r, 'task_id', None) in asking))
         # what the pages read: the session rows (the header), the task list (its chip and the Board's column), the rail
         with mock.patch.object(server, 'store', cls.s):
             c = TestClient(server.app, base_url='http://127.0.0.1')
@@ -45,8 +47,10 @@ class AgentStatesAgreeTests(unittest.TestCase):
         for kind in ('coding', 'general'):
             for st, want in AGREE.items():
                 tid = self.w[f'{kind}-{st}']
-                got[f'{kind}-{st}'] = (self.tasks[tid]['State'], self.pile.get(tid, {}).get('lane'))
-        self.assertEqual(got, {f'{k}-{st}': want for k in ('coding', 'general') for st, want in AGREE.items()})
+                got[f'{kind}-{st}'] = (self.tasks[tid]['State']['key'], self.pile.get(tid, {}).get('lane'))
+        # ...a chat agent done for now is the chat's own done, on the list as on its header (taskstate.status: one key everywhere)
+        want = {f'{k}-{st}': w for k in ('coding', 'general') for st, w in AGREE.items()}; want['general-finished'] = ('chat_done', 'yours')
+        self.assertEqual(got, want)
 
     def test_every_agent_is_on_the_board_in_its_column(self):
         """The Board draws agent work only (HadAgent): a general agent that finished or failed leaves only its worker events, and
@@ -56,7 +60,8 @@ class AgentStatesAgreeTests(unittest.TestCase):
             for st in AGREE:
                 t = self.tasks[self.w[f'{kind}-{st}']]
                 self.assertTrue(t['HadAgent'], f'{kind}-{st}')
-                self.assertIsNotNone(taskstate.column(t['State']), f'{kind}-{st}')
+                self.assertIsNotNone(t['State']['column'], f'{kind}-{st}')
+                self.assertEqual(t['State']['column'], taskstate.column(t['State']['key']))
 
     def test_an_asking_agent_carries_its_question_everywhere(self):
         for kind in ('coding', 'general'):
@@ -106,3 +111,10 @@ class AgentStatesAgreeTests(unittest.TestCase):
 
 
 if __name__ == '__main__': unittest.main()
+
+
+def test_an_agent_task_he_closed_himself_is_on_the_board_s_finished_column():
+    """The owner, 2026-12-03: the finished column held one card on a day an agent did twelve tasks - each closed by his own press (Mark done,
+    All read, Next), keyed 'closed', and 'closed' named no column. Finished today is finished today, whoever pressed it."""
+    from taskuary import taskstate
+    assert taskstate.column('closed') == taskstate.column('agentdone') == 'agentdone'

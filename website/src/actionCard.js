@@ -4,6 +4,7 @@
 import { CATALOGUE } from "./connectorCatalog.js";
 import { proposalFrom } from "./reviewProposal.js";
 import { initialsOf } from "./profileAvatar.js";
+import { triesAgain, viewOf } from "./cardView.js";
 
 const BY_TOOL = Object.fromEntries(CATALOGUE.flatMap((c) => (c.actions || []).filter((a) => a.tool).map((a) => [a.tool, { ...a, card: c.type, title: c.title }])));
 export const actionFor = (tool) => BY_TOOL[tool] || null;
@@ -16,11 +17,14 @@ export const cardOf = (review) => {
   let p = null;
   try { p = JSON.parse(review.FinalText || review.DraftText || ""); } catch { return null; }
   const act = isCardProposal(p) ? actionFor(p.type) : null;
-  // ...and its connection not made, as the review says it (server _review_connect): the chat's card and this one say Connect alike
-  return act ? { ReviewId: review.ReviewId, Status: review.Status, CreatedAt: review.CreatedAt, Reason: review.Reason, ActError: review.ActError, ActRetry: review.ActRetry, OwnerEdit: review.OwnerEdit,
-    post: p, network: act.title, as: "", connect: review.Status === "pending" ? review.Connect || null : null } : null;
+  // ...and its connection not made, as the review says it (server _review_connect): the chat's card and this one say Connect alike - while it
+  // waits, or failed where his Try again could get past it once he reconnects (card.post: pending or retryable)
+  return act ? { ReviewId: review.ReviewId, Status: review.Status, CreatedAt: review.CreatedAt, Reason: review.Reason, ActRetry: review.ActRetry, OwnerEdit: review.OwnerEdit, Versions: review.Versions, view: viewOf(review),
+    post: p, network: p.network || act.title, as: "", connect: review.Status === "pending" || triesAgain(review) ? review.Connect || null : null } : null;
 };
 
+// ...a post card's head: who it goes out as and where - the network said once (walk 28: "X (Twitter) · X", "Your X (Twitter) account · X (Twitter)")
+export const postHead = (row) => (row?.as ? `${row.as} · ${row?.network || "post"}` : `Your ${row?.network ? `${row.network} ` : ""}account`);
 // A POST'S PICTURE AS ITS FEED SHOWS IT (the owner, 2026-11-23: "the size it would look like on LinkedIn, the same size as the text"): the words'
 // whole width (the card's 12px each side), at its own shape once loaded - a feed's 1.91:1 held for it until then, so nothing jumps - and as tall
 // as a feed lets one stand, cropped past that as the feed crops it, rounded as it rounds. Every network's post card draws it so
@@ -66,27 +70,15 @@ export const changed = (act, p, values) => Object.fromEntries((act?.fields || []
   .map((f) => [f.key, values[f.key]]));
 // THE PRESS SENDS WHAT THE CARD SHOWS (rule 2): the words in its box as he left them, the picks and lines he moved, against the proposal it
 // was drawn from (`shown`: one changed since does not run). His no carries none of it
-// ...A PRESS THAT FAILED WHERE A SECOND TRY COULD GET PAST IT offers Try again on its failed card, once (the owner, 2026-11-26; ActRetry 1:
-// proposals.retryable) - the same press with the words he left, which the server holds. Any other failure is its agent's to get round
-export const triesAgain = (row) => row?.Status === "superseded" && !!row?.ActError && row?.ActRetry === 1;
 export const pressOf = (verb, act, p, text, values) => {
   const moved = verb === "approve" ? changed(act, p, values) : {};
   return { verb, final_text: verb === "approve" ? text : null, shown: p, ...(Object.keys(moved).length ? { fields: moved } : {}) };
 };
 // ...and the card reads what he pressed - his words, his picks - wherever the press ended: gone, or failed
 export const asLeft = (act, p, text, values) => ({ ...p, ...values, [textKey(act)]: text });
-// where the card stands: waiting on the press, gone with its words and link, or not gone (`live` false: a caller that only reads it)
-export const viaBrowserSaid = (network) => `Handed to the agent - it puts this up on ${network || "the site"} in the browser, and its Post waits for you`;
-export const stateOf = (row, live = true) => {
-  const s = row?.Status, act = actionFor(row?.post?.type), w = wordsOf(act, row?.post || {});
-  // ...a post handed to its agent for the site says so, never "Posted" before anything went up (the owner, 2026-11-22)
-  if ((s === "approved" || s === "edited") && row?.post?.result?.browser && !row?.post?.result?.done) return { done: true, said: viaBrowserSaid(row?.network), url: "" };
-  if (s === "approved" || s === "edited") return { done: true, said: w.done, url: row?.post?.result?.url || "" };
-  if (s === "pending" && live) return { live: true };
-  // ...a press that failed is over: its error is the card's line (ActionCard), and its agent sets up what goes next (general.failed)
-  if (s === "superseded" && row?.ActError) return { done: false, failed: true, said: "" };
-  return { done: false, said: s === "pending" ? w.undone : `${w.undone} · dismissed` };
-};
+// ...AND THE WORDS ITS BOX DRAWS: what went, once it went; else his - what he typed, kept by the review (heldEdits.cardEdit) - waiting, failed
+// or set aside alike (locked rule 11; walk 30: a routine's next run greyed his edited X post, and the card drew the agent's draft over his words)
+export const boxWords = (gone, text, shown, tk) => (gone ? shown[tk] : text);
 // the box's words: the act's one editable text field (a post's `text`, a tracker comment's `body`)
 export const textKey = (act) => (act?.fields || []).find((f) => f.type === "text" && f.edit)?.key || "text";
 // the press is lit while the box holds words - or where the act may go without them (`optional`) and the agent left none: Close issue with no

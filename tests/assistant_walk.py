@@ -14,6 +14,8 @@ import json, os, re, sys, threading, time
 from contextlib import ExitStack
 from unittest import mock
 
+from tests.waiting import until
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE = os.path.join(HERE, 'fake_claude.py')
 
@@ -144,7 +146,7 @@ def _instrument(st, clock: Clock):
 
 def _guards(st, live_box):
     from types import SimpleNamespace
-    from taskuary import concierge, ingest, terminal
+    from taskuary import concierge, ingest, terminal, turnend
     # a step's live agent is live to every reader: the dock's, the pile's (funnel.observe) and the task's own state (taskstate.live) - its row a
     # running agent's, never the chat's done row (funnel.one_state)
     info = lambda tid, **k: {'sid': f's{tid}', 'taskId': int(tid), 'alive': True, 'waiting': False}
@@ -152,20 +154,18 @@ def _guards(st, live_box):
     st.enter_context(mock.patch.object(terminal, 'for_task', lambda tid, **k: info(tid) if live_box and int(tid) in live_box else None))
     st.enter_context(mock.patch.object(terminal, 'session_for', lambda tid: SimpleNamespace(alive=True, started='', info=lambda details=False: info(tid))
                                        if live_box and int(tid) in live_box else None))
-    st.enter_context(mock.patch.object(concierge, 'stop_turn', lambda tid: bool(live_box) and int(tid) in live_box))      # the x's road, never a real session
+    st.enter_context(mock.patch.object(turnend, 'stop', lambda _st, tid: bool(live_box) and int(tid) in live_box))      # the x's road, never a real session
     st.enter_context(mock.patch.object(ingest, '_spawn'))
     st.enter_context(mock.patch.object(concierge, '_compose_llm', return_value=lambda *a, **k: '{"kind": "report", "why": "scripted"}'))
 
 
 def _ready(log: str, n: int, wait: float):
     """Until the fake has logged `n` processes ready (its start-up spent), or `wait` seconds."""
-    end = time.time() + wait
-    while time.time() < end:
+    def ready():
         try:
-            with open(log, encoding='utf-8') as f:
-                if sum('"ev": "ready"' in l for l in f) >= n: return
-        except OSError: pass
-        time.sleep(0.05)
+            with open(log, encoding='utf-8') as f: return sum('"ev": "ready"' in l for l in f) >= n
+        except OSError: return False
+    until(ready, wait)
 
 
 def real_cli_safe() -> tuple:
@@ -232,12 +232,12 @@ def run(steps=STEPS, real: bool = False, warm: bool = True, quiet: bool = False,
         if warm and hasattr(concierge, 'warm'):
             # the page opened: the CLI starts, and the owner reads the page before typing - it is ready when they ask
             t = time.perf_counter(); concierge.warm(s, wait=True)
-            if real: time.sleep(settle)
+            if real: time.sleep(settle)                  # the sleep is the point: a real CLI logs no "ready" to wait on
             else: _ready(clock.log, 1, 20)
             warmed = time.perf_counter() - t
         else: warmed = 0.0
         for step in steps:
-            if step.reads: time.sleep(step.reads)
+            if step.reads: time.sleep(step.reads)        # the sleep is the point: the owner reading before the next ask, which the timings measure
             live_box.clear(); live_box.update({step.live} if step.live else set())
             reads.clear(); clock.start()
             def trace(kind, name, detail):

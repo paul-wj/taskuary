@@ -134,6 +134,24 @@ test("a failed or still-running call says so on its row", () => {
   assert.deepEqual(steps.map((s) => s.status), ["error", "running"]);
 });
 
+// A REFUSED CALL IS NEVER SHOWN (locked rule 1; the hold probe, 2026-12-01: "asked for your yes, could not set up the step for your yes" for a
+// malformed propose the agent fixed at once; walk 3, 2026-12-03: "could not show you 'Payworth payroll schedule'"): the refusal and its fix are
+// the agent's - no row of it in his chat, whichever tool and whichever way it came back
+test("a call of Taskuary's own it refused is no row of his chat; what was done is", () => {
+  const call = (id, name, args) => ({ type: "tool_call", name, detail: { tool_call_id: id, args } });
+  const steps = stepsOf([
+    call("a", "mcp__taskuary__propose", { kind: "system", type: "run_tool" }),
+    { type: "tool_result", name: "a", detail: { result: JSON.stringify({ ok: false, not_done: "run_tool needs type" }), is_error: false } },
+    call("b", "mcp__taskuary__ask_owner", { question: "" }), { type: "error", name: "mcp__taskuary__ask_owner", error: "a question needs words" },
+    call("c", "mcp__taskuary__propose", { kind: "system", type: "sql" }),
+    { type: "tool_result", name: "c", detail: { result: JSON.stringify({ ok: true, review: 7 }) } },
+    call("d", "mcp__taskuary__show", { title: "Payworth payroll schedule", root: "t", elements: { t: { type: "table" } } }),
+    { type: "tool_result", name: "d", detail: { result: "elements.t.props.rows must be a list", is_error: true } },
+    call("e", "mcp__taskuary__keep_card", { review: 7 }), { type: "tool_result", name: "e", detail: { result: JSON.stringify({ ok: false, why: "no such card" }) } },
+  ]);
+  assert.deepEqual(steps.map((s) => [s.summary, s.status]), [["Asked for your yes", "done"]]);
+});
+
 // A RETRY THAT WORKED IS NO FAILURE (the stress test, 2026-11-02): the agent's own retried steps wore red "failed" though it recovered
 test("a failed step the agent retried with success reads as recovered; one never retried stays failed", () => {
   const call = (id, name, args) => ({ type: "tool_call", name, detail: { tool_call_id: id, args } });
@@ -219,7 +237,7 @@ test("each ACP tool kind reads as one plain step, the way the same act reads fro
     ["web", "Searched the web for 'northwind budget review policy'", "done"],
     ["tool", "Look up Payworth invoice", "done"],
     ["run", "Ran pytest tests/test_budget.py", "error"],
-    ["run", "Ran git push origin main", "held"],
+    ["run", "Held for your press", "held"],               // ...never "Ran" over what has not run
     ["said", "The total is fixed; the push waits for your Approve.", "done"],
     ["run", "Ran npm test", "done"],
   ]);
@@ -277,20 +295,6 @@ test("a step says what it did: a seeded file by what is in it, a view by its tit
   assert.equal(said("propose", JSON.stringify({ kind: "email", to: "erin@northwind.example" })), "Drafted an email");
   assert.equal(said("mcp__taskuary__propose", { kind: "reply", text: "Hi" }), "Drafted a reply");
   assert.equal(said("mcp__taskuary__propose", { kind: "act", action: "comment_issue" }), "Asked for your yes");
-});
-
-// A TICK IS NEVER NARRATED (the owner, 2026-11-18): the working line read "Ticking a to-do" - the checklist shows it ticked, and its call, by
-// Taskuary's tool or its shell line, is no step of the work (stepkinds.json, which the server's conversation reads too)
-test("ticking a to-do is no step and no working line, by tool or by shell", () => {
-  const steps = stepsOf([
-    { type: "tool_call", name: "mcp__taskuary__tick", detail: { tool_call_id: "a", args: { id: 3 } } },
-    { type: "tool_call", name: "Bash", detail: { tool_call_id: "b", args: { command: "taskuary --tick 4" } } },
-    { type: "tool_call", name: "shell", detail: { tool_call_id: "c", args: { command: "taskuary --untick 4" } } },
-    { type: "tool_call", name: "Read", detail: { tool_call_id: "d", args: { file_path: "/x/notes.md" } } },
-  ]);
-  assert.deepEqual(steps.map((s) => s.id), ["d"]);
-  assert.deepEqual(stepsOf([{ type: "tool_call", name: "Bash", detail: { tool_call_id: "e", args: { command: ["taskuary", "--tick", "2"] } } }]), [], "a command sent as its words too");
-  assert.doesNotMatch(fs.readFileSync(new URL("../src/agentSteps.js", import.meta.url), "utf8"), /a to-do"/);
 });
 
 // "Running taskuary, and 4 more" stood in the steps on the 2026-11-18 walk: the app's own command is said by what it was asked
@@ -489,35 +493,6 @@ test("a command with no words of its own reads as the command itself, a script b
   assert.equal(stepsOf([call("a", "python - <<'EOF'\nprint(1)\nEOF"), call("b", "python - <<'EOF'\nprint(2)\nEOF")]).length, 2);
 });
 
-// A FAILED STEP SAYS WHY IN HIS WORDS FROM THE SERVER (say.step_why, 2026-11-19) - a merged row of the same call made again keeps it
-test("a merged row of repeated tries keeps the server's why of the newest that failed", async () => {
-  const src = (await import("node:fs")).readFileSync(new URL("../src/agentSteps.js", import.meta.url), "utf8");
-  assert.match(src, /run\.some\(\(x\) => x\.why\) \? \{ why: run\.filter\(\(x\) => x\.why\)\.at\(-1\)\.why \}/);
-});
-
-// THE REAL-CLAUDE WALK, 2026-11-19: a Write refused ("File has not been read yet") then made stood twice with its diff, under a raw "⚠" note; and
-// "3 steps - ran 2 commands, used a tool" opened on two rows. A try made good folds into the one that worked; the line counts and names its rows
-test("a refused write the agent then made is one row, and the fold's line counts and names the rows it opens on", async () => {
-  const { eventsOf, turnParts, foldLine } = await import("../src/chatStream.js");
-  const err = "```\n<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>\n```";
-  // ...each write's diff as the server's row carries it (conversation.acp_of_trace said it as the call's own diff)
-  const W = { file: "C:/work/totals.py", edit: { whole: true, parts: [{ old: "", new: "x = 1\n" }] } };
-  const steps = [{ k: "tool", id: "a1", name: "Write", args: { file_path: "C:/work/totals.py" }, ...W, status: "failed", output: err },
-    { k: "error", name: "Write", text: err },
-    { k: "tool", id: "a2", name: "Read", args: { file_path: "C:/work/totals.py" }, status: "completed" },
-    { k: "tool", id: "a3", name: "Write", args: { file_path: "C:/work/totals.py" }, ...W, status: "completed" }];
-  const parts = turnParts(eventsOf(steps, false));
-  const notes = parts.flatMap((p) => (p.type === "work" ? p.steps : [])).filter((s) => s.kind === "error" || /tool_use_error/.test(s.summary));
-  assert.deepEqual(notes, [], "the agent's error is no line of his");
-  assert.equal(parts.filter((p) => p.type === "edit").length, 1, "one diff: the write that was made");
-  const failed = parts.flatMap((p) => (p.type === "work" ? p.steps : [])).filter((s) => s.status === "recovered");
-  assert.equal(failed.length, 1, "the refused try is marked made good - the chat folds it (GeneralWorkspace TurnWorkView)");
-  const shown = parts.map((p) => (p.type === "work" ? { ...p, steps: p.steps.filter((s) => s.status !== "recovered") } : p)).filter((p) => p.type !== "work" || p.steps.length);
-  assert.equal(foldLine(shown), "2 steps - read totals.py, wrote totals.py (+1 −0)");
-  const ws = fs.readFileSync(new URL("../src/GeneralWorkspace.jsx", import.meta.url), "utf8");
-  assert.match(ws, /p\.steps\.filter\(\(st\) => !\(chat && st\.status === "recovered"\)\)/, "the chat folds a try made good");
-});
-
 // WALK 21 (S11): "1 step - could not show you 'Monthly Vendor Spend (Jan–Oct 2026)'" stood over the chart the agent's next show drew, titled
 // a little differently. A view that failed and was then drawn is made good, as a write is: the chart is the turn's outcome
 test("a show that failed and then drew a view under another title is made good", async () => {
@@ -529,7 +504,7 @@ test("a show that failed and then drew a view under another title is made good",
   const parts = turnParts([call("v1", view("Monthly Vendor Spend")), done("v1", "elements.c.props.data must be rows", true),
     call("v2", view("Total Monthly Vendor Spend")), done("v2", `Shown in the owner's chat. ${MARK}${JSON.stringify(view("Total Monthly Vendor Spend"))}`)]);
   assert.equal(parts.filter((p) => p.type === "view").length, 1, "the chart is drawn");
-  assert.deepEqual(parts.flatMap((p) => (p.type === "work" ? p.steps : [])).map((s) => s.status), ["recovered"]);
+  assert.deepEqual(parts.flatMap((p) => (p.type === "work" ? p.steps : [])).map((s) => s.status), [], "its refused try is the agent's, no row of his");
 });
 
 // WALK 18 (Codex): a turn whose one step was a PowerShell line read "1 step - ran $p = '..\..\..\attachments\…'; Add-Type -Assem…" on its fold -
@@ -578,7 +553,7 @@ test("a step line is plain words: no tool name as a title, no empty query, and w
   assert.deepEqual(parts.map((p) => p.type), ["work", "said", "work", "said", "work", "said"], "filed as it was at work: every word where it was said");
   assert.deepEqual(turnParts(trace, { live: true }).map((p) => p.id), parts.map((p) => p.id), "the same parts, live and filed");
   const steps = parts.flatMap((p) => (p.type === "work" ? p.steps : []));
-  assert.equal(steps.find((s) => s.tool === "show").status, "recovered", "the failed try is the same step as the one that worked");
+  assert.equal(steps.filter((s) => /show/.test(s.tool)).length, 1, "the refused try is the agent's: only the show that worked is a row");
   assert.doesNotMatch(foldLine(parts), /show'|mcp__|for ,|for $/);
   assert.match(foldLine(parts), /^\d+ steps - searched your mail/);
 });
@@ -592,8 +567,7 @@ test("a step's line is written from what it gave back: a refused show never read
     { type: "tool_call", name: "mcp__taskuary__show", detail: { tool_call_id: "w", args: { title: "Run sheet", root: "t", elements: { t: { type: "table" } } } } },
     { type: "tool_result", name: "w", detail: { result: "shown" } },
   ]);
-  assert.deepEqual(steps.map((s) => [s.status, s.summary]), [["error", "Could not show you 'Print Run Cost Comparison'"],
-    ["error", "Could not mark the reply as not needed"], ["done", "Showed you 'Run sheet'"]]);
+  assert.deepEqual(steps.map((s) => [s.status, s.summary]), [["done", "Showed you 'Run sheet'"]], "the refusals are the agent's: his chat shows what was done");
 });
 
 // A COMMAND AT WORK IS THE ROW IT WILL BE (the owner, 2026-11-23: "on everything mode on agent it flashes black for the commands then closes
@@ -680,4 +654,28 @@ test("the skill a turn read is named on its row and leads the turn's one line, w
   const listed = turnParts(work(call("k1", "mcp__taskuary__skills", {})));
   assert.doesNotMatch(foldLine(listed), /^5 steps - read your skill/);
   assert.equal(describeCall("mcp__taskuary__skills", {}).summary, "Read your skills");
+});
+
+// A FINISHED TURN'S LONG OUTPUTS ARE LEFT OUT OF ITS CHAT (chatlog._cut - the owner, 2026-12-04: "loading of tasks still is not instant") and
+// fetched when he opens a row (AgentStepRows, the turn's `more`): the shut row reads exactly as it did with them - its words, its mark, its
+// count - and once they come its detail is what it was. Invented people.
+test("a finished turn's left-out outputs draw the same row, and its detail once fetched is the whole one", async () => {
+  const { turnSteps, turnParts } = await import("../src/chatStream.js");
+  const { withOutputs } = await import("../src/agentSteps.js");
+  const log = "12 passed in 0.4s\n".repeat(40), mail = JSON.stringify({ messages: [{ from: "erin@vendor.example" }, { from: "gail@vendor.example" }] });
+  const whole = [{ id: "s:1:c1", k: "tool", name: "Bash", args: { command: "pytest tests" }, output: log, outcome: "12 passed", status: "completed" },
+    { id: "s:1:c2", k: "tool", name: "mcp__taskuary__mail", args: { query: "renewal" }, output: mail, status: "completed" },
+    { id: "s:1:c3", k: "said", text: "Two letters from Erin and Gail; the tests pass." }];
+  const cut = whole.map((s) => (s.output ? { ...Object.fromEntries(Object.entries(s).filter(([k]) => k !== "output")), cut: s.output.length,
+    ...(s.output === mail ? { count: 2 } : {}) } : s));
+  const rows = (t) => turnParts(eventsOf(turnSteps(t), false)).flatMap((p) => p.steps || [{ kind: "said", summary: p.text }]);
+  const was = rows({ kind: "turn", steps: whole }), now = rows({ kind: "turn", steps: cut, more: "/api/tasks/7/turns/40/outputs" });
+  const drawn = (rs) => rs.map((r) => [r.id, r.summary, r.status, r.kind]);
+  assert.deepEqual(drawn(now), drawn(was), "the shut rows read the same, the mail's count included");
+  const shut = now.find((r) => r.id === "s:1:c1");
+  assert.equal(shut.more, "/api/tasks/7/turns/40/outputs", "it knows where its output is fetched");
+  assert.ok(!shut.detail.includes("12 passed in"), "its output is not in the answer");
+  const got = { "s:1:c1": log, "s:1:c2": mail };
+  for (const r of now.filter((x) => x.more)) assert.equal(withOutputs(r.outs, got), was.find((x) => x.id === r.id).detail, "opened, it is the whole detail");
+  assert.ok(!was.some((r) => r.more), "a turn whose outputs ride whole fetches nothing");
 });

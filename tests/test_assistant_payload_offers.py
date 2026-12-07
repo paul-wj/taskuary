@@ -1,14 +1,10 @@
-"""What the conversation offers under an answer is decided by what PRODUCED it (the owner, 2026-10-21): a skill drafted in the chat
-is approved in the chat."""
-import json
+"""What the conversation offers under an answer is decided by what PRODUCED it (the owner, 2026-10-21)."""
 from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from taskuary import general, proposals, server
+from taskuary import general, server
 from taskuary.store import MemoryStore
-
-PB = '# Send our W-9\nwhen: a customer asks for our W-9\nuses: files\nsteps: attach it\nalone: all\nask first: bank details\ndone when: sent\n'
 
 
 def payload(s, tid):
@@ -21,16 +17,6 @@ def chat(s, **task):
     s.add_comment(tid, 'owner', general.USER_TYPE, 'How did vendor spend move?')
     s.add_comment(tid, 'assistant', general.ASSISTANT_TYPE, 'It rose 8% on July.')
     return tid
-
-
-def test_a_skill_drafted_in_the_chat_is_handed_to_the_chat_with_its_approve():
-    s = MemoryStore(); tid = chat(s, SourceRef='assistant:skill')
-    made = proposals.queue(s, tid, {'action': 'save_skill', 'slug': 'new', 'text': PB}, 'assistant')
-    p = payload(s, tid)
-    assert [r['ReviewId'] for r in p['skillDrafts']] == [made['reviewId']]
-    assert json.loads(p['skillDrafts'][0]['DraftText'])['action'] == 'save_skill'
-    s.decide_review(made['reviewId'], 'rejected', None, 'owner', '')
-    assert payload(s, tid)['skillDrafts'] == []
 
 
 def test_an_agent_asking_from_a_terminal_on_a_general_task_has_its_question_in_the_canvas():
@@ -49,14 +35,3 @@ def test_an_agent_asking_from_a_terminal_on_a_general_task_has_its_question_in_t
     assert (payload(s, tid)['asking'] or {}).get('text') == 'Keep the inter-company rows, or drop them?'
 
 
-def test_a_held_browser_step_behind_the_front_is_on_no_view_and_the_detail_names_the_line():
-    """ONE ACTION BOX AT A TIME (cardqueue; the owner's live task, 2026-11-19): two browser steps held on one task - the second waits its turn,
-    and the browser view listed it beside the front, a second Approve. The view gets the front alone; the task's own read names the line."""
-    s = MemoryStore(); tid = chat(s, Status='in_progress')
-    act = lambda what: s.add_review({'TaskId': tid, 'Kind': 'action', 'Status': 'pending', 'Origin': 'agent', 'Reason': f'held before it ran: {what}',
-                                     'DraftText': json.dumps({'action': 'browser_act', 'sid': 'fx', 'site': 'portal.vendor.example', 'what': what, 'command': what})})
-    front, behind = act("Send Gail's invite on the vendor portal"), act("Save the portal's new settings")
-    assert [r['ReviewId'] for r in payload(s, tid)['browserActs']] == [front]
-    with mock.patch.object(server, 'store', s):
-        d = TestClient(server.app).get(f'/api/tasks/{tid}').json()
-    assert d['queue'] == {'live': [front], 'held': [behind], 'closes': "Save the portal's new settings"}

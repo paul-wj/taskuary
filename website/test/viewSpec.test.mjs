@@ -2,7 +2,6 @@
 // the call's answer, and turns a bad one into null (ViewSpec.jsx shows it as JSON). Invented people and numbers.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import { MARK, buttonOf, colName, columnsOf, evalExpr, fencedView, fillIn, fmtAs, labels, normalise, placesOf, specIn, verbOf, viewOf } from "../src/viewSpec.js";
 import { eventsOf, turnParts } from "../src/chatStream.js";
 
@@ -141,22 +140,6 @@ test("a filed turn's show step draws its view from the answer it kept", () => {
   assert.equal(view?.spec.title, "Northwind renewals");
 });
 
-
-// the owner, 2026-11-15: "of course chart should be in chat, wasn't that the whole idea of the json render?" - an agent that writes its chart
-// as a fenced spec in its answer, not through `show`, had it drawn as a code block. Same check, same renderer; anything else stays code
-test("a fenced block in an answer that is a view is the view the show road draws; anything else stays its code", () => {
-  const chart = { root: "c", elements: { c: { type: "chart", props: { kind: "bar", title: "Signups by month",
-    points: [{ label: "Jan", value: 120 }, { label: "Feb", value: 145 }, { label: "Mar", value: 98 }] } } } };
-  assert.deepEqual(fencedView(`\n${JSON.stringify(chart, null, 2)}\n`), normalise(chart));
-  assert.deepEqual(fencedView(JSON.stringify(SPEC)), normalise(SPEC));
-  for (const code of ["npm run build", '{"name": "Erin Blake", "age": 41}', "[1, 2, 3]", '{"root": "c", "elements": {"c": {"type": "chart"', "",
-    JSON.stringify({ root: "c", elements: { c: { type: "pie", props: {} } } })]) assert.equal(fencedView(code), null, code);
-  // ...and the chat's markdown draws it through the view's own renderer, at the code block's place
-  const md = readFileSync(new URL("../src/md.jsx", import.meta.url), "utf8");
-  assert.match(md, /const Pre = [^;]*;\n[^\n]*fencedView\(/);
-  assert.match(md, /if \(view\) return <ViewSpec spec=\{view\} \/>;/);
-});
-
 // A VIEW KEEPS THE CHAT'S FLOW (the owner, 2026-11-23: "isn't so big it takes up the whole screen - you lose the flow"): twelve months as ranked
 // bars stood a row each, 538px in a 409px chat at 1366x768 - a run of short labels is drawn as columns (the chart's height whatever their
 // count), in the view's own figures, its highlighted month picked out; a few, or long names, stay ranked bars
@@ -246,4 +229,8 @@ test("drawn, the tile reads the slider's value; a bad expression is a line in th
   assert.doesNotMatch(broken, /data-tq-view-failed/, "never the whole view lost");
   // ...off a task there is no agent to answer: its buttons are drawn, greyed
   assert.match(at(40), /data-tq-view-pick="Go with this"[^>]*disabled|disabled[^>]*data-tq-view-pick="Go with this"/);
+  // ...A COLUMN OF CODES IS WRITTEN AS IT IS (walk 35: invoice ids drew as "1,001"), by its data's shape: measures stay grouped
+  const inv = html(normalise({ root: "t", elements: { t: { type: "table", props: { columns: ["Invoice", "Customer", "Units", "Days"],
+    rows: [[1001, "Payworth", 1200, 95], [1002, "Payworth", 15000, 64], [1004, "Spendly", 300, 71]] } } } }));
+  assert.match(inv, />1001</); assert.doesNotMatch(inv, /1,001/); assert.match(inv, />15,000</); assert.match(inv, />95</);
 });

@@ -552,6 +552,14 @@ work: a public timeline is not an inbox, so they are report sources and tools ra
 Like every connection they start at full authority, so an agent can post. A public post cannot be
 recalled: set the card to `read` and a post an agent drafts becomes a proposal you approve on the task.
 
+LinkedIn signs in with an app of your own, made at `linkedin.com/developers/apps` and tied to a
+LinkedIn Page you admin. On its **Products** tab request **Share on LinkedIn** and **Sign In with
+LinkedIn using OpenID Connect** (both self-serve; never Community Management). On its **Auth** tab,
+under *Authorized redirect URLs for your app*, add `http://localhost:<port>/api/linkedin/callback`
+(7787 unless changed) - the card's Guide shows this install's own, with a copy button. Paste the
+Client ID and Primary Client Secret into the card and press **Sign in with LinkedIn**; the token
+comes back by itself and lasts 60 days.
+
 **Reddit** and **X** post too, from the cards that bring their inboxes in. An agent's post waits on
 its task as **Post to Reddit** or **Post to X**, and goes out only on your press; afterwards the card
 shows the link to it, and a refusal (a subreddit that asks for a flair, a plan with no posts left)
@@ -659,6 +667,14 @@ The option applies to chat-completions requests using that connection, not codin
 OpenAI/Azure Responses web-search path. Unsupported endpoints may reject it, and disabling
 thinking does not guarantee that an empty-answer error is resolved.
 
+**Decision models** — TypeSafe Jev and SubQ Snap answer typed questions with calibrated
+probabilities and write no text, so they are offered only where a decision is wanted: under
+**Where reports go**, and under **Suggestions by** - the only models that can offer picks under the prompt
+box as you type (a chat model is too slow for typing). Paste the key
+on its card; **Test** asks one tiny question and shows the probability and how long it took, or the
+provider's exact error (for SubQ, `model_not_allowed` when the key may not call that model). Both
+are third parties: what they are sent is scrubbed of secrets first.
+
 **Coding CLIs** — Claude Code, Codex, Qwen Code, OpenCode, Kimi Code, Gemini, Cursor, Copilot,
 Muse Code, Devin and Oh My Pi, plus any CLI that accepts a prompt on stdin. The connector defines its
 command, arguments, model argument and working-directory behaviour.
@@ -760,8 +776,10 @@ The same road carries CRMs (Pipedrive, Copper), time tracking (Toggl Track, Harv
 tracking (UPS, FedEx, USPS), analytics and BI (Google Analytics 4, Search Console and Google Ads on the
 Google sign-in, Power BI on the Microsoft one, Meta Ads, Segment, Looker, Tableau, Metabase, Databricks,
 dbt Cloud, Fivetran), commerce and billing (eBay, Etsy, WooCommerce, BigCommerce, Paddle, Chargebee,
-Recurly, Zuora, Toast, Clover), publishing and marketing (TikTok, Ghost, Mailchimp, Kit, Vimeo) and
-Gong and Veeva Vault. Where a vendor swaps your client id and secret for a short-lived session first,
+Recurly, Zuora, Toast, Clover, Square, Shopify, Euka for TikTok Shop, SweepWidget giveaways), search
+(Google Merchant Center on the Google sign-in, Bing Webmaster Tools), meetings and messages (Fathom, Textline),
+Notion's pages and databases, publishing and marketing (TikTok, Ghost, Mailchimp, Kit, Vimeo) and Gong and
+Veeva Vault. Where a vendor swaps your client id and secret for a short-lived session first,
 the card does that itself. eBay, Etsy and TikTok take a user token that expires within a day for now -
 a sign-in on the card comes later.
 
@@ -776,7 +794,9 @@ folder, its trash, or anything outside it.
 Some take more than a key, and the card asks for each piece:
 
 - **A token swapped first** — Docker Hub (a personal access token), Charles Schwab, Workday and
-  PointClickCare (a refresh token), Dynamics 365, SAP and ADP (a client id and secret). Dynamics 365
+  PointClickCare (a refresh token), Dynamics 365, SAP and ADP (a client id and secret), and CentralReach
+  (the client id, secret and CR API key its Implementations Team issues your organization - its reads are
+  only what your CentralReach API user is permitted, and nothing is written there: it is health information). Dynamics 365
   uses your company's own Microsoft app; ADP also needs its TLS client certificate and key files.
 - **A key signed into each call** — NetSuite's token-based auth (account, consumer key and secret,
   token id and secret), Google Cloud's service-account key file (`pip install taskuary[gcp]`), and
@@ -784,6 +804,16 @@ Some take more than a key, and the card asks for each piece:
   registered (`pip install taskuary[fhir]`). Their FHIR reads are only what the organization granted.
 - **Credentials in the body** — Plaid, on the access token of an Item already linked to your app.
 - **Your own gateway** — Interactive Brokers through the Client Portal gateway on this computer.
+
+### Writes, on your press
+
+Some of these cards also write, through the same key, and only the writes the card lists: Clockify time
+entries and projects, Square customers and invoices, a Shopify Admin GraphQL call, Notion pages, edits and
+comments, a text from your Textline number, SweepWidget entries and giveaways, a URL or sitemap submitted to
+Bing or to Search Console, and a product added to or removed from Merchant Center. An agent's write is never
+sent by itself: it waits on its task as a card that shows the method, the address and the body, and your
+press sends exactly that, once. A schedule never runs one. Where the vendor refuses the key, the card says
+what the key needs and where to fix it. Euka and Square also offer their own MCP servers on the same card.
 
 A few vendors read by POST — UptimeRobot, Plaid, NetSuite's SuiteQL, Cloud Logging, and the fetches
 of Browserbase, Oxylabs and Bright Data. Each card lists those paths, and a body goes nowhere else.

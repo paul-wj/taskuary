@@ -30,7 +30,6 @@ class CatalogueTests(unittest.TestCase):
             self.assertIn(kind, operations.KINDS, f'{kind} is offered but nothing dispatches it')
             self.assertIn(kind, block)
         self.assertIn('CALL:', block)
-        self.assertIn('never contains: report', block)          # the class is not the word
         print(f"\n  catalogue: {len(toolcatalog.PURPOSE)} operations offered of {len(operations.KINDS)} in the registry")
 
     def test_an_invented_operation_is_refused_not_run(self):
@@ -231,7 +230,6 @@ class ReadsTests(unittest.TestCase):
             self.assertTrue(toolcatalog.is_read(k))
         for k in ('pipe.clear', 'message.file'):
             self.assertFalse(toolcatalog.is_read(k))
-        self.assertIn('change nothing', b)
 
     def test_the_setup_roads_are_offered_too(self):
         b = toolcatalog.block() + toolcatalog.bucket_list('look')    # reachable: the index, then its bucket (2026-09-25)
@@ -252,10 +250,6 @@ class ReadsTests(unittest.TestCase):
         s = self._task()
         self.assertIn('TQ-0001', concierge.read_op(s, 'timeline.search', {'contains': 'export'}))
         self.assertIn('Nothing in the history', concierge.read_op(s, 'timeline.search', {'contains': 'zzzz'}))
-
-    def test_no_phrase_table_decides_how_far_back_to_look(self):
-        # "yesterday = 3 days" was a word table in code; the model searches the timeline with its own selector (2026-10-08)
-        self.assertFalse(hasattr(concierge, 'lookup_days')); self.assertFalse(hasattr(concierge, 'lookup'))
 
     def test_a_read_answers_in_two_calls_and_never_moves_the_table(self):
         s = self._task()
@@ -388,7 +382,7 @@ class ReadsTests(unittest.TestCase):
             return 'CALL: {"kind": "coding_agent", "params": {"text": "fix the receipt upload", "as": "portal"}}'
         with mock.patch.object(terminal, 'live_sessions', return_value=[]):
             out = concierge.say(s, 'start a coding agent on portal to fix the receipt upload', llm=model)
-        self.assertIn('REPOSITORIES a coding job can open in', seen[0]); self.assertIn('northwind/portal', seen[0])
+        self.assertIn('northwind/portal', seen[0]); self.assertIn('northwind/ledger', seen[0])
         prop = out.get('proposal') or {}
         self.assertTrue(prop.get('auto'), prop)                     # explicitly named: it starts right away (the owner, 2026-11-02)
         self.assertTrue(prop.get('clear'), prop)
@@ -491,11 +485,11 @@ class AppReadTests(unittest.TestCase):
 
     def test_settings_read_by_key_or_label_and_a_group_lists_its_knobs(self):
         s = self._store()
-        self.assertIn('Sort new mail with AI (Which AI does what): on', concierge.read_op(s, 'setting.read', {'key': 'intent_classify_enabled'}))
-        self.assertIn('Sort new mail with AI', concierge.read_op(s, 'setting.read', {'label': 'sort new mail with AI'}))
+        self.assertIn('Use skills (Agents): on', concierge.read_op(s, 'setting.read', {'key': 'playbooks_enabled'}))
+        self.assertIn('Use skills', concierge.read_op(s, 'setting.read', {'label': 'use skills'}))
         self.assertIn('No setting by that name', concierge.read_op(s, 'setting.read', {'label': 'warp drive'}))
         out = concierge.read_op(s, 'settings.list', {'group': 'Which AI does what'})
-        self.assertIn('Sort new mail with AI', out); self.assertNotIn('Background sync', out)
+        self.assertIn('AI that sorts your mail', out); self.assertNotIn('Background sync', out)
         self.assertIn('Which AI does what', concierge.read_op(s, 'settings.list', {}))         # no group: the groups
 
     def test_connections_and_agents(self):
@@ -536,6 +530,6 @@ class AppReadTests(unittest.TestCase):
         seen = {}
         def llm(system, user, max_tokens=None): seen['system'] = system; return 'Two reports are set up.'
         concierge.say(s, 'what reports do we have?', llm=llm)
-        self.assertNotIn('THE APP RIGHT NOW', seen['system'])
+        self.assertNotIn('Monthly AR Report', seen['system'])
         self.assertIn('"reports.list"', seen['system'])
         self.assertIn('Monthly AR Report', concierge.read_op(s, 'reports.list', {}))

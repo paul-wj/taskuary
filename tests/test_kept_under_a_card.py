@@ -1,0 +1,112 @@
+"""NOTHING OF THE AGENT'S IS DRAWN AFTER A CARD THAT WAITS (locked rules 3 and 10; walk 5, Codex: its closing words stood under the four-network
+card while its tabs waited). On a road whose calls do not block, what it writes while a card waits is kept, and drawn in its order - under the
+card - once the card is settled. Through the real routes (the locked chat's World), invented people."""
+import json
+from unittest import mock
+import pytest
+from tests.contract.test_cards_stay_contract import OWNER, World, c, drawn, rows
+from taskuary import cardqueue, chatlog, general, taskstate, terminal as term
+
+WORDS = 'Published the Mastodon post; the rest are on the card.'
+
+
+@pytest.fixture
+def w(tmp_path):
+    world = World(tmp_path / 'taskuary.db')
+    with mock.patch.dict(term.SESSIONS, {}, clear=True): yield world
+    world.close()
+
+
+def said(w) -> str:
+    "The agent's words the chat draws: each turn's words as they streamed, and what its answer said beyond them (its `tail`)."
+    cardqueue._SEEN.clear()
+    got = c.get(f'/api/tasks/{w.tid}/conversation', headers=OWNER).json()['items']
+    return '\n'.join(s.get('text') or '' for x in got if x['kind'] == 'turn' for s in [*(x.get('steps') or []), {'text': x.get('tail')}] if s.get('k', 'said') == 'said')
+
+
+@pytest.mark.parametrize('queued', [False, True])
+def test_words_written_while_a_card_waits_are_kept_and_drawn_under_it_once_it_is_settled(w, queued):
+    w.read()
+    chatlog.put(w.s, w.tid, 'turn', 't:9', {'started': 2e9}, state='working')
+    chatlog.step(w.s, w.tid, 'run1', 'm-1', {'k': 'said', 'text': 'Setting the posts up.'})
+    a = w.post(); w.read()                     # ...drawn waiting on his screen
+    if queued:                          # ...his first card waits, the agent's next is kept behind it and drawn at the foot once it is settled
+        b = w.one_call([{'network': n, 'text': f'The ledger portal is live ({n}).'} for n in ('linkedin', 'x')]); w.read(); w.press(a); w.read()
+        a = b[0]
+    pushed = []
+    n = chatlog.step(w.s, w.tid, 'run1', 'm-2', {'k': 'said', 'text': WORDS})
+    pushed.append(chatlog.pushed(w.s, w.tid, n))
+    w.s.add_comment(w.tid, 'assistant', general.ASSISTANT_TYPE, WORDS); chatlog.update(w.s, w.tid, 't:9', state='done', text=WORDS)
+    assert pushed == [{}], 'not pushed to the open chat under the card'
+    assert WORDS not in said(w), 'kept while the card waits'
+    assert WORDS not in said(w), 'a reload keeps it kept'
+    st = taskstate.status_of(w.s, w.tid); assert st['on_you'] and not st['working'], f'one status reads waiting on you meanwhile: {st}'
+    while w.waiting(): w.press(w.waiting()[0], 'reject')
+    got = said(w)
+    assert got.count(WORDS) >= 1, 'drawn once the card is settled'
+
+
+def test_a_mail_that_comes_in_while_a_card_waits_waits_by_the_box_and_is_heard_once_after_his_press(w):
+    """WHILE A CARD WAITS NOTHING HAPPENS (the owner, 2026-12-06: "NOTHING SHOULD BE WRITTEN ABOVE OR BELOW.. EVER"; locked rule 3). The shape of
+    cards-stay A8: a post waits for his press, and the sender of the thread writes again by the real arrival road. Her mail moves nothing past
+    the card - only his own acts do - so the card stays lit and pressable, nothing is drawn under it, her mail waits by the box and nobody is
+    woken. His press runs the post; then her mail stands under the card, at the foot, and the agent is woken once and hears it."""
+    from taskuary import conversation, ingest, proposals
+    w.s.set_setting('owner_name', 'Alex Doyle', 'owner'); w.s.set_setting('owner_email', 'alex@northwind.example', 'owner')
+    first = w.s.add_message({'TaskId': w.tid, 'ExternalId': 'eb-1', 'Channel': 'email', 'FromName': 'Erin Blake', 'FromEmail': 'erin@northwind.example',
+                     'ToEmail': 'alex@northwind.example', 'Subject': 'The ledger portal', 'ConversationId': 'th-portal',
+                     'BodyText': 'Could you announce the ledger portal? Erin', 'Status': 'routed'})
+    a = w.post(); w.says('The post is set up.')          # ...raised before the chat was ever read: its thread is not written yet (A8's order)
+    before = rows(w.read())
+    assert ('arrival', f'm:{first}') in before[:before.index(('card', a, 'pending'))], f'the thread the card was raised on stands above it: {before}'
+    verdict = lambda *x, **k: json.dumps({'intent': 'task', 'kind': 'general', 'why': 'Erin follows up on the portal post.', 'new_job': None})
+    with w.wakes(), mock.patch.object(ingest, '_spawn', lambda f, *x, **k: f(*x, **k)):
+        mid = ingest.ingest_message(w.s, {'external_id': 'eb-2', 'channel': 'email', 'conversation_id': 'th-portal', 'subject': 'RE: The ledger portal',
+                                          'body': 'Also mention the export fix, please. Erin', 'from_name': 'Erin Blake', 'from_email': 'erin@northwind.example',
+                                          'to': ['alex@northwind.example'], 'source_name': 'alex@northwind.example'}, llm=verdict)['message_id']
+        chatlog.catch_up(w.s, w.tid)
+    assert w.s.get_message(mid)['TaskId'] == w.tid, 'her mail joined the task'
+    assert w.woken == [], 'nobody is woken while the card waits'
+    got = w.read()
+    assert w.s.get_review(a)['Status'] == 'pending' and a not in proposals.written_past(w.s, w.tid), 'her mail moves nothing past the card'
+    assert rows(got) == before, f'nothing written above or below the waiting card: {rows(got)}'
+    assert f'm:{mid}' in [p['id'] for p in got.get('pending') or []], 'her mail waits by the box'
+    assert chatlog.card_waits(w.s, w.tid) and chatlog._card_waits(w.s, w.tid), 'every road reads the card waiting: nothing the agent writes is drawn'
+    out = w.press(a)
+    assert out.get('ok') is not False and w.net.posted == ['The ledger portal is live.'], f'the press runs the post as shown: {out}'
+    assert len(w.woken) == 1, f'woken once, by the settle: {w.woken}'
+    conversation.hear(w.s, w.tid, turn=True)                      # ...the turn the wake began takes what waited
+    got = rows(w.read())
+    at, m = next(i for i, r in enumerate(got) if r[:2] == ('card', a)), got.index(('arrival', f'm:{mid}'))
+    assert got[:at] == [r for r in before if r[:2] != ('card', a)][:at] and m > at, f'her mail at the foot, under the settled card: {got}'
+    assert ('mail', str(mid)) in {(r['Kind'], r['Ref']) for r in w.s._rows('SELECT Kind, Ref FROM heard WHERE TaskId=?', (w.tid,))}, 'the agent heard it'
+
+
+def test_her_newer_mail_on_a_reply_that_waits_hands_nobody_the_redraft_until_his_press_then_wakes_once(w):
+    """THE STALE-DRAFT ROAD WAITS FOR THE CARD TOO (locked rule 3: "nothing wakes it while a card waits"; the owner, 2026-12-06: while a card awaits
+    approval the agent waits and nothing happens). A reply to Erin waits with its words for his Send, and she writes again on the thread: the draft
+    is behind her line, but its agent is handed nothing to rewrite while the card waits - her mail waits by the box. His press settles the card,
+    and the agent is woken once, by the one road for what came in under a card (verdicts._row_ended), and hears her line."""
+    from taskuary import ingest
+    w.s.set_setting('owner_name', 'Alex Doyle', 'owner'); w.s.set_setting('owner_email', 'alex@northwind.example', 'owner')
+    w.s.remember_trust('alex@northwind.example', 'erin@northwind.example', 'you vouched for them')
+    w.s.update_task(w.tid, {'Kind': 'reply'}, 'owner')
+    first = w.s.add_message({'TaskId': w.tid, 'ExternalId': 'eb-1', 'Channel': 'email', 'FromName': 'Erin Blake', 'FromEmail': 'erin@northwind.example',
+                             'ToEmail': 'alex@northwind.example', 'SourceName': 'alex@northwind.example', 'Subject': 'Vendor plans', 'ConversationId': 'th-plans',
+                             'BodyText': 'Could you send me the vendor plans? Erin', 'Status': 'routed'})
+    rid = w.s.add_review({'TaskId': w.tid, 'MessageId': first, 'Kind': 'draft', 'Status': 'pending', 'Origin': 'agent', 'Reason': 'needs a reply',
+                          'DraftText': 'Hi Erin, the vendor plans are attached. Alex'})
+    w.read()
+    handed, verdict = [], lambda *x, **k: json.dumps({'intent': 'reply_only', 'why': 'Erin asks for the July file too.'})
+    with w.wakes(), mock.patch.object(ingest, '_spawn', lambda f, *x, **k: f(*x, **k)), \
+         mock.patch.object(ingest, 'agent_on_reply', lambda st, t, *a, **k: handed.append(t) or True):
+        mid = ingest.ingest_message(w.s, {'external_id': 'eb-2', 'channel': 'email', 'conversation_id': 'th-plans', 'subject': 'RE: Vendor plans',
+                                          'body': 'And the July file too, please. Erin', 'from_name': 'Erin Blake', 'from_email': 'erin@northwind.example',
+                                          'to': ['alex@northwind.example'], 'source_name': 'alex@northwind.example'}, llm=verdict)['message_id']
+        chatlog.catch_up(w.s, w.tid)
+    assert w.s.get_message(mid)['TaskId'] == w.tid, 'her mail joined the task'
+    assert (handed, w.woken) == ([], []), f'nobody handed the redraft or woken while the card waits: {handed} {w.woken}'
+    assert w.s.get_review(rid)['Status'] == 'pending', 'the card stays his to press'
+    assert f'm:{mid}' in [p['id'] for p in w.read().get('pending') or []], 'her mail waits by the box'
+    with w.wakes(): assert c.post(f'/api/reviews/{rid}/decide', headers=OWNER, json={'verb': 'reject'}).status_code == 200
+    assert len(w.woken) == 1, f'woken once, by the settle: {w.woken}'

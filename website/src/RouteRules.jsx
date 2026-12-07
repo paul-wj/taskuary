@@ -40,7 +40,9 @@ const sel = { fontSize: 12.5, bgcolor: "var(--tq-panel, #fff)", minWidth: 150 };
 const err = (e, d) => e?.response?.data?.detail || e?.message || d;
 // AN AI PER LEVEL (the owner, 2026-11-06: "not by default but you can adjust in settings"): for the agents' work only - task agents,
 // quick work, and coding. Blank is Default - the Task agents card's AI, by name (aiCards.levelDefault); set, that level runs on the AI
-// named here when it can take the call, on a model from that AI's own list (ModelPick).
+// named here when it can take the call, on a model from that AI's own list (ModelPick). AND ITS BACKUPS, ON ITS ROW (the owner,
+// 2026-12-04): what work of that level falls to, in order, when its AI has hit its limit, is signed out or will not answer - every job of
+// that level, a coding session the CLIs among them (brainroute.backups). They hold in either mode, so the rows stand in Fixed too.
 const LEVELS = [["quick", "Quick"], ["normal", "Normal"], ["hard", "Hard"]];
 const defaultLabel = (d) => {
   const label = levelDefault(d);
@@ -48,33 +50,40 @@ const defaultLabel = (d) => {
   return match ? t("Default - {brain}{coding}, set on its card below", { brain: match[1], coding: match[3] ? t(" (coding: {name})", { name: match[3] }) : "" }) : t(label);
 };
 
-function ByLevel({ p, save }) {
-  const by = p.by_level || {}, brains = p.brains || [];
-  const put = (lvl, patch) => {
-    const next = { ...by, [lvl]: { pick: "", model: "", ...by[lvl], ...patch } };
-    save({ by_level: Object.fromEntries(Object.entries(next).filter(([, x]) => x.pick)) });
-  };
+function ByLevel({ p, save, auto }) {
+  const by = p.by_level || {}, bk = p.backups || {}, brains = p.brains || [];
+  const rows = Object.fromEntries(LEVELS.map(([l]) => [l, { pick: "", model: "", ...by[l], backups: bk[l] || [] }]));
+  const put = (lvl, patch) => save({ by_level: { ...rows, [lvl]: { ...rows[lvl], ...patch } } });
+  const name = (v) => brains.find((x) => x.pick === v)?.label || `${v} (not connected)`;
   return (
     <Box sx={{ mt: 1.25, pt: 1, borderTop: `1px solid ${BORDER}` }} data-tq-knob="ai_route_brain_by_level" data-tq-route-by-level="">
-      <Typography sx={{ fontSize: 12.5, color: INK, fontWeight: 600 }}>{t("Which AI for each level")}</Typography>
+      <Typography sx={{ fontSize: 12.5, color: INK, fontWeight: 600 }}>{t(auto ? "Which AI for each level, and its backups" : "Backups for each level")}</Typography>
       <Typography variant="caption" sx={{ color: FAINT, display: "block", mb: 0.75 }}>
-        {t("For agents' work only. An AI that can't take the work right now leaves it on Default, and the line above says why.")}
+        {auto ? `${t("For agents' work only. An AI that can't take the work right now leaves it on Default, and the line above says why.")} ` : ""}
+        {t("Backups are tried in order when the AI has hit its limit, is signed out or won't answer, each on its own model - a coding session takes the CLIs among them. None set: a coding session falls to every other CLI set up.")}
       </Typography>
       {LEVELS.map(([lvl, word]) => {
-        const cur = by[lvl] || {}, b = brains.find((x) => x.pick === cur.pick);
+        const cur = rows[lvl], b = brains.find((x) => x.pick === cur.pick);
         return (
           <Box key={lvl} sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", mb: 0.75 }} data-tq-route-by-level-row={lvl}>
             <Typography sx={{ fontSize: 12.5, color: DIM, width: 56 }}>{t(word)}</Typography>
-            <Select size="small" displayEmpty value={cur.pick || ""} onChange={(e) => put(lvl, { pick: e.target.value, model: "" })}
+            {auto && <Select size="small" displayEmpty value={cur.pick || ""} onChange={(e) => put(lvl, { pick: e.target.value, model: "" })}
               sx={{ ...sel, minWidth: 300 }} inputProps={{ "aria-label": t("{word} work runs on", { word: t(word) }) }}>
               <MenuItem value="" sx={{ fontSize: 12.5 }}>{defaultLabel(p.default)}</MenuItem>
               {brains.map((x) => (
                 <MenuItem key={x.pick} value={x.pick} sx={{ fontSize: 12.5 }}>{x.label}{x.coding ? "" : " - no coding: it has no shell here"}</MenuItem>
               ))}
               {cur.pick && !b && <MenuItem value={cur.pick} sx={{ fontSize: 12.5 }}>{cur.pick} {t("(not connected)")}</MenuItem>}
+            </Select>}
+            {auto && <ModelPick value={cur.model} models={b?.models} connector={/^connector:(\d+)$/.exec(cur.pick || "")?.[1]} disabled={!cur.pick} width={170}
+              ai={b?.label?.split(" · ")[0]} onSave={(model) => put(lvl, { model })} placeholder={levelModel(p.default, b, lvl)} />}
+            <Select size="small" multiple displayEmpty value={cur.backups} data-tq-route-backups={lvl}
+              renderValue={(v) => (v.length ? t("then {backups}", { backups: v.map(name).join(" → ") }) : t("no backups"))}
+              onChange={(e) => put(lvl, { backups: typeof e.target.value === "string" ? e.target.value.split(",") : e.target.value })}
+              sx={{ ...sel, minWidth: 200, maxWidth: 420 }} inputProps={{ "aria-label": t("{word} work's backups, in order", { word: t(word) }) }}>
+              {brains.map((x) => <MenuItem key={x.pick} value={x.pick} sx={{ fontSize: 12.5 }}>{x.label}</MenuItem>)}
+              {cur.backups.filter((v) => !brains.some((x) => x.pick === v)).map((v) => <MenuItem key={v} value={v} sx={{ fontSize: 12.5 }}>{name(v)}</MenuItem>)}
             </Select>
-            <ModelPick value={cur.model} models={b?.models} connector={/^connector:(\d+)$/.exec(cur.pick || "")?.[1]} disabled={!cur.pick} width={170}
-              ai={b?.label?.split(" · ")[0]} onSave={(model) => put(lvl, { model })} placeholder={levelModel(p.default, b, lvl)} />
           </Box>
         );
       })}
@@ -146,7 +155,7 @@ export function RouteRules() {
           {!!sharedWhy(p.now) && <Typography variant="caption" sx={{ color: FAINT, display: "block" }} data-tq-route-now-why="all">{sharedWhy(p.now)}</Typography>}
         </Box>
       )}
-      {auto && <ByLevel p={p} save={save} />}
+      <ByLevel p={p} save={save} auto={auto} />
       {say && <Alert severity="warning" sx={{ mt: 1, fontSize: 12.5 }}>{typeof say === "object" ? t(say.key) : say}</Alert>}
       {p.warning && <Alert severity="warning" sx={{ mt: 1, fontSize: 12.5 }} data-tq-route-warning="">{warningWords(p.warning)}</Alert>}
       {/* the DATA rules hold in either mode (a constraint, not a tier), so Fixed shows them too */}

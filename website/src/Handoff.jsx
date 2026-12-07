@@ -1,8 +1,7 @@
-// Some work is not ours to do: hand it to the person whose job it is, with the AI writing
-// the forward message out of the task's own context (systems, ids, errors) so you are not
-// retyping the thread into an email. Its own module because two places offer it: the Tasks
-// header bar, and the Timeline panel you get by hovering a row - same form, wherever you
-// happened to notice the task.
+// Some work is not ours to do: hand it to the person whose job it is - in your own words, as one send card on the task that your press
+// sends (the owner, 2026-12-02: "Yes, a normal card"), or as your ask to the task's agent, which writes the forward from the task's own context and raises its card (the owner, 2026-11-27: "side model should
+// never work in agent canvas"). Its own module because two places offer it: the Tasks header bar, and the Timeline panel you get by
+// hovering a row - same form, wherever you happened to notice the task.
 import React, { useEffect, useState } from "react";
 import { Box, Button, CircularProgress, MenuItem, Select, TextField, Typography } from "@mui/material";
 import ForwardToInboxIcon from "@mui/icons-material/ForwardToInbox";
@@ -20,9 +19,8 @@ const msgOf = (e, fallback) => (e?.response?.status === 404
 const errorState = (e, fallback) => e?.response?.status === 404 ? { key: "This needs the new server — restart Taskuary and try again." }
   : e?.response?.data?.detail || { key: fallback };
 
-// `onLeave` / `onStay`: the page puts the task down at the press and takes it back with the reason if the send fails
-// `said`: {to, note} the owner typed to the Assistant ("send this to gail@...") - To filled, and the forward drafted with their note at once
-export const Handoff = ({ taskId, onSent, onLeave, onStay, said = null }) => {
+// The send-to-agent request raises an editable card on the task; its own composer stays localized.
+export const Handoff = ({ taskId, onRaised, said = null }) => {
   useLocale();
   const [to, setTo] = useState(said?.to || "");
   const [channel, setChannel] = useState("email");
@@ -31,10 +29,9 @@ export const Handoff = ({ taskId, onSent, onLeave, onStay, said = null }) => {
   useEffect(() => {
     api.get("/api/send-targets").then(({ data }) => setTargets((data.data || []).map((x) => x.channel))).catch(() => {});
   }, []);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(said?.note || "");
   const [busy, setBusy] = useState("");
   const people = useContacts();
-  const [sent, setSent] = useState(null);
   const [err, setErr] = useState("");
   // THE USUAL RECIPIENT, CHOSEN NOT SENT (the owner, 2026-10-25: "Hand it to a person pre-fills the usual recipient"): the person this
   // sender's asks were handed to before fills To - never over a name already typed - and the owner still presses Send it. Nobody
@@ -50,26 +47,23 @@ export const Handoff = ({ taskId, onSent, onLeave, onStay, said = null }) => {
     return () => { on = false; };
   }, [taskId]);
   const call = async (body) => (await api.post(`/api/tasks/${taskId}/handoff`, body)).data;
-  const draft = async (who = to) => {
-    setBusy("draft"); setErr("");
-    try { setText((await call({ to: who, channel, draft_only: true, note: said?.note || null })).draft); }
-    catch (e) { setText((v) => v || said?.note || ""); setErr(errorState(e, "Could not write the message")); }
+  const [asked, setAsked] = useState(false);
+  const ask = async () => {
+    setBusy("ask"); setErr("");
+    try { await call({ to, channel, text, ask: true }); setAsked(true); }
+    catch (e) { setErr(msgOf(e, t("Could not ask the agent"))); }
     setBusy("");
   };
-  // ...asked for in words, it is ready for Send when it opens: nothing goes before the owner presses it
-  useEffect(() => { if (said?.to) draft(said.to); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
-  const send = async () => {
+  // ONE SEND CARD: his words go up on the task as a card; its Send goes through the one press road, and what came of it stays on the card
+  const raise = async () => {
     setBusy("send"); setErr("");
-    // PUT DOWN AT THE PRESS, like every close (the owner, 2026-10-01): the task leaves while the forward goes out - the server
-    // sends first and only then sets the task to waiting on them (forward only), so a send that fails hands it back with the reason
-    onLeave?.();
-    try { const d = await call({ to, channel, text }); setSent(d.sent); onSent?.(); }
-    catch (e) { const msg = msgOf(e, "Could not send it"); setErr(errorState(e, "Could not send it")); onStay?.(msg); }
+    try { await call({ to, channel, text }); onRaised?.(); }
+    catch (e) { setErr(msgOf(e, t("Could not put the card up"))); }
     setBusy("");
   };
-  if (sent) return (
+  if (asked) return (
     <Typography variant="body2" sx={{ color: "var(--tq-success, #47654a)", fontWeight: 600 }}>
-      {t("✓ sent to {recipient} by {channel}", { recipient: (sent.to || []).join(", ") || t("the chat"), channel: sent.channel })}
+      {t("Asked the agent - its card for {to} lands in the task", { to })}
     </Typography>
   );
   return (
@@ -87,18 +81,18 @@ export const Handoff = ({ taskId, onSent, onLeave, onStay, said = null }) => {
         {/* the press opens on the one thing to type first (the 2026-10-28 flow walk: a name typed after Hand it to a person went nowhere) */}
         <ContactPicker people={people} value={to} onChange={setTo} onPick={setTo} channel={channel} autoFocus
           placeholder={t("who should own this — name or email")} sx={{ flex: 1, minWidth: 220 }} />
-        <Button size="small" onClick={() => draft()} disabled={!!busy}>
-          {busy === "draft" ? <CircularProgress size={12} /> : text ? label("redraft") : label("redraft", "none")}
+        <Button size="small" onClick={ask} disabled={!!busy || !to.trim()} title={t("This task's agent writes the forward and puts it up as a card for your Send")}>
+          {busy === "ask" ? <CircularProgress size={12} /> : t(label("regular_agent"))}
         </Button>
       </Box>
       {usual && to === usual.to && (
         <Typography variant="caption" sx={{ color: FAINT, mt: -0.5 }} data-tq-handoff-usual="">{usualHandWhy(usual)}</Typography>)}
       <TextField multiline minRows={4} size="small" value={text} onChange={(e) => setText(e.target.value)}
-        placeholder={t("What they need to know. Draft with AI writes it from this task's own context — you edit before it goes.")} />
+        placeholder={t("What they need to know - its card goes up on the task as you write it, or the note to the agent when you press Send to agent.")} />
       <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
         <Button size="small" variant="contained" disableElevation disabled={!!busy || !to.trim() || !text.trim()} data-tq-view-btn="handoff:send" data-tq-send=""
           startIcon={busy === "send" ? <CircularProgress size={11} sx={{ color: "#fff" }} /> : <ForwardToInboxIcon sx={{ fontSize: 15 }} />}
-          onClick={send}>{t("Send it")}</Button>
+          onClick={raise}>{t("Put up its card")}</Button>
         {err && <Typography variant="caption" sx={{ color: "var(--tq-danger, #6b2733)" }}>{typeof err === "object" ? t(err.key) : err}</Typography>}
       </Box>
     </Box>

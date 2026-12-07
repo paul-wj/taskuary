@@ -27,12 +27,6 @@ def send(s, rid):
 def comments(s, tid): return ' | '.join(c['Body'] for c in s.list_comments(tid))
 
 
-def test_the_button_is_send_and_says_the_task_stays_open():
-    assert buttons.label('approve') == 'Send' and 'stays open until you Mark done' in buttons.hint('approve')
-    assert buttons.label('approve', 'action') == 'Approve' and buttons.hint('approve', 'action').startswith('Runs only what the agent proposes')
-    assert 'Send & close' not in json.dumps(buttons.VERBS)
-
-
 def test_a_send_leaves_the_task_open(s):
     tid, mid, rid = make_review(s, task_kind='general')
     out = send(s, rid)
@@ -110,7 +104,9 @@ def test_a_send_does_not_settle_the_table():
 
 def test_the_advisor_offers_send_before_and_mark_done_after(s):
     tid, mid, rid = make_review(s, task_kind='general')
-    before = [v['verb'] for v in rulebook.offered(s, {'kind': 'review', 'lane': 'approve', 'rid': rid, 'tid': tid, 'mid': mid, 'draft': True, 'key': f'review:{rid}'})]
+    it = {'kind': 'review', 'lane': 'approve', 'rid': rid, 'tid': tid, 'mid': mid, 'draft': True, 'key': f'review:{rid}'}
+    # ...the phone's numbered choices: Close out's two sends first (the owner, 2026-11-03)
+    with concierge.delivering(concierge.PHONE): before = [v['verb'] for v in rulebook.offered(s, it)]
     assert before[:2] == ['send_close', 'approve'], 'Close out\'s two sends first, Send and close leading (the owner, 2026-11-03)'
     send(s, rid)
     with mock.patch('taskuary.terminal.live_sessions', return_value=[]):

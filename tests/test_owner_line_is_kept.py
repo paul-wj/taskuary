@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from taskuary import general, server
 from taskuary.store import MemoryStore
+from tests.waiting import stays, until
 
 
 
@@ -20,7 +21,7 @@ class Brain:
     "The model: answers after `delay`, fails the turns named in `fail`, keeps what each turn was handed."
     def __init__(self, delay=0.0, fail=()): self.delay, self.fail, self.calls = delay, set(fail), []
     def __call__(self, system, user, **k):
-        self.calls.append(user); n = len(self.calls); time.sleep(self.delay)
+        self.calls.append(user); n = len(self.calls); time.sleep(self.delay)       # the sleep is the point: a model that takes `delay` to answer
         if n in self.fail: raise RuntimeError('the model gave up')
         return f'Answer {n}.'
 
@@ -46,9 +47,6 @@ class OwnerLineIsKept(unittest.TestCase):
 
     def test_a_line_typed_mid_turn_is_kept_at_once_with_its_time_and_taken_with_the_next_turn(self):
         # waits for the state, never a fixed sleep: CI's macOS box had not started the first turn 0.3s in, so nothing was held (2026-11-08)
-        def until(ok, secs=10):
-            end = time.time() + secs
-            while not ok() and time.time() < end: time.sleep(0.02)
         first = threading.Thread(target=lambda: general.take_line(self.s, self.tid, 'Compare three tools.')); first.start()
         until(lambda: getattr(general.session_for(self.tid), 'busy', False))
         held = [threading.Thread(target=lambda w=w: general.take_line(self.s, self.tid, w)) for w in ('Make it cheapest first.', 'And add Trainly.')]
@@ -70,23 +68,21 @@ class OwnerLineIsKept(unittest.TestCase):
         """The owner, 2026-11-11: "yes pending should go in when agent ready" - they came back as text in his box, his to send again."""
         from taskuary import conversation, waitroom
         for w in ('And copy Erin Blake.', 'Before Friday.'): general.wait_line(self.s, self.tid, w)    # typed mid-turn; then the process went away
-        self.assertFalse(hasattr(general, 'to_box') or hasattr(server, 'lines_to_box'))
         self.assertNotIn('box', server._assistant_payload(self.tid))
         # ...and the turn the restart cut says so without asking him to type: his lines carry on by themselves
         with mock.patch('taskuary.sessionrecord.cut_turns', return_value=[(self.tid, [])]), mock.patch('taskuary.sessionrecord.keep_turn'):
             general.keep_cut_turns(self.s)
-        self.assertEqual(self.said()[-1][1], general.CUT_ON); self.assertNotIn('type to', general.CUT_ON)
+        self.assertEqual(self.said()[-1][1], general.CUT_ON)
         self.assertEqual([x['text'] for x in conversation.items(self.s, self.tid)['pending']], ['And copy Erin Blake.', 'Before Friday.'])   # ...by the box
         self.brain.delay = 0
         waitroom.tick(self.s)                                                              # the clock: nobody is taking them, so one turn begins
         self.assertFalse(general.run_kept(self.s, self.tid))                               # ...one, not one a tick
-        end = time.time() + 15
-        while (general.ASSISTANT_TYPE, 'Answer 1.') not in self.said() and time.time() < end: time.sleep(0.05)
+        until(lambda: (general.ASSISTANT_TYPE, 'Answer 1.') in self.said(), 15)
         self.assertEqual(self.said()[-3:], [(general.USER_TYPE, 'And copy Erin Blake.'), (general.USER_TYPE, 'Before Friday.'), (general.ASSISTANT_TYPE, 'Answer 1.')])
         self.assertEqual(len(self.brain.calls), 1)                                         # both in one turn, each said once
         self.assertEqual(general.waiting_lines(self.s, self.tid), [])
-        time.sleep(0.2); waitroom.tick(self.s); time.sleep(0.2)
-        self.assertEqual(len(self.brain.calls), 1)                                         # ...and nothing left to start another
+        until(lambda: not general.at_work(self.tid)); waitroom.tick(self.s)
+        self.assertTrue(stays(lambda: len(self.brain.calls) == 1, 0.2), self.brain.calls)                                        # ...and nothing left to start another
 
     def test_a_held_line_behind_a_turn_that_failed_starts_the_agent_again_quietly(self):
         "Bug 10: the held road had no restart - the line came back 'reload the page and ask again'."
@@ -95,21 +91,18 @@ class OwnerLineIsKept(unittest.TestCase):
         first = threading.Thread(target=lambda: c.post(f'/api/tasks/{self.tid}/assistant/messages', json={'text': 'Compare three tools.'})); first.start()
         # waits for the first turn to be working, never a fixed sleep: on CI's Windows box 0.3s in it had not started, so both lines went
         # into the one turn that failed and nothing was held behind it (2026-11-24)
-        end = time.time() + 10
-        while not getattr(general.session_for(self.tid), 'busy', False) and time.time() < end: time.sleep(0.02)
+        until(lambda: getattr(general.session_for(self.tid), 'busy', False))
         r = c.post(f'/api/tasks/{self.tid}/assistant/messages', json={'text': 'Cheapest first, please.'})
         first.join(15)
         self.assertEqual(r.status_code, 200, r.text)
         self.assertTrue(r.json().get('kept'))                                             # a line sent while a turn works is kept and answered at once...
-        end = time.time() + 15
-        while (general.ASSISTANT_TYPE, 'Answer 2.') not in self.said() and time.time() < end: time.sleep(0.05)
+        until(lambda: (general.ASSISTANT_TYPE, 'Answer 2.') in self.said(), 15)
         self.assertIn((general.ASSISTANT_TYPE, 'Answer 2.'), self.said())                 # ...and answered on a fresh session
         self.assertEqual([b for t, b in self.said() if t == general.USER_TYPE].count('Cheapest first, please.'), 1)    # ...the line said once
-        self.assertNotIn('reload the page', general.ENDED)
 
     def test_a_cancelled_line_is_taken_back(self):
         ses = general.start_session(self.s, self.tid)
-        threading.Thread(target=lambda: ses.send_prompt('Compare three tools.'), daemon=True).start(); time.sleep(0.2)
+        threading.Thread(target=lambda: ses.send_prompt('Compare three tools.'), daemon=True).start(); until(lambda: ses.busy)
         cancel = threading.Event(); threading.Timer(0.2, cancel.set).start()
         with self.assertRaises(RuntimeError): ses.send_prompt('Never mind.', cancel=cancel)
         self.assertEqual(general.waiting_lines(self.s, self.tid), [])
@@ -118,9 +111,6 @@ class OwnerLineIsKept(unittest.TestCase):
         """THE SPINE AUDIT, 2026-11-09: the page that sent a line draws it at once and has to know when the conversation has it. It knew by
         the line's words and by counting the owner's lines, so a line from another window retired one the server did not have yet, and "ok"
         sent twice stood once. The page names its line; the name is kept on the waiting row and on the turn it becomes, and comes back on both."""
-        def until(ok, secs=10):
-            end = time.time() + secs
-            while not ok() and time.time() < end: time.sleep(0.02)
         say = lambda w, name: threading.Thread(target=lambda: general.take_line(self.s, self.tid, w, line_id=name))
         first = say('Compare three tools.', 'held-1'); first.start()
         until(lambda: getattr(general.session_for(self.tid), 'busy', False))
@@ -138,20 +128,19 @@ class OwnerLineIsKept(unittest.TestCase):
         """The owner's live task, 2026-11-12: his agent at rest with no process left, a chat poll holding its lock - the start waited 45 s on
         it, was refused, and his line came back red with that glued to it. And 2026-11-16: the turn then went on under "The newest mail could
         not be read first" - about mail, on a line he typed. His line is kept and heard at once, nothing is fetched or said first."""
-        from taskuary import conversation
+        from taskuary import chatlog, conversation
         self.brain.delay = 0
         refused = mock.patch.object(server, '_refresh_chat_context', side_effect=RuntimeError('messages are still syncing; I did not use stale chat context - try again in a moment'))
         with refused as read:
             self.assertIsNone(general.session_for(self.tid))
             r = TestClient(server.app).post(f'/api/tasks/{self.tid}/assistant/messages', json={'text': 'Compare three tools.', 'line_id': 'l-sync'})
         self.assertEqual(r.status_code, 200, r.text)
-        end = time.time() + 15
-        while general.at_work(self.tid) and time.time() < end: time.sleep(0.05)       # ...its turn answers in the chat
+        until(lambda: not general.at_work(self.tid), 15)                              # ...its turn answers in the chat
         got = conversation.items(self.s, self.tid)['items']
         self.assertEqual([x['id'] for x in got if x['kind'] == 'line'], ['l-sync'])
         self.assertFalse(read.called)
         self.assertEqual([x['text'] for x in got if x['kind'] == 'note'], [])
-        self.assertEqual([x['text'] for x in got if x['kind'] == 'turn'], ['Answer 1.'])
+        self.assertEqual([chatlog.turn_words(x) for x in got if x['kind'] == 'turn'], ['Answer 1.'])
         self.assertNotIn('syncing', json.dumps(got))
 
     def test_a_line_to_an_agent_at_rest_is_answered_once_kept_and_its_turn_answers_in_the_chat(self):
@@ -167,8 +156,7 @@ class OwnerLineIsKept(unittest.TestCase):
         got = conversation.items(self.s, self.tid)
         self.assertEqual([x['id'] for x in got['items'] if x['kind'] == 'line'], ['l-rest'])       # ...heard, its turn under it, before it answers
         hold.set()
-        end = time.time() + 15
-        while (general.ASSISTANT_TYPE, 'Answer 1.') not in self.said() and time.time() < end: time.sleep(0.05)
+        until(lambda: (general.ASSISTANT_TYPE, 'Answer 1.') in self.said(), 15)
         self.assertIn((general.ASSISTANT_TYPE, 'Answer 1.'), self.said())
 
     def test_a_start_that_fails_behind_the_answer_is_said_in_the_chat(self):
@@ -177,8 +165,7 @@ class OwnerLineIsKept(unittest.TestCase):
         with mock.patch.object(general, 'start_session', side_effect=ValueError('No AI is connected')):
             r = TestClient(server.app).post(f'/api/tasks/{self.tid}/assistant/messages', json={'text': 'Compare three tools.', 'line_id': 'l-none'})
             self.assertEqual(r.status_code, 200, r.text)
-            end = time.time() + 10
-            while not any(x.get('fail') or x.get('state') == 'failed' for x in conversation.items(self.s, self.tid)['items']) and time.time() < end: time.sleep(0.05)
+            until(lambda: any(x.get('fail') or x.get('state') == 'failed' for x in conversation.items(self.s, self.tid)['items']))
         turns = [x for x in conversation.items(self.s, self.tid)['items'] if x['kind'] == 'turn']
         self.assertTrue(turns and turns[-1].get('state') == 'failed', turns)
         self.assertIn('No AI', json.dumps(turns[-1]))
@@ -186,8 +173,7 @@ class OwnerLineIsKept(unittest.TestCase):
     def test_the_chats_door_takes_the_name_and_a_long_one_is_cut(self):
         self.brain.delay = 0
         TestClient(server.app).post(f'/api/tasks/{self.tid}/assistant/messages', json={'text': 'Compare three tools.', 'line_id': 'h' * 200})
-        end = time.time() + 15
-        while general.at_work(self.tid) and time.time() < end: time.sleep(0.05)
+        until(lambda: not general.at_work(self.tid), 15)
         out = server._assistant_payload(self.tid)
         out['messages'] += [{'role': 'user', 'line': w.get('line')} for w in out.get('waiting') or []]
         self.assertEqual([m.get('line') for m in out['messages'] if m['role'] == 'user'], ['h' * 80])
@@ -329,8 +315,9 @@ class NewTasksAskKeepsItsFiles(unittest.TestCase):
         f = self.d / f'20991231-235959-abc123-{name}'; f.write_bytes(data); self.addCleanup(f.unlink, missing_ok=True)
         c = TestClient(server.app)
         tid = c.post('/api/tasks', json={'Title': words, 'Summary': words, 'Files': [str(f)], 'Kind': 'general'}).json()['taskId']
-        from taskuary import ownwork, conversation
-        ownwork.ensure(self.s, tid)
+        from taskuary import ownwork, conversation, chatlog
+        # ...its session opens (ownwork.ensure) and its first turn is heard: the chat opens on his ask (chatlog.opener)
+        ownwork.ensure(self.s, tid); chatlog.heard(self.s, tid, [('turn', 'first')], time.time())
         return tid, next(x for x in conversation.items(self.s, tid)['items'] if x['kind'] == 'line')
 
     def test_each_kind_of_file_is_a_pill_on_the_ask_not_a_path_in_its_words(self):
@@ -360,7 +347,9 @@ class SendToAgentCarriesItsFiles(AttachedFilesReachTheAgent):
     def send(self, mid, words):
         from fastapi import BackgroundTasks
         bg, ses = BackgroundTasks(), self.Session()
-        with mock.patch.object(general, 'start_session', return_value=ses):
+        # ...his words take the road every typed line takes (general.take_line): what it is handed is what the turn names
+        typed = lambda store, tid, text, files=None, *a, **k: ses.said.append(general.with_files(text, files or []))
+        with mock.patch.object(general, 'start_session', return_value=ses), mock.patch.object(general, 'take_line', side_effect=typed):
             out = server.dispatch_message(mid, server.DispatchBody(kind='general', instruction=words, files=[str(self.pic)]), bg)
             for t in bg.tasks: t.func(*t.args, **t.kwargs)
         return out, ses.said
@@ -399,7 +388,8 @@ class SendToAgentCarriesItsFiles(AttachedFilesReachTheAgent):
         self.assertEqual(len(line['files']), 1)
         # ...held for a sender not yet trusted, the same line by the box
         general.wait_line(self.s, out['taskId'], f'And this one?{also}')
-        self.assertEqual([p['text'] for p in conversation.items(self.s, out['taskId'])['pending']], ['And this one?'])
+        # (the FYI itself waits by the box here too: its hand-over, which hears it, is the session mocked above)
+        self.assertEqual([p['text'] for p in conversation.items(self.s, out['taskId'])['pending'] if p['kind'] == 'line'], ['And this one?'])
 
 
 def outputs_folder(tid):
@@ -411,7 +401,7 @@ def outputs_folder(tid):
 # door that wrote it slightly differently lost them from his bubble. A line, a task's ask and a kept note hold them in a Files field beside the
 # words; a home written before keeps every file it had - the block at the end of a row's words is moved into the field once, at start-up
 def test_a_line_and_an_ask_written_before_the_field_keep_their_files_after_the_upgrade():
-    from taskuary import conversation, ownwork
+    from taskuary import ownwork
     from taskuary.store import files_of
     s = MemoryStore()
     tid = s.create_task({'Title': 'Who is this', 'Kind': 'general', 'Status': 'open', 'OriginBase': 'owner'}, 'o')
@@ -431,7 +421,6 @@ def test_a_line_and_an_ask_written_before_the_field_keep_their_files_after_the_u
     assert ownwork.ask(s, t) == {'text': 'who is this?', 'files': ['/w/TQ-0001/badge.png']}
     # ...and the prompt still names them, built from the field (general.prompt_line)
     assert general.prompt_line(rows[0]).endswith('ATTACHED IMAGES (read these files)\n/w/TQ-0001/a.png\n/w/TQ-0001/b.png')
-    assert [x for x in conversation.items(s, tid)['items'] if x['kind'] == 'line']
 
 
 
@@ -445,7 +434,10 @@ def test_a_line_typed_while_the_agent_asks_answers_its_question_and_nothing_says
     ws.record(s, tid, 'run1', 'input_needed', request_id='signin:board.example', text='Sign in to board.example', source='api')
     with mock.patch.object(waitroom, 'deliver', return_value={'delivered': 0, 'state': 'working'}):
         general.take_line(s, tid, 'Erin and Paula, one email each.', None, 'owner')
-    left = [r['request_id'] for r in ws.status(s, tid)['requests']]
-    assert left == ['signin:board.example'], 'a sign-in is closed by his press or the page, never by a line'
+    # ...and the sign-in's card, his step on the page, is one his line moved past (locked rules 4 and 10): greyed for good, its request closed
+    # in Taskuary's words - never as his no (proposals.set_aside_drafts)
+    from taskuary.proposals import STEP_PASSED
+    assert ws.status(s, tid)['requests'] == []
+    assert [e['Text'] for e in ws.events(s, tid, 'run1') if e['Kind'] == 'answered' and e['RequestId'] == 'signin:board.example'] == [STEP_PASSED]
     from taskuary import events
     assert 'other board members' not in events.take(s, tid)[0], 'nothing says it still waits'

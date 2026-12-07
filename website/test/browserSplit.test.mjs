@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_RATIO,
+  DEFAULT_RATIO, linkOpener,
   clampRatio,
   fitFrame,
   keyMessage, isPaste, pasteMessages,
@@ -12,16 +12,18 @@ import {
   parseMessage,
   ratioFromPointer,
   shortUrl,
-  showsBrowser,
+  showsBrowser, pageShown, paneRead,
   toPage,
   viewportFor,
   viewportMoved,
   viewOnScreen,
-  heldOn, pressable, pageBars,
+  heldOn, pressable, pageBars, moved, tabList,
   isTurn,
   askPlaceholder,
   wheelMessage,
+  pageOpen, pageWhy,
 } from "../src/browserSplit.js";
+import { proposalPresentation } from "../src/reviewProposal.js";
 
 test("the split stays between a third and four fifths, and defaults when unset", () => {
   assert.equal(clampRatio(0.58), 0.58);
@@ -154,7 +156,6 @@ test("the view's Approve line names only a card the chat draws for his press, an
   assert.deepEqual(pageBars(null, held), { turn: null, held });
 });
 
-
 test("the page is given the pane's shape, at a desktop width", () => {
   // 55% of the pane was black because a 16:9 render was fitted into a tall box (measured
   // 2026-09-14). Matching the SHAPE removes the bars; holding the WIDTH keeps the desktop layout.
@@ -219,73 +220,85 @@ test("a chat task's browser shows only when the owner is needed, side by side", 
   for (const r of [0.3, 0.58, 0.8, NaN]) assert.ok(1 - paneShare(r) >= CHAT_SHARE - 1e-9 && paneShare(r) >= 0.3);
 });
 
-// THE CHAT'S WIDTH, SAMPLED EVERY PAINTED FRAME while a browser opened, folded, came back and closed beside it (2026-11-11, a 1600px window):
-// at rest 1049px, at work 1073 (the section's room changed with the session); the pane opening drew 479px in the chat's own column, then 479
-// at the window's left, then 655 - three layouts in 300 ms; folded to its chip, the chat ran 1465px with the task list still gone.
-test("the chat keeps one width at rest and at work, and the browser pane arrives and leaves in one step", async () => {
-  const { readFileSync } = await import("node:fs");
-  const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
-  const term = read("TerminalView.jsx"), page = read("TaskPage.jsx");
-  // ...AND THE TASK LIST STAYS WHERE IT IS (design round 6, D8: the list folded for the page and his rail went with it): nothing asks for its room
-  const feed = read("FeedView.jsx");
-  assert.doesNotMatch(term + page + feed + read("browserSplit.js"), /wantRoom|onRoom|roomWanted/);
-  assert.match(feed, /const folded = setupMode;/);
-  assert.match(term, /new ResizeObserver\(\(\[e\]\) => flushSync\(\(\) => setWidth\(e\.contentRect\.width\)\)\);/, "the pane's own width is the frame's");
-  assert.match(page, /bodyRO\.current = new ResizeObserver\(\(\[e\]\) => flushSync\(\(\) => setBodyW\(Math\.round\(e\.contentRect\.width\)\)\)\);/, "and the task's sections are sized for the width the frame has");
-  assert.match(page, /SECTION\(isOpen\("agent"\), openW\("agent"\), sessionView, liveSession, fades\), \.\.\.\(chatPane \? \{ pb: 0\.25, px: 1, pt: 0\.65 \} : \{\}\)/, "a chat's section keeps the live room at rest too");
-  // ...and a CODING agent's page is shown him too, while he is needed on it (the recorded coding walk, 2026-11-12: it asked to be signed in, and
-  // with no chat session to name, no page was ever shown) - its session's own browser
-  const chat = readFileSync(new URL("../src/GeneralWorkspace.jsx", import.meta.url), "utf8");
-  assert.match(chat, /<SessionPane sid=\{\(!noTools && session\?\.sid\) \|\| \(coding && needNow && cli\?\.sid\) \|\| null\}/);
-});
-
-// THE VIEW OPENING FOR A STEP OF HIS, WATCHED FRAME BY FRAME (the browser round, 2026-11-14): the page was drawn small between bars, then again
-// at its size 0.6 s later; and its address bar read the sign-in page's address over the code page the saved sign-in had moved it on to.
-test("the first picture of a view waits a moment for the pane's shape, and the greeting's tabs name the page", async () => {
-  const { holdFirst, FIRST_WAIT, activeTab, viewportFor } = await import("../src/browserSplit.js");
-  const box = { width: 623, height: 507 }, want = viewportFor(box.width, box.height);
-  assert.equal(holdFirst(false, { w: 1280, h: 720 }, box, 0), true, "a frame at another shape is held while nothing is drawn");
-  assert.equal(holdFirst(false, { w: want.w, h: want.h }, box, 0), false, "the pane's own shape is drawn at once");
-  assert.equal(holdFirst(true, { w: 1280, h: 720 }, box, 0), false, "a page already on the canvas is never held back by a resize");
-  assert.equal(holdFirst(false, { w: 1280, h: 720 }, box, FIRST_WAIT), false, "and never for long: a browser that will not resize still draws");
-  assert.equal(holdFirst(false, { w: 0, h: 0 }, box, 0), false, "a frame that does not say its size is drawn");
-  assert.equal(activeTab({ type: "tabs", tabs: [{ active: false, url: "https://a.example/" }, { active: true, url: "https://b.example/code?x=1" }] }), "https://b.example/code?x=1");
-  assert.equal(activeTab({ type: "tabs" }), "");
-  const { readFileSync } = await import("node:fs");
-  const pane = readFileSync(new URL("../src/BrowserPane.jsx", import.meta.url), "utf8");
-  assert.match(pane, /late\.current = setTimeout\(\(\) => \{ if \(!img\.current\) show\(\); \}, FIRST_WAIT\)/, "a still page sends no second frame: the held one is drawn when the wait is over");
-  assert.match(pane, /else if \(m\.type === "tabs"\) \{ const u = activeTab\(m\); if \(u\) setUrl\(u\);/);
-});
-
-// THE OWNER, 2026-11-15: "you can open multiple sites on same window with tabs" - the view lists the browser's tabs, each by its page's title
-// (its host where the title is only an address), the one the agent works marked; a tab without agent-browser's id is not one to switch to
-test("the browser's tabs read as a strip: title or host, the active one marked, only real tab ids", async () => {
-  const { tabList } = await import("../src/browserSplit.js");
-  const m = { type: "tabs", tabs: [
-    { tabId: "t1", title: "Payworth - Sign in", url: "http://localhost:8931/login", active: false },
-    { tabId: "t2", title: "127.0.0.1:8932", url: "http://127.0.0.1:8932/", active: true },
-    { tabId: "t3", title: "", url: "https://news.example/today", active: false },
-    { tabId: "x;rm", title: "bad", url: "https://bad.example/", active: false }] };
-  assert.deepEqual(tabList(m), [
-    { id: "t1", name: "Payworth - Sign in", url: "http://localhost:8931/login", active: false },
-    { id: "t2", name: "127.0.0.1", url: "http://127.0.0.1:8932/", active: true },
-    { id: "t3", name: "news.example", url: "https://news.example/today", active: false }]);
-  assert.deepEqual(tabList({ type: "tabs" }), []);
-  // ...and a page keeps the title it once showed, where the browser names it in the background by its address (design round 5, 2026-11-19)
-  tabList({ type: "tabs", tabs: [{ tabId: "t4", title: "PermitWatch - Sign up", url: "http://127.0.0.6:18791/s/permitwatch/", active: true }] });
-  assert.equal(tabList({ type: "tabs", tabs: [{ tabId: "t4", title: "127.0.0.6:18791/s/permitwatch/", url: "http://127.0.0.6:18791/s/permitwatch/", active: false }] })[0].name,
-    "PermitWatch - Sign up");
-  const { readFileSync } = await import("node:fs");
-  const pane = readFileSync(new URL("../src/BrowserPane.jsx", import.meta.url), "utf8");
-  assert.match(pane, /tabs\.length > 1 &&/, "one tab draws no strip");
-  assert.match(pane, /useState\(\(\) => TABS\.get\(sid\) \|\| \[\]\)/, "a view drawn again for a resize keeps its strip");
-  assert.match(pane, /send\?\.\(\{ type: "tab", tab: t\.id \}\)/, "a press on a tab switches the browser to it, through the view's own socket");
-});
-
 // THE BROWSER AUDIT, 2026-11-15: a step handed over on the page drew "Answer the agent's question..." in the box - it was no question
 test("the box says what waits on him: a sign-in, a step on the page, or a question", () => {
   assert.equal(askPlaceholder(null), "");
   assert.equal(askPlaceholder({ ask: "signin", site: "bank.example" }), "Message the agent - never your password");
   assert.equal(askPlaceholder({ ask: "turn" }), "Your step is on the page - or tell the agent here…");
   assert.equal(askPlaceholder({ request_id: "q:1" }), "Answer the agent's question…");
+});
+
+// The owner's live app, 2026-11-29: "not acceptable? did not open?" - a step's card said "The page is open beside this card" over no page at
+// all (its run and browser gone with a restart). Its words follow where the page is, and where it is not, the card offers Open the page.
+test("a page step's card says the page is beside it only while it is, and offers Open the page where it is not", () => {
+  const card = proposalPresentation({ Kind: "action", DraftText: JSON.stringify({ action: "page_step", request: "yourturn:1", what: "Pay the $500 deposit", site: "camp.example" }) });
+  assert.equal(card.page, true, "its line is drawn as the page stands");
+  assert.ok(!/open beside this card/.test(card.leadWhy || ""), "never a fixed claim that the page is open");
+  const said = (page, fill = false) => { const w = pageWhy(fill, pageOpen(page)); return `${w.head}${pageOpen(page) ? "" : "[Open the page]"}${w.tail}`; };
+  assert.equal(said({ gone: false, on: true }), "The page is open beside this card - do the step there, then press I'm done.");
+  assert.equal(said({ gone: false, on: null }), "The page is open beside this card - do the step there, then press I'm done.", "while its view is read for the step");
+  assert.equal(said({ gone: true, on: null }), "The page is not open on your screen - [Open the page], then do the step there and press I'm done.");
+  assert.equal(said({ gone: false, on: false }), "The page is not open on your screen - [Open the page], then do the step there and press I'm done.", "folded or not drawn");
+  assert.equal(said({ gone: true }, true), "The page is not open on your screen - [Open the page] and sign in there");
+  assert.equal(said(null), "The page is open beside this card - do the step there, then press I'm done.", "no chat around it: as it always read");
+});
+
+// His live app, 2026-12-02: one link pressed again while its page loaded was four opens of it - four tabs loading one page, in turn
+test("a link pressed again while it is opening joins that opening; pressed after it, it opens again", async () => {
+  const asked = [], ends = [];
+  const open = linkOpener((tid, url) => { asked.push([tid, url]); return new Promise((r) => ends.push(r)); });
+  const presses = [open(7, "https://vendor.example/a"), open(7, "https://vendor.example/a"), open(7, "https://vendor.example/a")];
+  const other = open(7, "https://vendor.example/b");
+  await Promise.resolve(); await Promise.resolve();
+  assert.deepEqual(asked, [[7, "https://vendor.example/a"], [7, "https://vendor.example/b"]]);
+  ends[0]({ data: { sid: "s1" } }); ends[1]({ data: { sid: "s1" } });
+  assert.deepEqual((await Promise.all(presses)).map((r) => r.data.sid), ["s1", "s1", "s1"]);
+  await other;
+  open(7, "https://vendor.example/a"); await Promise.resolve(); await Promise.resolve();
+  assert.equal(asked.length, 3);
+  ends[2]({ data: {} });
+});
+
+test("the tab shown follows its page: a move on it renames it, never the tabs behind", () => {
+  // the recorded re-walk, 2026-12-02: the tab read "/login" while the page was /device
+  const tabs = tabList({ tabs: [{ tabId: "t1", url: "http://127.0.0.1:8080/login", title: "/login", active: true },
+    { tabId: "t2", url: "https://portal.example/", title: "Portal", active: false }] });
+  const now = moved(tabs, "http://127.0.0.1:8080/device");
+  assert.deepEqual(now.map((t) => [t.name, t.url]), [["127.0.0.1", "http://127.0.0.1:8080/device"], ["Portal", "https://portal.example/"]]);
+  assert.equal(moved(now, "http://127.0.0.1:8080/device"), now, "the same page is no change");
+});
+
+test("an untitled page's address-as-title from before a move never names the tab (walk 5: localhost:18742/code on /device)", () => {
+  // Chrome titles an untitled page by its address, and its tab list can still carry the last page's as the page moves on (a form's POST and
+  // redirect, a route changed in place): that is no title - the tab reads by its host
+  const [t] = tabList({ tabs: [{ tabId: "t1", url: "http://localhost:18742/device", title: "localhost:18742/code", active: true }] });
+  assert.equal(t.name, "localhost:18742");
+  const [u] = tabList({ tabs: [{ tabId: "t1", url: "http://localhost:18742/device", title: "Payworth - confirm this device", active: true }] });
+  assert.equal(u.name, "Payworth - confirm this device", "a real title still names it");
+  assert.equal(moved([t], "http://localhost:18742/code")[0].name, "localhost:18742", "and back on /code, never the stale title kept for it");
+});
+
+// Round-3 walk 2: after a reload the chat's width went 811 -> 361 -> 811 -> 361 px - the step handed again under a page already on his screen hid
+// it until the fresh read answered. A page on his screen stays; one never shown still waits for its read (the browser audit, 2026-11-15)
+test("a chat's page on his screen stays while its step is read afresh; one never shown waits for that read", () => {
+  const at = { quiet: true, need: true, mine: false, kept: false, open: true, url: "https://pay.example/device" };
+  assert.equal(pageShown({ ...at, fresh: false, was: true }), true, "shown, and the same step handed again: it stays");
+  assert.equal(pageShown({ ...at, fresh: false, was: false }), false, "never shown: it waits for the read made for its step");
+  assert.equal(pageShown({ ...at, fresh: true, was: false }), true);
+  assert.equal(pageShown({ ...at, need: false, fresh: true, was: true }), false, "his part over: it goes");
+  assert.equal(pageShown({ ...at, quiet: false, need: false, fresh: false, was: false, open: false, kept: true }), true, "the canvas keeps its last view");
+});
+
+// Walk 6 (the third round of it): after a reload the chat drew at 811 px and narrowed to 361 a beat later, when the view's own read of the
+// browser answered. Until a read of its session answers, the page the payload carries is its read, for the step handed - the first paint is final
+test("a page he has a part on stands from the first paint, read from the payload until the view's own read answers", () => {
+  const page = { open: true, url: "https://portal.vendor.example/login", sid: "s1" }, closed = { open: false, url: "" };
+  const first = paneRead({ sid: "s1", read: closed, need: true, page, readFor: -1, handed: 1 });
+  assert.deepEqual(first, { browser: page, fresh: true });
+  assert.equal(pageShown({ quiet: true, need: true, was: false, mine: false, kept: false, ...first, open: first.browser.open, url: first.browser.url }), true, "shown at once");
+  const own = { open: true, url: "https://portal.vendor.example/code", sid: "s1" };
+  assert.deepEqual(paneRead({ sid: "s1", read: own, need: true, page, readFor: 1, handed: 1 }), { browser: own, fresh: true }, "its own read, once it answered, is the read");
+  assert.equal(paneRead({ sid: "s1", read: own, need: true, page, readFor: 1, handed: 2 }).fresh, false, "a step handed since waits for its read");
+  assert.deepEqual(paneRead({ sid: "s1", read: closed, need: false, page: null, readFor: -1, handed: 0 }), { browser: closed, fresh: false }, "no part of his: as before");
+  assert.equal(paneRead({ sid: "s2", read: own, need: true, page: { ...page, sid: "s2" }, readFor: 1, handed: 1 }).browser.sid, "s2", "another session's read is not this one's");
 });

@@ -79,7 +79,7 @@ def trust_org(store, tid: int, actor: str) -> dict:
     Slack workspace - joins trusted_orgs, and the task is vouched for. Raises ValueError when there is no organisation to name (a
     public mail domain, a sender nobody can place)."""
     from . import origin
-    m = whom(store, store.list_messages(tid), int((store.get_task(tid) or {}).get('TrustedThrough') or 0))
+    m = whom(store, store.list_messages(tid), since(store.get_task(tid) or {}))
     if not m: raise ValueError('nobody else wrote on this task')
     if (ch := str(m.get('Channel') or '').lower()) in TRACKERS + ALERTS:          # a project's or an alert source's every item, from now on
         store.remember_trust(ch, _place(m), 'you trust this source'); origin.raise_to(store, tid, 'trusted', actor)
@@ -127,7 +127,7 @@ def trust_offer(store, tid: int, msgs=None) -> dict | None:
     user to either trust user or trust domain and then we won't have issue again"): {'person': 'Trust Erin', 'org': 'Trust everyone at
     vendor.example' | 'Trust <workspace>' | None} - no organisation button where there is none to name, rather than one that fails."""
     t = store.get_task(tid) or {}; held = start_held(t)
-    m = whom(store, store.list_messages(tid) if msgs is None else msgs, int(t.get('TrustedThrough') or 0), held=held)
+    m = whom(store, store.list_messages(tid) if msgs is None else msgs, since(t), held=held)
     # ...a machine's mail names nobody to vouch for (can_hold): a no-reply invoice's task starts on his press, never on a Trust of its address
     # - unless its own start was held for that sender: then the Trust is its way on
     if not m or (m.get('Channel') == 'email' and not can_hold(m, held)): return None
@@ -140,13 +140,16 @@ def trust_offer(store, tid: int, msgs=None) -> dict | None:
         return {'person': f'Trust {n[0]}' if n and _author(m) else org, 'org': org if _author(m) else None}
     # a Slack line's name is a user id (U0...): its profile's real name when the poller recorded one, else "them"
     # ...and the name as the person is called (waiton.person): Outlook's "Blake, Erin at Vendor" read "Trust Blake," (the owner, 2026-11-25)
-    words = (person_name(meta['name']) if meta.get('name') else '' if ch == 'slack' else person(m, store)).split()
+    # ...and a system is no person to call by name (walk 28 J7: "Vendor Developer Portal" read "Trust Vendor"): who is a person is triage's
+    # stored class (categories.automated), never read off the name
+    from .categories import automated
+    words = [] if automated(m) else (person_name(meta['name']) if meta.get('name') else '' if ch == 'slack' else person(m, store)).split()
     first = words[0] if words else ''
     # a From that failed verification may be forged: vouching for the person is the owner's call, a whole organisation never rides on it
     o = {} if auth(m) == 'fail' else sender_org(store, m)
     org = (f"Trust {o['name']}" if o.get('name') else 'Trust their Slack workspace') if o.get('team') else \
           f"Trust everyone at {o['domain']}" if o.get('domain') else 'Trust their organisation on Teams' if o.get('tenant') else None
-    return {'person': f'Trust {first}' if first else 'Trust them', 'org': org}
+    return {'person': f'Trust {first}' if first else 'Trust this sender' if automated(m) else 'Trust them', 'org': org}
 
 
 def own_addresses(store) -> set:
@@ -154,6 +157,21 @@ def own_addresses(store) -> set:
     xs = {(s.get('Address') or '').strip().lower() for s in store.list_sources(active_only=False) if s.get('Channel') == 'email'}
     xs.add(((store.owner() or {}).get('owner_email') or '').strip().lower())
     return {x for x in xs if '@' in x}
+
+
+# OUTSIDERS ARE NOT SHOWN TO EACH OTHER (walk 35, D3: six customers in one letter's To, every one seeing the others' addresses): who is inside is
+# a stored fact - his own addresses and domains, the organisations he trusted - never a word list. One outside organisation is one party (its
+# people already share a domain); a public mailbox is a party of its own
+def parties(store, addrs) -> tuple:
+    """(inside, outside) of `addrs`: inside - his own and his trusted organisations' addresses, and anything that is no address (a name, read
+    later by the draft's own door); outside - the rest as parties, [[address, ...]], in the order first named."""
+    own, mine = own_addresses(store), own_domains(store) - PUBLIC_MAIL
+    inside, out = [], {}
+    for a in addrs:
+        d = _domain(a)
+        if not d or a.lower() in own or d in mine or (d not in PUBLIC_MAIL and org_of(store, domain=d)): inside.append(a)
+        else: out.setdefault(a.lower() if d in PUBLIC_MAIL else d, []).append(a)
+    return inside, list(out.values())
 
 
 def auth(msg: dict) -> str:
@@ -427,11 +445,11 @@ def _chat_known(store, msg: dict, ch: str, exclude_mid, on: bool, memo: dict = N
     return False, _said(f"{name} wrote in {room}, and you haven't talked with them one-to-one or answered them there, {NOBODY}.", True)
 
 
-def vouch(store, rows, through: int = 0) -> None:
+def vouch(store, rows, past=None) -> None:
     """The owner's say-so for the person the task's presses name (whom: the outsider a forward quoted, else the OPENER - the first
     line on it that is not ours, as ingest.from_opener reads it): remembered per channel and person. Everyone else a group put on the task stays a stranger."""
     from .ingest import CHAT_CHANNELS
-    m = whom(store, rows, through)          # since the last vouch: the person the Trust button named (trust_offer), not an earlier one
+    m = whom(store, rows, past)             # since the last vouch: the person the Trust button named (trust_offer), not an earlier one
     ch = ((m or {}).get('Channel') or '').lower()
     if ch in CHAT_CHANNELS and (who := chat_key(m)): store.remember_trust(ch, who, 'you vouched for them')
     # a tracker's author, else (no author to name) its project; an alert's source - never "everyone who can raise an alert".
@@ -607,14 +625,34 @@ def steers(m: dict) -> bool:
     "Did triage or ranking read this stored line as written to steer an AI (message.Danger aimed at the agent) - never a scam aimed at him."
     return bool(m.get('Danger')) and m.get('DangerAim') == 'agent'
 
-def whom(store, rows, through: int = 0, memo: dict = None, held: bool = False) -> dict | None:
+# WHAT HIS VOUCH COVERS IS THE LINES THAT WERE ON THE TASK WHEN HE PRESSED (red team round 7): it is kept as the newest line it covered
+# (task.TrustedThrough), and a line that joins the task after it - a Fold, triage's related mail, an idea's sources - with an older id is
+# written down as it joins (task.JoinedLate, the store's trigger on message.TaskId), so an older stranger's line never reads as vouched.
+def since(t: dict, through: int | None = None):
+    "past(message): is this line one the task's vouch (or `through`, a lift's own line) does not cover?"
+    n, late = int(t.get('TrustedThrough') or 0) if through is None else int(through), joined_late(t)
+    return lambda m: int(m.get('MessageId') or 0) > n or int(m.get('MessageId') or 0) in late
+def joined_late(t: dict) -> set: return {int(x) for x in str(t.get('JoinedLate') or '').split(',') if x.strip().isdigit()}
+# ...AND THE LINES HIS OWN PRESS PUT ON A TASK ARE COVERED BY IT, AS THE ITEM IT STARTED ON IS (walk 34: four FYIs on one box, "One line each" -
+# three reached the agent as "Not passed - sender not verified"). Those lines only: never their senders (a later line from them is judged on
+# its own), nor any other line on the task (each between the old mark and the new is written down as joined late, unvouched as it was)
+def hand_over(store, tid: int, mids, actor: str):
+    "Vouch for lines `mids` that the owner's press put on task `tid`, and for nothing else on it."
+    mids = {int(m) for m in mids or ()}
+    if not mids or not (t := store.get_task(int(tid))): return
+    was = int(t.get('TrustedThrough') or 0); to = max(was, *mids)
+    late = (joined_late(t) | {int(m['MessageId']) for m in store.list_messages(int(tid)) if was < int(m['MessageId']) <= to}) - mids
+    store.update_task(int(tid), {'TrustedThrough': to, 'JoinedLate': ','.join(map(str, sorted(late))) or None}, actor)
+
+
+def whom(store, rows, past=None, memo: dict = None, held: bool = False) -> dict | None:
     """THE HELD SENDER - who the hold's line, its Trust buttons and the press itself name (origin.hold, trust_offer, vouch, trust_org): the
-    first line since `through`, on any channel, whose sender is not trusted, or - its sender trusted - the outsider it forwards or quotes
-    (their address on the line, so vouch and trust_org act on THEM, never the colleague); else the opener."""
+    first line `past` the vouch (since; None: every line), on any channel, whose sender is not trusted, or - its sender trusted - the outsider
+    it forwards or quotes (their address on the line, so vouch and trust_org act on THEM, never the colleague); else the opener."""
     from .ingest import is_ours
     memo, first = {} if memo is None else memo, next((m for m in rows if not is_ours(m)), None)
     for m in rows:
-        if is_ours(m) or int(m.get('MessageId') or 0) <= through or not can_hold(m, held): continue
+        if is_ours(m) or (past and not past(m)) or not can_hold(m, held): continue
         # ...A LINE ON ANY OTHER CHANNEL IS ITS OWN SENDER'S, judged as the hold judges it (HIPAA walk 6, H8: a colleague's trusted chat line
         # past the mark returned the opener - "Trust Gail" under a printer's quote that joined her task, a press that vouched for her)
         if m.get('Channel') != 'email':

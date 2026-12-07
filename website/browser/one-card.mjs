@@ -14,7 +14,7 @@ const KINDS = {
   email: { rows: [{ Kind: "slot", Channel: "email", DraftText: "Hi Ray,\n\nCould you quote a bus for 40 people on March 12?\n\nThanks,\nAlex", Deliver: email("ray.colton@northwind.example", "Bus for the March offsite") }], press: /^Send/ },
   reply: { channel: "whatsapp", rows: [{ Kind: "draft", Channel: "whatsapp", answers: true, DraftText: "Yes - the plans are on their way, Erin." }], press: /^Send/ },
   post: { rows: [{ Kind: "action", Reason: "the post you asked for", DraftText: { action: "run_tool", type: "linkedin_post", network: "LinkedIn", text: "We compared three expense tools for a 40-person team. What mattered most was the approval flow, not the price.", why: "he asked" } }], press: /^Post via the browser/ },
-  // ...its Connect pressed on a network never set up: that connection's own setup comes up under the card (ConnectSetup, 2026-11-25)
+  // ...its Connect pressed on a network never set up: that connection's own page opens, as from Settings (the owner, 2026-12-03)
   connect: { rows: [{ Kind: "action", Reason: "the post you asked for", DraftText: { action: "run_tool", type: "linkedin_post", network: "LinkedIn", text: "Three expense tools, compared for a 40-person team.", why: "he asked" } }], press: /^Connect LinkedIn$/ },
   postlive: { connect: "linkedin", rows: [{ Kind: "action", Reason: "the post you asked for", DraftText: { action: "run_tool", type: "linkedin_post", network: "LinkedIn", text: "Three expense tools, compared for a 40-person team.", why: "he asked" } }], press: /^Post to LinkedIn$/ },
   github: { source: "https://github.com/northwind/ledger/issues/12", github: true, rows: [{ Kind: "action", Reason: "the agent proposes to post a PUBLIC comment on the linked issue/PR",
@@ -79,7 +79,7 @@ try {
       const b = cs[0]?.getBoundingClientRect(); window.__look.push([Math.round(performance.now() - t0), cs.length, Math.round(b?.top || 0), Math.round(b?.height || 0), cs[0]?.getAttribute("data-tq-act-state") || ""]);
       if (window.__look.length < 600) requestAnimationFrame(tick); }; requestAnimationFrame(tick); });
     await sleep(600);
-    const pressed = await page.evaluate((src) => { const b = [...document.querySelectorAll("[data-tq-task-page] [data-tq-review-card] button")].find((x) => new RegExp(src).test(x.innerText.trim()) && !x.disabled);
+    const pressed = await page.evaluate((src) => { const b = [...document.querySelectorAll("[data-tq-task-page] [data-tq-review-card] :is(button, [role=button])")].find((x) => new RegExp(src).test(x.innerText.trim()) && !x.disabled);
       if (!b) return "no button"; b.click(); return b.innerText.trim(); }, v.press.source);
     await sleep(6000);
     await page.screenshot({ path: path.join(OUT, `${k}-pressed.png`) });

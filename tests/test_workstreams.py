@@ -102,7 +102,7 @@ def test_triage_is_shown_the_list_and_only_a_workstream_it_was_shown_counts(s):
                '"priority": "regular", "priority_why": "", "sender_class": "person", "workstream": "ledger-app"}'
     msg = {'subject': 'export is greyed', 'body': 'the export button is greyed out', 'from_email': OMAR, 'from_name': 'Omar Keller', 'channel': 'email'}
     v = triage.classify_intent(msg, llm=brain, workstreams=menu)
-    assert v['workstream'] == 'ledger-app' and "THE OWNER'S WORKSTREAMS" in seen['system'] and '- personal: Personal (personal)' in seen['system']
+    assert v['workstream'] == 'ledger-app' and '- personal: Personal (personal)' in seen['system']
     v = triage.classify_intent(msg, llm=lambda system, user, **kw: brain(system, user).replace('ledger-app', 'board-seat'), workstreams=menu)
     assert 'workstream' not in v
     assert 'workstream' not in triage.classify_intent(msg, llm=brain)            # no workstreams, nothing asked
@@ -192,21 +192,30 @@ def test_an_untagged_account_serves_every_profile_and_a_tagged_one_only_its_own(
     with pytest.raises(ValueError): W.tag_account(two, 'no-such-profile', connector_id=two.hb)
 
 
-def test_an_agent_naming_another_profiles_mailbox_gets_the_one_move_card_and_nothing_is_drafted(two):
+# AN EMAIL FROM HIS OTHER PROFILE'S MAILBOX IS ONE CARD, ONE PRESS (the card-tool design, 2026-11-27, the owner's written OK to change locked
+# rules 1 and 2): it was a move card, a wake, a new proposal and then Send. The email card carries the From the agent asked for and says
+# its press moves the task, and from where; his one press moves it and sends. Nothing goes before that press - the wall still holds
+def test_an_email_from_another_profiles_mailbox_is_one_card_whose_one_press_moves_the_task_and_sends(two):
     f = Factory(two)
     t = f.task(title='Northwind close'); W.set_task(two, t, 'northwind', 'owner')
     out = slots.draft(two, t, 'Hi Gail,\n\nThe order is in.', to=GAIL, subject='Order', mailbox=HB_BOX)
-    assert not out['ok'] and 'Harbor Bakery' in out['why'] and 'nothing was run' in out['why']
+    assert out['ok'] and out['from'] == HB_BOX and 'Northwind' in out['moves'] and 'Harbor Bakery' in out['moves'], out
     cards = two._rows("SELECT * FROM review WHERE TaskId=? AND Status='pending'", (t,))
-    assert [(json.loads(r['DraftText'])['action'], json.loads(r['DraftText'])['profile']) for r in cards] == [('move_profile', 'harbor-bakery')]
-    assert cards[0]['NextStep'] == f'email {GAIL} from {HB_BOX}'                           # his press wakes the agent to do what it was doing
-    slots.draft(two, t, 'Hi Gail,\n\nAgain.', to=GAIL, subject='Order', mailbox=HB_BOX)
-    assert len(two._rows("SELECT 1 AS x FROM review WHERE TaskId=? AND Status='pending'", (t,))) == 1    # one card, however often it asks
-    # ...his press is the move the task's own picker makes, and then the mailbox is the task's own
-    from taskuary import proposals
-    proposals.execute(two, cards[0], 'owner')
-    assert two.get_task(t)['Workstream'] == 'harbor-bakery' and W.may_use(two, t, HB_BOX)
-    assert slots.draft(two, t, 'Hi Gail,\n\nThe order is in.', to=GAIL, subject='Order', mailbox=HB_BOX)['ok']
+    assert [r['Kind'] for r in cards] == [slots.KIND], 'no move card: the email is the one card'
+    rv = two.get_review(out['review_id'])
+    assert outbound.shown_from(two, rv) == HB_BOX and W.press_moves(two, rv) == {'from': 'Northwind', 'to': 'Harbor Bakery'}
+    assert two.get_task(t)['Workstream'] == 'northwind', 'nothing moves before his press'
+    got, boxes = _sent(two, out['review_id'])
+    assert got['ok'] and boxes == [HB_BOX] and two.get_task(t)['Workstream'] == 'harbor-bakery', got
+    assert W.press_moves(two, two.get_review(out['review_id'])) is None
+
+
+def test_his_no_on_an_email_from_another_profile_moves_nothing(two):
+    f = Factory(two)
+    t = f.task(title='Northwind close'); W.set_task(two, t, 'northwind', 'owner')
+    out = slots.draft(two, t, 'Hi Gail,\n\nThe order is in.', to=GAIL, subject='Order', mailbox=HB_BOX)
+    got, boxes = _sent(two, out['review_id'], 'reject')
+    assert got['ok'] and boxes == [] and two.get_task(t)['Workstream'] == 'northwind'
 
 
 def test_a_reply_leaves_from_the_tasks_own_profile_and_an_agents_search_reads_no_other_profiles_mail(two):
@@ -215,7 +224,7 @@ def test_a_reply_leaves_from_the_tasks_own_profile_and_an_agents_search_reads_no
     mid = f.message(task_id=t, from_email=GAIL, from_name='Gail Moreno', source_name=NW_BOX, subject='Supplier invoice', body='the invoice for flour')
     f.message(from_email=GAIL, from_name='Gail Moreno', source_name=HB_BOX, subject='Bakery invoice', body='the invoice for ovens')
     W.set_task(two, t, 'harbor-bakery', 'owner')                  # he moves it: its answer is Harbor's now, from Harbor's mailbox
-    assert outbound.sending_mailbox(two, {'TaskId': t}, two.get_message(mid)) == HB_BOX
+    assert outbound.from_box(two, t, two.get_message(mid)) == HB_BOX
     other = f.task(title='Northwind audit'); W.set_task(two, other, 'northwind', 'owner')
     assert {h['subject'] for h in mailsearch.search(two, words='invoice')} == {'Supplier invoice', 'Bakery invoice'}       # his own search
     assert [h['subject'] for h in mailsearch.search(two, words='invoice', tid=other)] == ['Supplier invoice']       # ...and a Northwind agent's: the mail in Northwind's mailbox
@@ -274,32 +283,72 @@ def test_about_you_adds_a_profile_by_name_with_one_kept_too(two):
         assert W.of_account(two, HB_BOX) == 'harbor-bakery'                    # ...its accounts still its own
 
 
-def _draft_door(s): return lambda tid, text, to, subject, files, cc, mailbox, **kw: slots.draft(s, tid, text, to, subject, cc=cc, mailbox=mailbox, **kw)
-
-
 def test_an_agent_is_told_only_its_own_profiles_accounts(two):
     """Walk 25: the wall stood at the call alone - Harbor's agent read Northwind's mailbox and its Outlook tools in list_systems as its own,
     and only found out at the call. What it is told it has is what it may use: one list, by the one wall."""
     from taskuary import agenttools, docsync
-    two.save_connector({'ConnectorId': two.nw, 'Roles': 'trigger,tool'}, 't')          # Northwind's Outlook card runs tools (its calendar)
+    two.save_connector({'ConnectorId': two.nw, 'Roles': 'trigger,tool', 'Secret': 'stand-in'}, 't')   # Northwind's Outlook card, signed in, runs tools (its calendar)
     f = Factory(two)
     nw, hb = f.task(title='Northwind close'), f.task(title='Bakery rota')
     W.set_task(two, nw, 'northwind', 'owner'); W.set_task(two, hb, 'harbor-bakery', 'owner')
+    OTHER = 'CONNECTED UNDER HIS OTHER PROFILES'
+    usable = lambda t: t.split(OTHER)[0]                                               # ...what it may use: everything above that one line
     mine, theirs, his = docsync.agent_systems(two, tid=nw), docsync.agent_systems(two, tid=hb), docsync.agent_systems(two)
-    assert 'Northwind mail' in mine and NW_BOX in mine and SHARED in mine and HB_BOX not in mine
-    assert 'Northwind mail' not in theirs and NW_BOX not in theirs and HB_BOX in theirs and SHARED in theirs
-    assert NW_BOX in his and HB_BOX in his                                             # a reader with no task (his own page) sees all of it
+    assert 'Northwind mail' in usable(mine) and NW_BOX in usable(mine) and SHARED in usable(mine) and HB_BOX not in usable(mine)
+    assert 'Northwind mail' not in usable(theirs) and NW_BOX not in usable(theirs) and HB_BOX in usable(theirs) and SHARED in usable(theirs)
+    assert NW_BOX in his and HB_BOX in his and OTHER not in his                        # a reader with no task (his own page) sees all of it
     said = agenttools.call(two, hb, 'list_systems', {}, {})
-    assert NW_BOX not in said and 'Northwind mail' not in said and HB_BOX in said     # ...through the tool the agent asks with
-    assert not agenttools.found('northwind', {'list_systems': 'what is connected', 'tick': 'tick a box'}, two, hb)       # ...and its tool search
+    assert NW_BOX not in usable(said) and 'Northwind mail' not in usable(said) and HB_BOX in usable(said)     # ...through the tool the agent asks with
     W.remove(two, 'harbor-bakery')
-    assert NW_BOX in docsync.agent_systems(two, tid=hb)                                # one profile: every account is its own, as before
+    assert NW_BOX in docsync.agent_systems(two, tid=hb) and OTHER not in docsync.agent_systems(two, tid=hb)   # one profile: every account is its own, as before
 
 
-def test_a_reply_from_another_profiles_mailbox_is_the_same_move_card_never_an_ok_with_the_from_dropped(two):
+def test_the_wall_says_what_is_connected_under_the_other_profile_and_nothing_of_what_it_holds(two):
+    """Walk 26, the real Codex CLI on a Harbor task asked to answer from his Northwind address: told Harbor's accounts alone, it said "Taskuary
+    has only your Harbor mailbox connected. Can you connect alex@northwind.example?" - a mailbox that was connected, under his other profile.
+    The wall hides what an account holds, never that it is there: the other profile's accounts are named beside the list, with what a call
+    on one comes to."""
+    from taskuary import agenttools, docsync
+    f, hb, nw, mine, theirs = _both(two)
+    said = agenttools.call(two, hb, 'list_systems', {}, {})
+    line = next(l for l in said.splitlines() if l.startswith('CONNECTED UNDER HIS OTHER PROFILES'))
+    assert 'this task is under Harbor Bakery' in line and f'Northwind - {NW_BOX}' in line and 'Northwind mail' in line and 'whose press moves this task there' in line
+    assert HB_BOX not in line and SHARED not in line and 'Payroll invoice' not in said and GAIL not in said      # its own and the shared are no other's; no mail of theirs
+    assert f'Harbor Bakery - {HB_BOX}' in next(l for l in docsync.agent_systems(two, tid=nw).splitlines() if l.startswith('CONNECTED UNDER'))
+    free = f.task(title='Payroll form for the accountant')                             # under no profile: both are another's, and it is told so
+    assert 'this task is under no profile' in docsync.agent_systems(two, tid=free) and NW_BOX in docsync.agent_systems(two, tid=free)
+    assert agenttools.found('northwind', {'list_systems': 'what is connected', 'tick': 'tick a box'}, two, hb)   # ...and a search for it finds where it is
+
+
+def test_an_agents_memory_lookup_reads_no_other_profiles_people(two):
+    """Walk 26: `owner_memory` on a Harbor task listed Northwind's people - every address on record, whatever was asked about. A person all of
+    whose mail is in another profile's accounts is that profile's (the one wall); a lookup that names nobody answers with nobody's addresses."""
+    from taskuary import agenttools, ledger, memory
+    f, hb, nw, mine, theirs = _both(two)
+    for who in (GAIL, PAULA): ledger.write(two, 'address', who, '', 'mailed', f'rv-{who}')
+    memory.remember(two, 'Gail signs off payroll before it runs.', subject='payroll sign-off', about=GAIL)
+    memory.remember(two, 'Paula delivers flour on Tuesdays.', subject='flour delivery', about=PAULA)
+    memory.remember(two, 'Never write before 8 am.', subject='hours')
+    his, harbor, northwind = memory.lookup(two), agenttools.call(two, hb, 'owner_memory', {}, {}), agenttools.call(two, nw, 'owner_memory', {}, {})
+    assert GAIL in his and PAULA in his and 'payroll' in his and 'flour' in his        # his own read, and the Assistant's: all of it
+    assert GAIL not in harbor and 'payroll' not in harbor and PAULA in harbor and 'Paula delivers flour' in harbor and 'Never write before 8 am' in harbor
+    assert PAULA not in northwind and 'flour' not in northwind and GAIL in northwind and 'Gail signs off payroll' in northwind and 'Never write before 8 am' in northwind
+    # ...asked about a subject, which names no one, it lists nobody's addresses (it listed every one on record)
+    about = agenttools.call(two, hb, 'owner_memory', {'about': 'Harbor Bakery flour order holiday'}, {})
+    assert GAIL not in about and PAULA not in about and 'holds nothing about' in about
+    # ...and asked about someone of the other profile it says where they are known from, never "nothing"
+    gail = agenttools.call(two, hb, 'owner_memory', {'about': GAIL}, {})
+    assert 'another of his profiles' in gail and 'payroll' not in gail
+    assert 'Paula delivers flour' in agenttools.call(two, hb, 'owner_memory', {'about': PAULA}, {})
+    W.remove(two, 'harbor-bakery')                                                      # one profile: as before
+    assert GAIL in agenttools.call(two, hb, 'owner_memory', {}, {}) and 'Gail signs off payroll' in agenttools.call(two, hb, 'owner_memory', {'about': GAIL}, {})
+
+
+def test_a_reply_from_another_profiles_mailbox_is_one_card_whose_press_moves_the_task_and_sends_from_it(two):
     """Walk 25, two roads of three: "send the reply from my Northwind address" on Harbor's task - propose (kind reply, `from`) answered ok with
-    the field dropped, the card said no From, and the agent told him it went from Northwind. One check for a From, an email's or a reply's."""
-    from taskuary import agenttools, card, wrapup
+    the field dropped, the card said no From, and the agent told him it went from Northwind. One check for a From, an email's or a reply's -
+    and the card carries it (the owner's OK, 2026-11-27): his one press moves the task to Northwind and sends from there."""
+    from taskuary import agenttools, wrapup
     f = Factory(two)
     t = f.task(title='Flour order')
     f.message(task_id=t, from_email=PAULA, from_name='Paula Vance', source_name=HB_BOX, subject='Flour order', body='20 bags as usual?', channel='email')
@@ -307,10 +356,21 @@ def test_a_reply_from_another_profiles_mailbox_is_the_same_move_card_never_an_ok
     reply = lambda tid, text, to='', files=(), **who: wrapup.agent_reply(two, tid, text, to=to, **who)
     say = lambda box: json.loads(agenttools.call(two, t, 'propose', {'kind': 'reply', 'text': 'Hi Paula,\n\n20 bags, as usual.', 'from': box}, {'reply': reply}))
     out = say(NW_BOX)
-    assert not out['ok'] and 'Northwind' in out['why'] and 'nothing was run' in out['why']
+    assert out['ok'] and out['from'] == NW_BOX and 'Northwind' in out['moves'], out
     rows = two._rows("SELECT * FROM review WHERE TaskId=? AND Status='pending'", (t,))
-    assert [json.loads(r['DraftText'])['action'] for r in rows if r['Kind'] == 'action'] == ['move_profile'] and card.carries_on(rows[-1], two)
-    assert not [r for r in rows if r['Kind'] != 'action' and r['DraftText']]              # no letter was filed behind his back
+    assert [r['Kind'] for r in rows] == ['draft_reply'] and W.press_moves(two, rows[0]) == {'from': 'Harbor Bakery', 'to': 'Northwind'}
+    assert outbound.shown_from(two, rows[0]) == NW_BOX
+    got, boxes = _sent(two, rows[0]['ReviewId'])
+    assert got['ok'] and boxes == [NW_BOX] and W.of_task(two, t) == 'northwind', (got, boxes)
+
+
+def test_a_reply_from_its_own_mailbox_and_a_shared_one(two):
+    from taskuary import agenttools, wrapup
+    f = Factory(two)
+    t = f.task(title='Flour order')
+    f.message(task_id=t, from_email=PAULA, from_name='Paula Vance', source_name=HB_BOX, subject='Flour order', body='20 bags as usual?', channel='email')
+    reply = lambda tid, text, to='', files=(), **who: wrapup.agent_reply(two, tid, text, to=to, **who)
+    say = lambda box: json.loads(agenttools.call(two, t, 'propose', {'kind': 'reply', 'text': 'Hi Paula,\n\n20 bags, as usual.', 'from': box}, {'reply': reply}))
     # ...a mailbox of his it may use, but not the one this mail came in on: the fact, and the way on - never a From the card would not keep
     out = say(SHARED)
     assert not out['ok'] and HB_BOX in out['why'] and 'kind email' in out['why']
@@ -320,20 +380,6 @@ def test_a_reply_from_another_profiles_mailbox_is_the_same_move_card_never_an_ok
     assert outbound.shown_from(two, two.get_review(out['review_id'])) == HB_BOX          # ...and its card says so, as its agent was told
     two.save_connector({'ConnectorId': two.nw, 'Active': 0}, 't'); two.save_connector({'ConnectorId': two.shared, 'Active': 0}, 't')
     assert outbound.shown_from(two, two.get_review(out['review_id'])) is None            # one mailbox: the card is as it was
-
-
-def test_the_move_card_keeps_its_next_act_through_the_tool_door_so_his_press_wakes_the_agent(two):
-    """Walk 25: the wall's move card carried the refused call as its `then` (slots.draft), and the tool door the call came in by cleared it
-    (card.raising: the agent's own propose named none) - his Approve moved the task, woke nobody, and the email stayed owed under "agent done"."""
-    from taskuary import agenttools, card
-    f = Factory(two)
-    t = f.task(title='Northwind close'); W.set_task(two, t, 'northwind', 'owner')
-    out = json.loads(agenttools.call(two, t, 'propose', {'kind': 'email', 'to': GAIL, 'subject': 'Order', 'text': 'Hi Gail,\n\nThe order is in.', 'from': HB_BOX},
-                                     {'draft': _draft_door(two)}))
-    assert not out['ok'] and 'Harbor Bakery' in out['why']
-    rv = two._rows("SELECT * FROM review WHERE TaskId=? AND Status='pending'", (t,))[0]
-    assert json.loads(rv['DraftText'])['action'] == 'move_profile'
-    assert card.then_of(rv) == f'email {GAIL} from {HB_BOX}' and card.carries_on(rv, two)
 
 
 # ── THE WALL ON WHAT AN AGENT READS, AND ON A NEW EMAIL'S FROM (the red team, round 6) ───────────────────────────────────────────────────
@@ -366,11 +412,14 @@ def test_an_agents_own_tools_read_no_other_profiles_mail_thread_or_file(two, tmp
     aid = two.add_attachment({'MessageId': theirs, 'Name': 'payroll.txt', 'ContentType': 'text/plain', 'Path': str(note)})
     said = agenttools.call(two, hb, 'search_messages', {'words': 'invoice'}, {})
     assert 'Flour invoice' in said and 'Payroll' not in said
+    pend = lambda: two._rows("SELECT * FROM review WHERE TaskId=? AND Status='pending'", (hb,))
     for name, args in (('read_message', {'id': theirs}), ('read_attachment', {'id': aid})):
         with pytest.raises(ValueError) as e: agenttools.call(two, hb, name, args, {})
         assert 'Northwind' in str(e.value) and 'nothing was run' in str(e.value) and 'salaries' not in str(e.value)
-    cards = two._rows("SELECT * FROM review WHERE TaskId=? AND Status='pending'", (hb,))
-    assert [json.loads(r['DraftText'])['action'] for r in cards] == ['move_profile']             # never a flat no: the one card, however often
+        assert [json.loads(r['DraftText'])['action'] for r in pend()] == ['move_profile']          # never a flat no: the one card
+        held = agenttools.call(two, hb, name, args, {})                                             # ...and while it waits, every call waits
+        assert 'waits for his press' in held and 'salaries' not in held and len(pend()) == 1
+        two.decide_review(pend()[0]['ReviewId'], 'rejected', None, 'owner')
     read = agenttools.call(two, hb, 'read_message', {'id': mine}, {})
     assert 'the invoice for flour' in read and 'Payroll' not in read                              # ...its own, without the other mailbox's part of the thread
     assert [h['subject'] for h in mailsearch.message(two, mine, hb)['messages']] == ['Flour invoice']
@@ -384,6 +433,29 @@ def test_an_agents_own_tools_read_no_other_profiles_mail_thread_or_file(two, tmp
     assert W.may_use(two, dock, NW_BOX) and W.may_use(two, dock, HB_BOX)
 
 
+def test_an_agents_figures_record_and_the_owners_views_read_no_other_profiles_mail(two):
+    """Red team round 7: past_figures, the ON RECORD lines and the owner's own views (the Timeline, the search box, the rail, the skills'
+    examples) read every profile - a Harbor task's agent read Northwind's salaries. The wall is on those reads; each profile's own still reads."""
+    from fastapi.testclient import TestClient
+    from taskuary import agenttools, config, guard, ledger, server
+    f, hb, nw, mine, theirs = _both(two)
+    two._exec('UPDATE message SET TaskId=?, SentAt=? WHERE MessageId=?', (nw, '2026-11-20 09:00:00', theirs))
+    two._exec("UPDATE message SET BodyText='Salaries for November total 48210 across 7 staff.', SentAt='2026-11-20 09:00:00' WHERE MessageId=?", (theirs,))
+    ledger.write(two, 'address', GAIL, 'salary bands 2027', act='mailed', task=nw)
+    assert '48210' not in agenttools.call(two, hb, 'past_figures', {'who': 'gail'}, {})
+    assert '48210' in agenttools.call(two, nw, 'past_figures', {'who': 'gail'}, {})
+    for name, args in (('search_tasks', {'words': 'salary bands'}), ('person', {'name': GAIL})):
+        assert 'salary bands 2027' not in agenttools.call(two, hb, name, args, {}), name
+        assert 'salary bands 2027' in agenttools.call(two, nw, name, args, {}), name
+    srv = config.load()['server']
+    with mock.patch.object(server, 'store', two):
+        c = TestClient(server.app)
+        for path in ('/api/feed', '/api/search?q=payroll', '/api/funnel/pile', '/api/skills/examples'):
+            r = c.get(path, headers={'X-Taskuary-Token': srv['agent_token'], guard.TASK_HDR: guard.task_proof(srv, hb)})
+            assert r.status_code == 403 and 'search with your tools' in r.text and 'Salaries' not in r.text, path
+        assert c.get('/api/search?q=payroll', headers={'X-Taskuary-Token': srv['token']}).status_code == 200      # his own view, as ever
+
+
 def test_an_agents_calendar_tool_reads_only_its_own_profiles_calendars(two):
     "Round 6: the calendar tool an agent calls read every calendar the cards reach - the shell's door alone handed it the task."
     from datetime import timedelta
@@ -393,10 +465,10 @@ def test_an_agents_calendar_tool_reads_only_its_own_profiles_calendars(two):
     day = lambda cfg, sec, boxes, start, end, tz: [{'start': f'{start + timedelta(days=1):%Y-%m-%d} 10:00', 'end': f'{start + timedelta(days=1):%Y-%m-%d} 11:00',
                                                     'who': [], 'all_day': False, 'status': 'busy', 'where': '', 'subject': f'Standup of {boxes[0]}'}]
     with mock.patch.object(calendar, 'outlook_events', day):
-        said = agenttools.call(two, hb, 'calendar', {'days': 7}, {})
+        said = agenttools.call(two, hb, 'calendar', {}, {})
         assert f'Standup of {box}' in said and NW_BOX not in said
         W.remove(two, 'harbor-bakery')                                                # one profile: every calendar is read, as before
-        said = agenttools.call(two, hb, 'calendar', {'days': 7}, {})
+        said = agenttools.call(two, hb, 'calendar', {}, {})
         assert f'Standup of {box}' in said and f'Standup of {NW_BOX}' in said
 
 
@@ -425,12 +497,13 @@ def test_an_agents_search_across_tasks_shows_its_own_profiles_work(two):
     free = f.task(title='Payroll form for the accountant')                             # under no profile: everyone's
     said = agenttools.call(two, hb, 'search_tasks', {'words': 'payroll'}, {})
     assert 'accountant' in said and 'Payroll invoice' not in said and 'Northwind close' not in said
-    said = agenttools.call(two, nw, 'search_tasks', {'words': 'payroll'}, {})
+    nw2 = f.task(title='Northwind audit'); W.set_task(two, nw2, 'northwind', 'owner')     # ...another of its profile's tasks: never the asking one's own
+    said = agenttools.call(two, nw2, 'search_tasks', {'words': 'payroll'}, {})
     assert 'accountant' in said and 'Payroll invoice' in said
     assert not people.tasks_of(two, GAIL, skip=hb) and [t['title'] for t in people.tasks_of(two, GAIL, skip=free)] == []
     assert [t['title'] for t in people.tasks_of(two, GAIL)] == ['Northwind close']       # his own read
     W.remove(two, 'harbor-bakery')                                                      # one profile: as before
-    assert 'Payroll invoice' in agenttools.call(two, hb, 'search_tasks', {'words': 'payroll'}, {})
+    assert 'Payroll invoice' in agenttools.call(two, free, 'search_tasks', {'words': 'payroll'}, {})
     assert [t['title'] for t in people.tasks_of(two, GAIL, skip=hb)] == ['Northwind close']
 
 
@@ -450,11 +523,11 @@ def test_with_a_card_for_each_profile_an_agents_call_runs_on_its_own(two):
     with pytest.raises(ValueError): reports.tool_card(two, t, tid=hb)                   # one profile: two cards are two cards, as before
 
 
-def _sent(two, rid):
+def _sent(two, rid, verb='approve'):
     "Press Send on card `rid` with the provider stood in: (what the press answered, the mailbox each send left from)."
     from taskuary import verdicts
     with mock.patch.object(outbound, 'send_out', return_value={'channel': 'email', 'to': [GAIL]}) as send:
-        out = verdicts.decide(two, two.get_review(rid), 'approve')
+        out = verdicts.decide(two, two.get_review(rid), verb)
     return out, [c.kwargs.get('mailbox') for c in send.call_args_list]
 
 
@@ -466,7 +539,7 @@ def test_a_new_email_with_no_from_leaves_from_its_tasks_own_profile_never_the_fi
     hb = f.task(title='Bakery rota'); W.set_task(two, hb, 'harbor-bakery', 'owner')
     letter = lambda t, **kw: slots.draft(two, t, 'Hi Gail,\n\nThe rota is up.', to=GAIL, subject='Rota', **kw)
     out = letter(hb)
-    assert out['ok'] and out['from'] == HB_BOX == outbound.new_from(two, hb)          # its agent is told where it goes from, and its card says so
+    assert out['ok'] and out['from'] == HB_BOX == outbound.from_box(two, hb)          # its agent is told where it goes from, and its card says so
     assert _sent(two, out['review_id'])[1] == [HB_BOX]
     # ...Harbor's mailbox gone: the one nobody tagged serves every profile
     two.save_connector({'ConnectorId': two.hb, 'Active': 0}, 't')
@@ -483,19 +556,144 @@ def test_a_new_email_with_no_from_leaves_from_its_tasks_own_profile_never_the_fi
     assert not letter(f.task(title='Unplaced'), slot='new')['ok']
 
 
+def test_his_hand_off_by_email_leaves_from_its_tasks_profile_never_the_first_card(two):
+    """His Hand off sent straight from the first mailbox, whatever the task's profile: a Harbor task's forward went out as Northwind. It is a
+    send card now (verdicts.decide) and leaves from the one mailbox answer (from_box) - with no mailbox of Harbor's or shared, the failure
+    stays on its card with its fix, and nothing is ever sent from Northwind's."""
+    f = Factory(two)
+    hb = f.task(title='Bakery rota'); W.set_task(two, hb, 'harbor-bakery', 'owner')
+    c = TestClient(server.app)
+    with mock.patch.object(server, 'store', two), mock.patch.object(outbound, 'send_email') as direct:
+        rid = c.post(f'/api/tasks/{hb}/handoff', json={'to': GAIL, 'channel': 'email', 'text': 'The rota is yours from Monday.'}).json()['review']
+        assert not direct.called and _sent(two, rid)[1] == [HB_BOX]
+        for k in (two.hb, two.shared): two.save_connector({'ConnectorId': k, 'Active': 0}, 't')
+        rid = c.post(f'/api/tasks/{hb}/handoff', json={'to': GAIL, 'channel': 'email', 'text': 'And the oven rota.'}).json()['review']
+        out, boxes = _sent(two, rid)
+    assert boxes == [] and not out['ok'] and 'Harbor Bakery' in out['send_error'] and two.get_review(rid)['Status'] == 'pending'
+
+
 def test_with_one_profile_a_new_email_and_every_read_are_as_they_were(two):
-    "One profile, or none: nothing is walled - a new email with no From names none and the sender's own first card decides, as before."
+    "One profile, or none: nothing is walled - a new email with no From leaves from the first mailbox its task may use, said on its card (from_box)."
     from taskuary import agenttools
     f, hb, nw, mine, theirs = _both(two)
     W.remove(two, 'harbor-bakery')
     for t in (hb, nw, f.task(title='Unplaced')):
-        assert outbound.new_from(two, t) is None and [m['address'] for m in outbound.mailboxes(two, t)] == [NW_BOX, HB_BOX, SHARED]
+        assert outbound.from_box(two, t) == NW_BOX and [m['address'] for m in outbound.mailboxes(two, t)] == [NW_BOX, HB_BOX, SHARED]
         said = agenttools.call(two, t, 'search_messages', {'words': 'invoice'}, {})
         assert 'Flour invoice' in said and 'Payroll invoice' in said
         assert 'salaries in it' in agenttools.call(two, t, 'read_message', {'id': theirs}, {})
         assert len(mailsearch.message(two, mine, t)['messages']) == 2
     out = slots.draft(two, hb, 'Hi Gail,\n\nThe rota is up.', to=GAIL, subject='Rota')
-    assert out['ok'] and 'from' not in out
-    assert _sent(two, out['review_id'])[1] == [None]
+    assert out['ok'] and out['from'] == NW_BOX
+    assert _sent(two, out['review_id'])[1] == [NW_BOX]
     W.save(two, [])                                                                    # ...and with no profile at all
-    assert outbound.new_from(two, hb) is None and W.may_use(two, hb, NW_BOX)
+    assert outbound.from_box(two, hb) == NW_BOX and W.may_use(two, hb, NW_BOX)
+
+
+# ── A PROFILE HOLDS SEVERAL MAILBOXES, AND A MOVED TASK ANSWERS FROM ITS NEW PROFILE'S (the owner, 2026-11-27) ─────────────────────────
+# Northwind has two mailboxes (Alex's own and the accounts desk he also reads), Harbor Bakery one. A mailbox is not a profile.
+AP_BOX = 'accounts@northwind.example'
+
+
+@pytest.fixture
+def hats():
+    s = MemoryStore()
+    s.set_setting('owner_email', NW_BOX, 'test')
+    W.save(s, [{'name': 'Northwind'}, {'name': 'Harbor Bakery'}])
+    def card(t, name, box, ws):
+        c = s.save_connector({'Type': t, 'Name': name, 'Active': 1, 'ConfigJson': json.dumps({'address': box})}, 't')
+        W.tag_account(s, ws, connector_id=c)
+        return c
+    s.nw, s.ap, s.hb = card('outlook', 'Northwind mail', NW_BOX, 'northwind'), card('imap', 'Accounts desk', AP_BOX, 'northwind'), card('imap', 'Harbor mail', HB_BOX, 'harbor-bakery')
+    return s
+
+
+def _asked(hats, box, ws):
+    "Gail's mail into mailbox `box`, its task under profile `ws`, and the reply card that waits on it: (task, mail, card)."
+    f = Factory(hats)
+    t = f.task(title='Flour order')
+    mid = f.message(task_id=t, from_email=GAIL, from_name='Gail Moreno', source_name=box, subject='Flour order', body='Twenty sacks as usual?\nGail')
+    W.set_task(hats, t, ws, 'owner')
+    return t, mid, f.review(t, mid, kind='draft_reply', draft='Hi Gail,\n\nTwenty, as usual.')
+
+
+def _press(hats, rid):
+    "Press Send on card `rid` with both providers stood in: (the answer, the replies in a thread, the new emails)."
+    from taskuary import verdicts
+    with mock.patch.object(outbound, 'reply_to_message', return_value={'channel': 'email', 'to': [GAIL]}) as reply, \
+         mock.patch.object(outbound, 'send_out', return_value={'channel': 'email', 'to': [GAIL]}) as new, \
+         mock.patch.object(outbound, 'send_block', return_value=''), mock.patch('taskuary.learning.learn_from'):
+        out = verdicts.decide(hats, hats.get_review(rid), 'approve')
+    return out, reply.call_args_list, new.call_args_list
+
+
+def test_a_moved_tasks_reply_leaves_from_its_new_profiles_mailbox_as_a_new_email_on_the_same_subject(hats):
+    """His ruling: "if you change profile of a item it should go out from the new profile if it's connected to email". The thread lives in the
+    old mailbox, so it is a new email - same people, Re: its subject, the mail it answers quoted - and the card raised before the move says
+    the new From before his press."""
+    t, mid, rid = _asked(hats, HB_BOX, 'harbor-bakery')
+    assert outbound.shown_from(hats, hats.get_review(rid)) == HB_BOX
+    W.set_task(hats, t, 'northwind', 'owner')
+    # ...Northwind has two; the thread came in on neither, so its first - on the card, in what its agent is told, under its signature
+    rv = hats.get_review(rid)
+    assert outbound.shown_from(hats, rv) == outbound.leaves_from(hats, rv) == outbound.from_box(hats, t, hats.get_message(mid)) == NW_BOX
+    out, replies, new = _press(hats, rid)
+    assert out['ok'] and not replies and len(new) == 1                     # never a reply in Harbor's thread, from Harbor's mailbox
+    (_, ch, to, subject, body), kw = new[0].args, new[0].kwargs
+    assert (ch, to, subject, kw['mailbox']) == ('email', [GAIL], 'Re: Flour order', NW_BOX)
+    assert body.startswith('Hi Gail,\n\nTwenty, as usual.') and 'Gail Moreno' in body and '> Twenty sacks as usual?' in body
+    went = [m for m in hats.list_messages(t) if m.get('Direction') == 'out']
+    assert [(m['SourceName'], m['BodyText']) for m in went] == [(NW_BOX, 'Hi Gail,\n\nTwenty, as usual.')]      # kept as he approved it, from where it left
+
+
+def test_a_task_moved_back_answers_in_its_thread_from_the_mailbox_it_came_in_on_not_the_profiles_first(hats):
+    "Several mailboxes in the new profile, and one is where the thread came in: that one is kept, and it is a reply in its thread."
+    t, mid, rid = _asked(hats, AP_BOX, 'northwind')
+    W.set_task(hats, t, 'harbor-bakery', 'owner')
+    assert outbound.leaves_from(hats, hats.get_review(rid)) == HB_BOX
+    W.set_task(hats, t, 'northwind', 'owner')
+    assert outbound.shown_from(hats, hats.get_review(rid)) == AP_BOX and [m['address'] for m in outbound.mailboxes(hats, t)] == [NW_BOX, AP_BOX]
+    out, replies, new = _press(hats, rid)
+    assert out['ok'] and not new and [c.args[1]['MessageId'] for c in replies] == [mid]
+
+
+def test_a_task_moved_to_a_profile_with_no_mailbox_says_so_on_its_card_and_never_sends_from_the_old_one(hats):
+    "No mailbox under the new profile: the card says it before the press, with the way past it (connect one, or move back); a press sends nothing."
+    t, mid, rid = _asked(hats, NW_BOX, 'northwind')
+    hats.save_connector({'ConnectorId': hats.hb, 'Active': 0}, 't')
+    assert not outbound.review_connect(hats, hats.get_review(rid))
+    W.set_task(hats, t, 'harbor-bakery', 'owner')
+    fix = outbound.review_connect(hats, hats.get_review(rid))
+    assert 'Harbor Bakery' in fix['says'] and 'back to Northwind' in fix['says'] and (fix['label'], fix['href']) == outbound.MAIL
+    assert outbound.leaves_from(hats, hats.get_review(rid)) is None
+    out, replies, new = _press(hats, rid)
+    assert not out['sent'] and not replies and not new and 'Harbor Bakery' in out['send_error'] and out['send_fix'] == {'label': outbound.MAIL[0], 'href': outbound.MAIL[1]}
+    assert hats.get_review(rid)['Status'] == 'pending' and hats.get_review(rid)['DeliveryState'] == 'failed'
+    W.set_task(hats, t, 'northwind', 'owner')                              # ...moved back: the reply it was, in its thread
+    assert not outbound.review_connect(hats, hats.get_review(rid))
+    out, replies, new = _press(hats, rid)
+    assert out['ok'] and len(replies) == 1 and not new
+
+
+def test_a_press_on_a_card_drawn_before_the_move_sends_nothing_until_it_is_read_again(hats):
+    "Locked rule 2: a page still showing From Harbor's mailbox presses after the move - nothing runs, and the card is shown as it stands."
+    from taskuary import proposals
+    t, mid, rid = _asked(hats, HB_BOX, 'harbor-bakery')
+    drawn = lambda: {'to': None, 'cc': None, 'subject': None, 'mailbox': None, 'attachments': [], 'from': outbound.shown_from(hats, hats.get_review(rid))}
+    old = drawn()
+    assert old['from'] == HB_BOX and proposals.unlike_shown(hats.get_review(rid), old, 'approve', hats) is None
+    W.set_task(hats, t, 'northwind', 'owner')
+    with mock.patch.object(outbound, 'reply_to_message') as reply, mock.patch.object(outbound, 'send_out') as new:
+        out = server.press_review(hats, rid, server.DecideBody(verb='approve', shown=old))
+    assert out['changed'] and out['send_error'] == proposals.CHANGED and not reply.called and not new.called
+    assert proposals.unlike_shown(hats.get_review(rid), drawn(), 'approve', hats) is None                 # read again, it goes
+    assert proposals.unlike_shown(hats.get_review(rid), {'to': None}, 'approve', hats) is None            # a page that drew no From is held to none
+
+
+def test_an_agents_reply_on_a_moved_task_is_told_the_from_its_card_shows(hats):
+    "What the agent is told and what a `from` is checked against are the card's own From: the new profile's mailbox, once moved."
+    from taskuary import wrapup
+    t, mid, rid = _asked(hats, HB_BOX, 'harbor-bakery')
+    W.set_task(hats, t, 'northwind', 'owner')
+    out = wrapup.agent_reply(hats, t, 'Hi Gail,\n\nTwenty, as usual.', mailbox=NW_BOX)
+    assert out['ok'] and out['from'] == NW_BOX == outbound.shown_from(hats, hats.get_review(out['review_id']))

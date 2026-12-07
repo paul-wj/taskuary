@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "taskuary"
-version = "0.4.6.8"
+version = "0.4.8.0"
 description = "Your AI work partner. Mail, chats and tickets become one list in the right order; your agents do the work, and nothing goes out until you approve. Free, open source, runs on your computer."
 readme = "README.md"
 license = { text = "MIT" }
@@ -22,7 +22,7 @@ classifiers = [
     "Topic :: Software Development :: Build Tools",
 ]
 dependencies = [
-    "fastapi>=0.115",
+    "fastapi>=0.115,<0.142",   # newer FastAPI carries its own OpenTelemetry hook, which calls opentelemetry-api 1.46 get_logger with an old signature: a TypeError on every request (CI, 2026-12-04). 0.141 is the line his app runs
     # ...the web server's own floor: 0.49.1 closes the Range-header DoS (CVE-2025-62727), 0.47.2 the multipart one (CVE-2025-54121)
     "starlette>=0.49.1",
     "uvicorn>=0.23",
@@ -37,6 +37,7 @@ dependencies = [
     "pywinpty>=2; sys_platform=='win32'",        # ConPTY: the interactive agent terminal
     "tzdata; sys_platform=='win32'",             # Windows ships no IANA tz database: ZoneInfo(TZID) on an invite needs it
     "pyte>=0.8",                                 # a real VT emulator: how a session transcript is read
+    "imageio-ffmpeg>=0.4",                       # an ffmpeg with no install: a post's video made the MP4 its network takes (linkedin.as_mp4)
 ]
 
 [project.optional-dependencies]
@@ -89,7 +90,7 @@ include = ["taskuary*"]
 # screenshots shipped broken. Every new subdirectory under web/ needs its own line, or its files
 # are simply absent from the wheel while the repo tree looks right.
 # help/*.md: the help pages docs.search reads (lookups.SITE_DOCS), copied from docs/site by publish.yml before the build (2026-11-02)
-taskuary = ["*.json", "demo_assets/*", "web/*", "web/assets/*", "web/walk/*", "templates/*.md", "templates/history/*.md", "skills/*/*.md", "starter_skills/*/*.md", "whatsapp/*", "help/*.md"]
+taskuary = ["*.json", "demo_assets/*", "web/*", "web/assets/*", "web/walk/*", "templates/*.md", "templates/history/*.md", "templates/prompts/*.md", "skills/*/*.md", "starter_skills/*/*.md", "whatsapp/*", "help/*.md"]
 
 # ...but not the bridge's own tests: `whatsapp/*` shipped them in every wheel, and they are fixtures, not
 # something an install runs (2026-09-24: one carried real chat ids for weeks before it was scrubbed)

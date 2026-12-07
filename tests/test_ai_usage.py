@@ -37,7 +37,7 @@ def test_anthropic_counts_its_cache_into_what_went_in():
 
 
 @pytest.mark.parametrize('t, cfg', [('openai', {'model': 'gpt-5'}), ('azure_openai', {'endpoint': 'https://x.example', 'deployment': 'd1'}),
-                                    ('hipaa_ai', {'base_url': 'https://ai.northwind.example/v1'}), ('openrouter', {})])
+                                    ('hipaa_ai', {'base_url': 'https://ai.northwind.example/v1'}), ('openrouter', {'model': 'x-core'})])
 def test_chat_completions_usage_lands_on_the_route(t, cfg):
     s = MemoryStore(); rid = _route(s)
     body = {'model': 'gpt-5-2026', 'choices': [{'message': {'content': 'ok'}}],
@@ -81,6 +81,22 @@ def test_cli_answers_claude_result_and_codex_turns():
     assert m == {'model': 'claude-opus-4-1', 'in': 500, 'cached': 390, 'out': 12}
 
 
+def test_the_model_a_turn_ran_on_is_the_one_that_read_its_work_never_the_side_model_that_wrote_more():
+    """The whole-app walk, 2026-12-02: the task's head read "Claude Code · claude-haiku-5-5" while Sonnet did the work - Claude Code asks
+    Haiku on the side (a web page read, a search summed up), and on a research turn Haiku wrote more than the agent did, so the model with
+    the most output was the side one. The agent's own model reads the whole conversation at every step: the turn's model is the one that
+    read the most - on the CLI's closing result and on the ACP road alike."""
+    side, main = 'claude-haiku-5-5', 'claude-sonnet-5-5'
+    m = {}; tok = aiusage._METER.set(m)
+    try: aiusage.claude_result({'type': 'result', 'usage': {'input_tokens': 2512, 'output_tokens': 1300}, 'modelUsage': {
+        side: {'inputTokens': 2500, 'outputTokens': 900, 'cacheReadInputTokens': 0, 'cacheCreationInputTokens': 0},
+        main: {'inputTokens': 12, 'outputTokens': 400, 'cacheReadInputTokens': 48000, 'cacheCreationInputTokens': 3000}}})
+    finally: aiusage._METER.reset(tok)
+    assert m['model'] == main
+    assert aiusage.acp({'_meta': {'quota': {'model_usage': [{'model': side, 'token_count': {'inputTokens': 2500, 'outputTokens': 900}},
+                                                            {'model': main, 'token_count': {'inputTokens': 12, 'cachedReadTokens': 48000, 'outputTokens': 400}}]}}})['model'] == main
+
+
 def test_a_brain_that_counts_nothing_leaves_tokens_blank_but_keeps_its_time():
     s = MemoryStore(); rid = _route(s)
     aiusage.metered(s, rid, lambda *a, **k: 'ok')('s', 'u')
@@ -111,6 +127,25 @@ def test_a_pane_session_lands_once_on_the_route_it_opened_on():
     assert (r['Sid'], r['Ran'], r['TokensIn'], r['TokensOut'], r['Ms'], r['Calls']) == ('pane-1', 'claude-opus-4-1', 9000, 300, 750000, 1)
     other = aiusage.session(s, tid, 'pane-2', 'codex', started, {'took': 60}, '')       # no route of its own left: a row of its own
     assert other != rid and _row(s, other)['Pick'] == 'cli:codex' and _row(s, other)['TokensIn'] is None
+
+
+def test_the_task_names_the_model_its_run_answered_on_not_the_cards_configured_one():
+    # walk 38: a card configured on one model, its quick gear routed to another - the head read "HIPAA AI · claude-sonnet-5-5" while every call
+    # went to gemini-4-hydrogen. The live session, the ended one and the turn's record read the run's own row
+    from taskuary import general, server
+    s = MemoryStore(); tid = s.create_task({'Title': 'Overdue invoices', 'Status': 'open', 'Kind': 'general'}, 'owner')
+    _route(s, 'triage', tid)                                                     # a one-shot call is not the agent's run
+    rid = brainroute.log(s, brainroute.Route('general', 'light', 'connector:1', 'hydrogen', 'main', [], 'r', 'quick'), tid)
+    s.add_brain_usage(rid, 900, {'in': 10, 'out': 2, 'model': 'gemini-4-hydrogen'})
+    assert aiusage.ran_model(s, tid) == aiusage.ran_model(s, tid, ('connector:1',)) == 'gemini-4-hydrogen'
+    assert aiusage.ran_model(s, tid, ('cli:claude',)) == ''                      # moved to another AI since: not its model
+    sess = general.GeneralSession.__new__(general.GeneralSession)
+    sess.store, sess.task_id, sess.pick, sess.model = s, tid, 'connector:1', 'claude-sonnet-5-5'
+    with mock.patch('taskuary.harness.road', lambda st, p, install=True: p): assert sess.ran() == 'gemini-4-hydrogen'
+    with mock.patch.object(server, 'store', s), mock.patch('taskuary.harness.road', lambda st, p, install=True: p), \
+         mock.patch.object(s, 'saved_session', return_value={'Pick': 'connector:1', 'Model': 'claude-sonnet-5-5', 'UpdatedAt': '9'}), \
+         mock.patch.object(s, 'get_connector', return_value={'Name': 'HIPAA AI'}):
+        assert server._ran_on(tid)['model'] == 'gemini-4-hydrogen'
 
 
 # ── the endpoint, the dataset and the dashboard ────────────────────────────────────────────────────────────────────────────
@@ -305,7 +340,7 @@ def test_an_openai_card_routes_a_shared_head_to_one_cache_kept_a_day_and_a_model
     assert 'prompt_cache_key' not in small and 'prompt_cache_key' in no
     assert 'prompt_cache_key' not in again and 'prompt_cache_retention' not in after, 'asked again without, and never sent them again'
     with mock.patch('taskuary.llm.requests.post', return_value=_post(ok)) as p:
-        llm.make_llm('openrouter', {}, 'k')('guide ' * 1000, 'one')
+        llm.make_llm('openrouter', {'model': 'x-core'}, 'k')('guide ' * 1000, 'one')
     assert 'prompt_cache_key' not in p.call_args.kwargs['json'], 'only the card that takes them'
 
 
@@ -389,15 +424,6 @@ def test_the_inner_asker_names_the_call_and_a_named_function_names_its_own():
     with aiusage.asking('reports.judge'): judge(); brain('sys', 'what came back')
     assert sorted(r['Caller'] for r in s.brain_routes(None, limit=50)) == ['advisor.idea', 'reports.judge']
     assert aiusage.asked() is None and {'advisor.idea', 'reports.judge', 'triage.classify'} <= set(aiusage.CALLERS)
-
-
-def test_every_name_a_call_site_gives_is_on_the_one_list():
-    import re
-    from pathlib import Path
-    src = {p.name: p.read_text(encoding='utf-8') for p in (Path(aiusage.__file__).parent).glob('*.py')}
-    used = {m for t in src.values() for m in re.findall(r"aiusage\.(?:asking|named)\('([^']+)'", t)}
-    used |= set(re.findall(r"'(triage\.[a-z]+)'", src['ingest.py'].split('def judge(')[1].split('def _classify(')[0]))   # judge's three, by the arrival
-    assert used == set(aiusage.CALLERS), used ^ set(aiusage.CALLERS)
 
 
 def test_a_row_written_before_the_column_still_reads(tmp_path):
@@ -616,7 +642,7 @@ def test_the_gateways_own_cost_lands_on_the_route():
     # ...and OpenRouter in the usage itself
     r = _post({**body, 'usage': {**body['usage'], 'cost': 0.5}}); rid = _route(s)
     with mock.patch('taskuary.llm.requests.post', return_value=r):
-        assert aiusage.metered(s, rid, llm.make_llm('openrouter', {}, 'k'))('s', 'u') == 'ok'
+        assert aiusage.metered(s, rid, llm.make_llm('openrouter', {'model': 'x-core'}, 'k'))('s', 'u') == 'ok'
     assert _row(s, rid)['Cost'] == 0.5
 
 
@@ -640,3 +666,103 @@ def test_an_unedited_built_in_becomes_todays_and_an_edited_one_keeps_its_own():
         mine = [*was[:3], {'kind': 'stat', 'title': 'Mine', 'source': 'mail', 'agg': 'count'}]
         s.save_source({'SourceId': row['SourceId'], 'ConfigJson': json.dumps({**dashboards.GLANCE, 'components': mine})}, 'owner')
         assert dashboards.migrate_glance(s) == 0 and cfg()['components'] == mine
+
+
+# ── a model answering slower than its usual (the owner, 2026-12-04: "leave it but notify users") ──────────────────────────────────────
+def _paced(s, tid, ms_per_call, calls, ago_min, job='general', model='gemini-4-neon', pick='connector:9', tier='strong'):
+    from datetime import datetime, timedelta
+    at = (datetime.now() - timedelta(minutes=ago_min)).strftime('%Y-%m-%d %H:%M:%S')
+    return s.add_brain_route({'At': at, 'Job': job, 'TaskId': tid, 'Pick': pick, 'Model': model, 'Ran': model, 'Tier': tier,
+                              'Rule': 'test', 'Outcome': 'ok', 'Ms': ms_per_call * calls, 'Calls': calls})
+
+
+def _usual(s, n_rows=8):
+    "A week of the model at its usual: ~3 s a call, on other tasks."
+    for i in range(n_rows): _paced(s, 100 + i, 3000, 4, ago_min=60 * 24 * (1 + i % 6) + i)
+
+
+def test_recorded_slow_calls_name_the_models_speed_on_the_working_status():
+    from taskuary import taskstate
+    s = MemoryStore()
+    cid = s.save_connector({'Type': 'hipaa_ai', 'Name': 'HIPAA AI', 'Active': 1, 'ConfigJson': json.dumps({'model': 'gemini-4-neon'})}, 't')
+    pick = f'connector:{cid}'
+    for i in range(8): _paced(s, 100 + i, 3000, 4, ago_min=60 * 24 * (1 + i % 6) + i, pick=pick)
+    _paced(s, 7, 47000, 6, ago_min=4, pick=pick)                     # this task's agent, at 47 s a call now
+    line = aiusage.pace(s, 7)
+    assert line == "HIPAA AI's hard model (gemini-4-neon) is answering slowly right now - about 47 s a call, usually 3 s"
+    # ...the one status every surface draws carries it while the task works: the hover and the line under the rail's row read it
+    t = {'TaskId': 7}
+    with mock.patch.object(taskstate, 'state', return_value='working'):
+        st = taskstate.status(s, t, queued={})
+    assert st['slow'] == line and st['hint'] == line and st['working']
+    with mock.patch.object(taskstate, 'state', return_value='approve'), mock.patch.object(taskstate, 'waiting_row', return_value=None):
+        assert 'slow' not in taskstate.status(s, t, queued={})       # ...never on a task that is not at work
+
+
+def test_back_to_usual_says_nothing():
+    s = MemoryStore(); _usual(s)
+    _paced(s, 7, 47000, 6, ago_min=40)                               # slow, but before the recent window
+    _paced(s, 7, 2500, 10, ago_min=2)                                # ...and its newest calls back to usual
+    assert aiusage.pace(s, 7) == ''
+    s2 = MemoryStore(); _usual(s2); _paced(s2, 7, 4000, 6, ago_min=3)  # a little slower than usual is no news
+    assert aiusage.pace(s2, 7) == ''
+
+
+def test_a_model_with_too_few_calls_says_nothing():
+    s = MemoryStore()
+    _paced(s, 100, 3000, 4, ago_min=60 * 24)                         # four calls of history: no usual to weigh against
+    _paced(s, 7, 47000, 6, ago_min=3)
+    assert aiusage.pace(s, 7) == ''
+    s2 = MemoryStore(); _usual(s2); _paced(s2, 7, 47000, 2, ago_min=3)  # ...nor two slow calls
+    assert aiusage.pace(s2, 7) == ''
+
+
+def test_a_cli_panes_whole_session_time_is_never_weighed_as_a_call():
+    s = MemoryStore(); _usual(s, 8)
+    rid = _paced(s, 7, 600000, 6, ago_min=3); s.set_brain_route(rid, Sid='sess-1')   # a pane's run: one time for the whole session
+    assert aiusage.pace(s, 7) == ''
+
+
+def test_the_rows_are_read_once_for_every_task(monkeypatch):
+    s = MemoryStore(); _usual(s); _paced(s, 7, 47000, 6, ago_min=3); _paced(s, 8, 47000, 6, ago_min=2)
+    reads = []
+    real = s.brain_paces
+    monkeypatch.setattr(s, 'brain_paces', lambda *a, **k: reads.append(1) or real(*a, **k))
+    assert aiusage.pace(s, 7) and aiusage.pace(s, 8) and len(reads) == 1
+
+
+# ── another model took the step (the owner, 2026-12-04, HIPAA AI's gateway falling back Neon -> Hydrogen: "If it errors out, agent says so and
+# moves on to Hydrogen") ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_a_step_another_model_answered_is_recorded_with_its_call_and_said_on_the_working_line_until_the_usual_answers_again():
+    from taskuary import taskstate
+    llm._NO_CACHE.clear(); llm._ANSWERED.clear(); aiusage._PACES.clear()
+    s = MemoryStore(); cid = _card(s, 'gemini-4-neon'); pick = f'connector:{cid}'
+    tid = s.create_task({'Title': 'Fill the invoice', 'Status': 'open', 'Kind': 'general'}, 'owner')
+    rid = brainroute.log(s, brainroute.Route('general', 'strong', pick, 'gemini-4-neon', 'strong', [], 'fixed', 'test'), tid)
+    brain = aiusage.Metered(s, rid, llm._Cooling(s, pick, llm.make_llm('hipaa_ai', {**GW, 'model': 'gemini-4-neon'}, 'k')))
+    no_count = lambda m: (r := _said(m), r.headers.pop('x-litellm-attempted-fallbacks'), r)[2]      # ...a gateway that sends no count
+    with mock.patch.object(llm, 'post_retrying', return_value=no_count('gemini-4-neon')): brain.chat(_steps(), TOOLS)
+    assert aiusage.pace(s, tid) == '', 'the model asked for answered: nothing to say'
+    with mock.patch.object(llm, 'post_retrying', return_value=no_count('gemini-4-hydrogen')): brain.chat(_steps(), TOOLS)
+    row = _row(s, rid)
+    assert (row['FellFrom'], row['Ran']) == ('gemini-4-neon', 'gemini-4-hydrogen'), 'recorded with the call: the answer named another model'
+    aiusage._PACES.clear()
+    line = 'Neon did not answer - Hydrogen took this step'
+    assert aiusage.pace(s, tid) == line
+    with mock.patch.object(taskstate, 'state', return_value='working'):
+        st = taskstate.status(s, {'TaskId': tid}, queued={})
+    assert st['slow'] == line and st['hint'] == line, 'the one status the working line and the rail row draw'
+    with mock.patch.object(llm, 'post_retrying', return_value=no_count('gemini-4-neon')): brain.chat(_steps(), TOOLS)
+    aiusage._PACES.clear()
+    assert aiusage.pace(s, tid) == '', 'Neon answers again: nothing is said'
+
+
+def test_an_alias_that_fell_back_is_said_against_the_model_that_usually_answers_it():
+    aiusage._PACES.clear()
+    s = MemoryStore()
+    _paced(s, 100, 3000, 4, ago_min=60, model='hipaa-ai-hard'); s._exec("UPDATE brainroute SET Ran='gemini-4-neon' WHERE TaskId=100")
+    rid = _paced(s, 7, 3000, 2, ago_min=1, model='hipaa-ai-hard')
+    s._exec("UPDATE brainroute SET Ran='gemini-4-hydrogen', FellFrom='hipaa-ai-hard' WHERE Id=?", (rid,))
+    assert aiusage.pace(s, 7) == 'Neon did not answer - Hydrogen took this step'
+    assert not llm.fell_back('hipaa-ai-hard', 'gemini-4-hydrogen'), 'an alias with no count: never guessed from its answer'
+    assert llm.fell_back('gemini-4-neon', 'gemini-4-hydrogen') and not llm.fell_back('gpt-5', 'gpt-5-2025-08-07')

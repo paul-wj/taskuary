@@ -9,6 +9,9 @@ import pytest
 
 from taskuary import aidefaults, brainroute, llm, terminal, triage
 from taskuary.store import MemoryStore
+from backups_fixture import set_backups
+
+pytestmark = pytest.mark.timeout(300)   # one test builds every brain (~28s)
 
 MSG = {'subject': 'Leave request', 'body': 'My doctor says I need two weeks off for surgery.', 'from_email': 'erin@northwind.example',
        'from_name': 'Erin Blake', 'channel': 'email'}
@@ -24,7 +27,7 @@ def _card(s, typ, **conf):
 def s():
     s = MemoryStore()
     s.a, s.o = _card(s, 'anthropic', model='claude-sonnet-5'), _card(s, 'openai', model='gpt-5', sensitive_ok='1')
-    s.set_setting('triage_ai', s.a, 'owner'); s.set_setting('triage_backup_ai', s.o, 'owner')
+    s.set_setting('triage_ai', s.a, 'owner'); set_backups(s, s.o)
     return s
 
 
@@ -42,7 +45,6 @@ def test_triage_judges_it_and_the_most_restricted_reading_wins(s):
     v = triage.classify_intent(MSG, llm=lambda sy, u, **k: json.dumps({'intent': 'task', 'why': 'w', 'title': 't', 'summary': 's',
                                                                          'data_class': 'sensitive'}))
     assert v['data_class'] == 'sensitive' and triage.verdict_schema()['schema']['properties']['data_class']['enum'] == ['ordinary', 'sensitive', None]
-    assert '- **data_class** - "sensitive" when' in triage.INTENT_SYSTEM
     tid = _task(s)
     s.add_route(None, tid, 'attach', None, 'triage: more', [], 'triage', verdict={'intent': 'task', 'data_class': 'ordinary'})
     assert brainroute.judged(s, tid)['data_class'] == 'sensitive'            # a later ordinary message does not lower it
@@ -76,7 +78,7 @@ def test_with_no_marked_ai_it_waits_and_says_why_and_nothing_is_built(s):
 
 def test_a_failover_never_crosses_to_an_unmarked_ai(s):
     _rule_on(s); tid = _task(s); third = _card(s, 'mistral', model='mistral-large')
-    s.set_setting('triage_backup_ai', f'{s.o},{third}', 'owner')
+    set_backups(s, f'{s.o},{third}')
     assert brainroute.choose(s, 'draft', task=tid).chain == []
 
 

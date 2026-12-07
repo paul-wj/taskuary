@@ -30,6 +30,9 @@ REQUESTS = ('input_needed', 'approval_needed', 'stalled')
 # A job ending wakes the run for a turn of its own: `working` with this text, which is not the owner speaking.
 WAKE = 'woken by background work'
 TERMINAL = ('failed', 'disconnected', 'stopped')
+# ...A STOP IS ONE RECORD ON EVERY ROAD (turnend.cut), and never an answer: whether its run is over is the session's own fact (_live) - a stop
+# ends the run only where no session lives on, and the phone and the channels are never told it as the turn's answer
+def run_over(kind: str, tid) -> bool: return kind in TERMINAL and (kind != 'stopped' or _live(tid) is None)
 # ONE SENTENCE PER SUB-STATE of a blocked agent, from lanes.json (the desktop reads the same entry in
 # funnelPile.js). Seven surfaces each spelled "parked at its prompt" their own way, and none of them
 # could say "stuck on a rate limit" at all, because each composed its sentence from two booleans
@@ -143,22 +146,36 @@ def record(store, tid: int, sid: str, kind: str, request_id: str = None, text: s
                             'ChoicesJson': json.dumps(list(choices)) if choices else None, 'Source': source, 'EventId': event_id})
     try: store._poke('task-changed', task_id=tid)
     except Exception: pass
+    # ...A STEP ON A PAGE HANDED TO HIM HAS ITS CARD RAISED HERE, WHERE IT IS ASKED, and settled here where it closes (pagestep.sync) - never by a
+    # read of the task (one transcript, pass 2: a read writes nothing)
+    if kind in REQUESTS or kind == 'answered' or kind in TERMINAL:
+        try:
+            from . import pagestep
+            pagestep.sync(store, tid)
+        except Exception as e: logger.debug(f'task {tid}: the card of its step was not settled - {e}')
     if kind == 'turn_end':                       # ...and a wait whose answer this turn read is over (waiton.settle)
         try:
             from . import waiton
             waiton.settle(store, tid)
         except Exception as e: logger.debug(f'task {tid}: its wait was not settled - {e}')
+    if kind == 'turn_end' or kind in TERMINAL or kind == 'idled':      # ...the chat at rest is written by the one worker (chatlog.rest), never a read
+        from . import chatlog
+        chatlog.advance_soon(store, tid, whole=chatlog.REST)
     if kind == 'turn_end' or kind in TERMINAL:   # a batch close that waited for the turn (batch.close_if_settled)
         try:
             from . import batch
             batch.turn_ended(store, tid)
         except Exception as e: logger.debug(f'task {tid}: the turn end was not passed on - {e}')
+        try:                                     # ...and what it left of a press handed to it fails on its card, the tabs moved stand again
+            from . import cardqueue
+            cardqueue.turn_over(store, tid, ended=run_over(kind, tid))
+        except Exception as e: logger.debug(f'task {tid}: the end of its turn was not settled on its cards - {e}')
     if kind == 'turn_end' or kind in REQUESTS:    # ...and its answer, or what it waits on, to the chats bound to it (agentchannels.py)
         try:
             from . import agentchannels
             agentchannels.on_event(store, tid, kind, text, source)
         except Exception as e: logger.debug(f'task {tid}: not said on its channel - {e}')
-    if kind in RESTS or kind in TERMINAL:         # ...and to the phone chat his line set it going from (remote_assistant.promise)
+    if kind in RESTS or kind in TERMINAL and kind != 'stopped':         # ...and to the phone chat his line set it going from (remote_assistant.promise)
         try:
             from . import remote_assistant
             remote_assistant.turn_ended(store, tid)
@@ -217,14 +234,17 @@ def in_words(e: dict) -> bool:
     return e.get('Kind') == 'input_needed' and e.get('Source') != 'screen' and ask_of(r)['ask'] == 'question' and not r.startswith(READY)
 
 
-def let_go(store, tid: int, why: str, only=None) -> list:
+def words_of(text) -> str:
+    "A question as its words alone - case, spacing and emphasis aside: what makes two asks the same ask."
+    return ' '.join(re.sub(r'[*_`]', '', str(text or '')).split()).casefold()
+
+
+def let_go(store, tid: int, why: str) -> list:
     """THE AGENT'S QUESTION TO HIM STANDS UNTIL HE ANSWERS IT (a press, his line, his answer outside - line_answers), THE TASK CLOSES, OR THE AGENT
     TAKES IT BACK (the owner, 2026-11-24) - never because a later turn did not ask it again. Each question in words still open on the task's
-    run - or `only` those of these words (card.asked_about: his press on the card is their answer) - is answered by `why` (concierge.close_task;
-    ask_owner's `withdraw`; general.approved). [the texts let go]."""
+    run is answered by `why` (concierge.close_task; ask_owner's `withdraw`). [the texts let go]."""
     sid = current_sid(store, int(tid))
-    keep = None if only is None else {' '.join(str(q).split()) for q in only}
-    out = [e for e in open_requests(events(store, int(tid), sid) if sid else []) if in_words(e) and (keep is None or ' '.join(str(e.get('Text') or '').split()) in keep)]
+    out = [e for e in open_requests(events(store, int(tid), sid) if sid else []) if in_words(e)]
     for e in out: record(store, int(tid), sid, 'answered', request_id=e['RequestId'], text=why, source='taskuary')
     return [e['Text'] for e in out]
 
@@ -242,6 +262,12 @@ def _public_request(e: dict) -> dict:
     return {'request_id': e['RequestId'], 'kind': e['Kind'], 'text': e['Text'], 'choices': choices,
             'sid': e['Sid'], 'at': e['CreatedAt'], 'source': e.get('Source') or 'api', **a}
 NAMED_STEP = 'Your turn in the browser'          # the words signin.needs and browserview.your_turn open a step the agent named with
+_FRAME = re.compile(rf'^{NAMED_STEP}(?: on .+?)?: ')
+# ...ITS CARD FRAMES IT ONCE (the recorded re-walk, 2026-12-02: "Your step on the page, open beside this card: Your turn in the browser on
+# 127.0.0.1: Sign in..."): the card says whose step and on which site; the step is its own words
+def step_of(text) -> str:
+    "The step itself, as a request handed over on a page words it - without the frame Taskuary wrote round it."
+    return _FRAME.sub('', ' '.join(str(text or '').split()), count=1)
 
 
 # WHICH KIND OF ASK, SAID BY THE SERVER (the roads audit, 2026-11-19): the page read `signin:` and `yourturn:` off the request id in five places,
@@ -334,6 +360,16 @@ def own_question(r: dict) -> bool:
     return r.get('kind') == 'input_needed' and bool(r.get('text')) and (r.get('source') in ('screen', 'api', RESUMED) or bool(group_of(r.get('request_id'))))
 
 
+# ...AND A QUESTION GOES ON WITH THE WORK WHEN ANOTHER RUN TAKES IT (a restart reopened it, server.resume_asking; his switch of the task's AI
+# started a new one, server._take_ai): asked again on the new run as it was - his to answer still, and read by the new agent as its own
+def carry(store, tid: int, qs: list, sid: str, source: str = None, words: bool = False) -> None:
+    """Record each question `qs` (open requests of an earlier run) on run `sid`: `source` marks them (RESUMED: brought back once), else as they
+    were; `words` folds a chooser's options into its text (a coding pane answered in words)."""
+    for q in qs:
+        record(store, tid, sid, 'input_needed', request_id=q['request_id'], source=source or q.get('source') or 'api', choices=None if words else q['choices'],
+               text=f"{q['text']} ({' / '.join(q['choices'])})" if words and q['choices'] else q['text'])
+
+
 # HIS LINE TYPED UNDER A QUESTION ANSWERS IT (walk 10, 2026-11-23): an API agent's ask_owner stands while its turn goes on, and the line he
 # typed under "Answer the agent's question..." went into that turn - the agent used it, and every later turn was still told "YOUR QUESTION
 # STILL WAITING FOR THE OWNER" over the box still asking. Its own questions (never a sign-in or a step on the page, which only his press or
@@ -344,7 +380,8 @@ def line_answers(store, tid: int, text: str, actor: str = 'owner') -> list:
     rs = [r for r in (status(store, tid)['requests'] if sid else []) if own_question(r) and r.get('ask') == 'question' and str(r['sid']) == str(sid)]
     words = ' '.join(str(text or '').split())[:500]
     for r in rs: record(store, tid, sid, 'answered', request_id=r['request_id'], text=words, source=said_by(actor))
-    return [r['request_id'] for r in rs]
+    from .proposals import by_line                     # ...and its questions card, the same answer (locked rule 4)
+    return [r['request_id'] for r in rs] + [f'rv{x}' for x in by_line(store, tid, text, actor)]
 
 
 def answering(store, tid: int, at: float) -> bool:
@@ -408,8 +445,7 @@ def ended(store, tid, live_too: bool = False, evs=None) -> str | None:
 
 # QUESTIONS ASKED TOGETHER (the owner, 2026-09-28: a coding agent's three questions showed as one, and the answer was
 # typed into the wrong question). One ask's questions share a stem - q:<group>:<n> - so every surface reads the group
-# and answers it whole. The group is keyed on the questions themselves (hooks._group), so the three hooks that see the
-# same AskUserQuestion (PreToolUse, PermissionRequest, PostToolUse) name the same requests and record() keeps one of each.
+# and answers it whole. The group is keyed on the questions themselves.
 _QID = re.compile(r'^q:([0-9a-f]{10}):(\d+)$')
 
 
@@ -444,7 +480,7 @@ def question_group(store, t) -> list:
     return [_public_request(e) for e in group_requests(evs, g) if e['RequestId'] in ids]
 
 
-# HELD: an ask a PreToolUse hook is holding open while the owner answers outside the terminal (hooks.ask). The hook
+# HELD: an ask a PreToolUse hook is holding open while the owner answers outside the terminal (reasonnet ask_user). The hook
 # waits on the event; answers land in `answers` as they come, and the event is set when every question has one - or
 # when the owner lets the terminal have it (release), when the hook returns nothing and Claude draws its own form.
 HELD = {}
@@ -546,8 +582,7 @@ def _stranger_held(store, tid, rids=()) -> dict:
 
 def answer_group(store, tid: int, answers: dict, actor: str = 'owner') -> dict:
     """ALL the answers to one ask, together (request_id -> words). Held by a hook: handed to it. A general agent: one
-    message naming each question. A pane standing on Claude's form: its keys, as measured (terminal.answer_form).
-    Anything else: each answer on its own road."""
+    message naming each question. Anything else: each answer on its own road."""
     answers = {str(k): ' '.join(str(v or '').split()) for k, v in (answers or {}).items() if str(v or '').strip()}
     if not answers: raise ValueError('say something')
     if (held := _stranger_held(store, tid, list(answers))): return held
@@ -573,8 +608,6 @@ def answer_group(store, tid: int, answers: dict, actor: str = 'owner') -> dict:
         elif getattr(sess, 'cli', '') == 'codex':
             # codex asked in words: its answers are its next turn, through its own queue (typed only if that refuses)
             if not term.queue_codex(sess, said): term.type_into(sess, said, **_as(actor))
-        elif all(r.get('choices') for r in reqs) and all(r.get('source') == 'hook' for r in reqs):
-            term.answer_form(sess, [(r.get('choices') or [], answers[r['request_id']]) for r in reqs])
         else:
             return {'delivered': all(answer(store, tid, r['request_id'], answers[r['request_id']], actor).get('delivered') for r in reqs),
                     'state': 'delivered', 'sid': sess.sid}
@@ -630,9 +663,12 @@ def answer(store, tid: int, request_id: str, text: str, actor: str = 'owner', ow
         if req['kind'] == 'approval_needed' and req.get('choices') and not pick_of(req['choices'], text): return dict(LINE)
         return _answer_held(store, tid, h, {request_id: text}, actor)
     sess = _live(tid)
-    # THE VIEW'S DONE closes the hand-over and Taskuary tells the agent - the one that asked, or none running (it is started on it). A
-    # different run on the task is never handed it: stale, below
-    if press and (not sess or str(sess.sid) == str(req['sid'])):
+    from . import signin
+    # THE STEP'S OWN HAND-BACK - the view's Done, a sign-in's Signed in - closes it and Taskuary tells the agent: the one that asked, or none
+    # running (it is started on it: walk 11, a sign-in whose CLI died under its held call answered "no live worker"). A different run on the
+    # task is never handed it: stale, below
+    if (press or signin.said_done(request_id, text)) and (not sess or str(sess.sid) == str(req['sid'])):
+        if not press: return signin.signed_in(store, tid, request_id)
         return ({'delivered': True, 'state': 'delivered'} if browsergate.done(store, tid, request_id)
                 else {'delivered': False, 'state': 'resolved', 'why': 'that request is no longer outstanding'})
     text = text or browserview.TURN_DONE
@@ -643,9 +679,6 @@ def answer(store, tid: int, request_id: str, text: str, actor: str = 'owner', ow
         store.add_comment(tid, actor, 'human', f'Answer to "{req["text"][:160]}": {text[:500]} - not delivered: the run that asked ({req["sid"]}) is gone and a different worker has the task.')
         return {'delivered': False, 'state': 'stale', 'why': 'the run that asked is no longer the one on the task'}
     who = getattr(sess, 'agent', None) or getattr(sess, 'label', None) or 'the agent'
-    # a sign-in's "Signed in" is told as a fill's is - the site and "continue" - on a chat or a terminal alike (signin.signed_in)
-    from . import signin
-    if signin.said_done(request_id, text): return signin.signed_in(store, tid, request_id)
     # A CHOOSER IS ANSWERED BY ITS NUMBER. A request read off the screen belongs to a list the pane
     # is standing on, where the option's own words are not an answer at all - they would land in
     # whatever "type something" field the list offers last. The owner's words stay the owner's words

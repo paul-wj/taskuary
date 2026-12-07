@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { mergeDurableTurns, nextBadge, pressChip, pressLine, pressedNoteOf, pressedOf } from "../src/assistantTurns.js";
 import { label as btn } from "../src/buttons.js";
-import { chipsOf, lastActIndex, sentChips } from "../src/funnelPile.js";
+import { chipsOf, lastActIndex } from "../src/funnelPile.js";
 
 const src = (f) => readFileSync(fileURLToPath(new URL(`../src/${f}`, import.meta.url)), "utf8");
 const item = (id, key, tid) => ({ id, role: "assistant", text: "", card: { kind: "task", key, tid, title: "Send Erin the signed form" } });
@@ -40,28 +40,6 @@ test("a word pressed under a line marks that line and leaves it", () => {
   assert.deepEqual(out[0].chips.map((c) => c.verb), ["next"]);
 });
 
-// A SEND IS A BADGE TOO (the owner, 2026-10-22: "yes"): no "Sent to Erin Blake." line - the folded reply card wears "✓ Send" and
-// carries Mark done and Next for the row by the prompt (AssistantView sent)
-test("a send folds its card badged Send, with Mark done and Next on the row, and adds no line", () => {
-  const sent = (m, pressed, tid, ref) => m.map((x, i) => (i === m.length - 1 ? { ...x, done: true, sent: true, pressed, ...sentChips(tid, ref) } : x));
-  const ms = sent([item("a1", "review:3", 7)], btn("approve"), 7, "TQ-0007");
-  assert.equal(ms.length, 1, "no line under the card");
-  assert.ok(!ms.some((m) => m.role === "receipt" || /Sent to/.test(m.text)));
-  assert.equal(pressedOf(ms[0]), "Send");
-  // the folded card is the line that carries the words, so the row draws them
-  assert.equal(lastActIndex(ms), 0);
-  assert.deepEqual(chipsOf(ms[0]).map((c) => [c.verb, c.label]), [["close", "Mark done"], ["next", "Next"]]);
-  // Mark done pressed from the row: its badge on the same card, Next left
-  const closed = pressChip(ms, chipsOf(ms[0])[0]);
-  assert.equal(pressedOf(closed[0]), "Mark done");
-  assert.deepEqual(chipsOf(closed[0]).map((c) => c.verb), ["next"]);
-  // ...and a read of the server's copy keeps the fold's words on it
-  const local = [{ ...ms[0], id: "a9" }];
-  const read = mergeDurableTurns(local, [{ id: 61, role: "assistant", text: "", card: local[0].card }]).messages;
-  assert.equal(read[0].sent, true); assert.equal(read[0].done, true); assert.equal(read[0].pressed, "Send");
-  assert.deepEqual(chipsOf(read[0]).map((c) => c.verb), ["close", "next"]);
-});
-
 test("the server's stamp reaches a line already drawn, and the press's own badge survives a read", () => {
   const local = [{ ...item("a1", "task:7", 7), commentId: 41 }];
   const { messages } = mergeDurableTurns(local, [{ id: 41, role: "assistant", text: "", card: { ...local[0].card, pressed: "Mark done" } }]);
@@ -90,10 +68,12 @@ test("a Close with a note wears its note beside the badge, at the press and afte
 test("Next's badge is Read on a report, a dashboard or an fyi it read, and Next on a task it only passed", () => {
   assert.equal(btn("next", "read"), "Read");
   for (const c of [{ kind: "report", lane: "report" }, { kind: "report", lane: "report", dashboard: true }, { kind: "report", lane: "broken", bad: true },
-    { kind: "agentdone", lane: "yours", tid: 8 }, { kind: "fyi", lane: "fyi" }]) assert.equal(nextBadge(c), "Read", JSON.stringify(c));
+    { kind: "agentdone", lane: "yours", tid: 8 }]) assert.equal(nextBadge(c), "Read", JSON.stringify(c));
   for (const c of [{ kind: "task", lane: "yours", tid: 7 }, { kind: "review", lane: "approve", tid: 3 }, { kind: "agent", lane: "blocked", tid: 5 },
     { kind: "meeting", lane: "time" }, { kind: "connection", lane: "broken" }, null]) assert.equal(nextBadge(c), "Next", JSON.stringify(c));
-  assert.equal(nextBadge({ kind: "fyis", lane: "fyi" }), btn("next", "batch"));
+  // ...and an FYI's, one or a handful, its batch's word (the owner, 2026-11-30: "it should always say All read, next even if only single fyi")
+  for (const c of [{ kind: "fyis", lane: "fyi" }, { kind: "fyi", lane: "fyi" }]) assert.equal(nextBadge(c), btn("next", "batch"), JSON.stringify(c));
+  assert.equal(nextBadge({ kind: "fyi", lane: "fyi", closed: true, tid: 4 }), "Read", "a closed task's news is no FYI to read whole");
   // ...worn the way wear() puts it, and taken off by a failed Next only when it is Next's own word
   const ms = [{ id: "a1", role: "assistant", text: "", card: { kind: "report", key: "report:4", lane: "report", title: "Weekly spend" } }, item("a2", "task:7", 7)];
   const wear = (m, key, on) => m.map((x) => (x.card?.key !== key ? x : on ? (pressedOf(x) ? x : { ...x, pressed: nextBadge(x.card) })

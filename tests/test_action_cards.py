@@ -4,6 +4,7 @@ and the per-connection defaults; one card draws them. LinkedIn end to end: the c
 change on the card is what goes, and "Save as draft" saves it in LinkedIn's draft state. LinkedIn's HTTP is stubbed - nothing leaves.
 """
 import json, unittest
+import pytest
 from unittest import mock
 from fastapi.testclient import TestClient
 from taskuary import config, connectorcatalog as cat, docsync, guard, linkedin, proposals, scopes, server, verdicts
@@ -123,6 +124,11 @@ class OnePress(unittest.TestCase):
         self.assertEqual((sent['commentary'], sent['visibility'], sent['lifecycleState']), ('See you Friday at the fair.', 'CONNECTIONS', 'PUBLISHED'))
         kept = json.loads(server.store.get_review(rv['ReviewId'])['FinalText'])
         self.assertEqual((kept['publish'], kept['result']['url']), ('now', 'https://www.linkedin.com/feed/update/urn:li:share:42'))
+        # ...and its agent is told the post by its title, linked - never the raw id or address alone (walk 34: `urn:li:share:7001` in its words)
+        from taskuary import verdicts
+        told = verdicts.in_words(kept['result'])
+        self.assertIn('[See you Friday at the fair.](https://www.linkedin.com/feed/update/urn:li:share:42)', told)
+        self.assertEqual(told.count('urn:li:share:42'), 1, told)
 
     def test_a_post_whose_network_went_off_says_connect_on_every_surface_that_draws_it(self):
         # the chat's card offered Connect for a post whose LinkedIn was switched off after it was set up; the task's review list - the road
@@ -225,6 +231,7 @@ class TheOwnersWords(unittest.TestCase):
         for bad in ({'title': '  '}, {'subreddit': 'prams'}):
             with self.assertRaises(ValueError): self.press('A short history.', bad)
 
+    @pytest.mark.no_send
     def test_post_via_the_browser_hands_the_agent_the_title_he_left(self):
         from taskuary import general
         with mock.patch.object(general, 'to_agent', return_value='woke') as to:
@@ -235,6 +242,142 @@ class TheOwnersWords(unittest.TestCase):
         rid = self.s.add_review({'TaskId': self.tid, 'Kind': 'action', 'Status': 'pending', 'DraftText': json.dumps(self.P)})
         self.assertFalse(proposals.via_browser(self.s, rid, '', 'owner', {'title': ''})['ok'])
         self.assertEqual(self.s.get_review(rid)['Status'], 'pending')
+
+
+def Composer(**kw):
+    "The invented composer (taskuary.testing.Composer), on an invented subreddit."
+    from taskuary.testing import Composer as Page
+    return Page(at='https://www.reddit.example/r/strollers/submit', went='https://www.reddit.example/r/strollers/comments/1/', **kw)
+
+
+@pytest.mark.site_post
+class HisPressIsTheSitesPost(unittest.TestCase):
+    """Locked rule 1: his press on "Post via the browser" IS the site's own Post of exactly those words. His live app, 2026-12-02: the press
+    handed a Reddit post to its agent, which handed it back to him as a sign-in, pressed the composer's Video button, and asked a second
+    Approve. Taskuary writes exactly the card's words and title into the network's own composer, gives it the card's picture and presses the
+    one control that sends that form - the card says what came of it. Not signed in: the sign-in is his step on that card, and the post goes on
+    by itself once it is past. What cannot be done on the card moves on to its agent at once, with what is left."""
+    P = {'action': 'run_tool', 'type': 'reddit_post', 'subreddit': 'strollers', 'title': 'Strollers, then and now', 'text': 'A short history.\nWith pictures.',
+         'image': 'prams.png'}
+
+    def setUp(self):
+        from taskuary import outputs
+        from taskuary.store import MemoryStore
+        self.s = MemoryStore(); self.tid = self.s.create_task({'Title': 'Post the stroller piece', 'Kind': 'general', 'Status': 'open'}, 'owner')
+        self.rid = self.s.add_review({'TaskId': self.tid, 'Kind': 'action', 'Status': 'pending', 'DraftText': json.dumps(self.P)})
+        (d := outputs.folder(self.tid)).mkdir(parents=True, exist_ok=True); (d / 'prams.png').write_bytes(b'\x89PNG')
+
+    def press(self, page):
+        from taskuary import browserview, general, pagestep, signin, sitepost
+        inline = type('T', (), {'__init__': lambda t, target, args, **k: setattr(t, 'go', lambda: target(*args)), 'start': lambda t: t.go()})
+        self.woken, self.asked = [], []
+        with mock.patch.object(sitepost.threading, 'Thread', inline), mock.patch.object(browserview, 'installed', return_value=True), \
+             mock.patch.object(browserview, 'start', return_value=True), mock.patch.object(browserview, 'navigate', lambda sid, u: u), \
+             mock.patch.object(browserview, 'state', return_value={'open': True, 'url': 'https://www.reddit.example/login'}), \
+             mock.patch.object(signin, 'connect', return_value=page), \
+             mock.patch.object(signin, 'needs', lambda *a, **k: self.asked.append(k.get('what'))), mock.patch.object(pagestep, 'sync', lambda *a: None), \
+             mock.patch.object(general, 'to_agent', lambda st, tid, said, *a, **k: self.woken.append(said) or 'told'):
+            out = proposals.via_browser(self.s, self.rid, 'A short history.\nWith pictures.', 'owner', {'title': 'Strollers, then and now'})
+            if self.asked:                                     # ...his I'm done on the sign-in step the post's card carries (pagestep: its `card`)
+                self.s.add_review({'TaskId': self.tid, 'Kind': 'action', 'Status': 'pending', 'DraftText': json.dumps({'action': 'page_step', 'request': 'signin:reddit.example', 'card': self.rid})})
+                sitepost.resume(self.s, self.tid, 'signin:reddit.example')
+        return out
+
+    def view(self):
+        from taskuary import card
+        return card.view(self.s, self.s.get_review(self.rid))
+
+    def test_his_press_writes_exactly_his_words_gives_the_picture_presses_the_forms_own_send_and_says_where_it_went(self):
+        page = Composer()
+        self.assertTrue(self.press(page)['ok'])
+        self.assertEqual(page.typed, {'title': 'Strollers, then and now', 'words': 'A short history.\nWith pictures.'})
+        self.assertEqual([f.rsplit('\\', 1)[-1].rsplit('/', 1)[-1] for f in page.files], ['prams.png'])
+        self.assertEqual(page.clicked, 1, 'the one control that sends the form, pressed once')
+        v = self.view()
+        self.assertEqual((v['state'], v['url']), ('done', 'https://www.reddit.example/r/strollers/comments/1/'))
+        self.assertEqual(v['words'], 'Posted on Reddit with its picture - https://www.reddit.example/r/strollers/comments/1/.')
+        self.assertEqual(self.woken, [], 'never handed to the agent to hand back to him')
+
+    def test_not_signed_in_the_sign_in_is_his_step_on_that_card_and_the_post_goes_on_by_itself_after_it(self):
+        page = Composer(signed_in=False)
+        from taskuary import sitepost
+        real = sitepost._run
+        def run(store, rid):
+            real(store, rid); page.signed_in = True            # ...he signs in on the page: the composer is there next time
+        with mock.patch.object(sitepost, '_run', run): self.press(page)
+        self.assertEqual(self.asked, ['Sign in to Reddit'])
+        self.assertEqual((self.view()['state'], page.clicked, self.woken), ('done', 1, []), 'posted after his sign-in, nobody woken')
+
+    def test_a_composer_with_no_form_is_sent_by_the_control_its_words_turned_on(self):
+        """The code judge, 2026-12-02: X's composer has no <form>, and its post fell through to the agent typed and unsent. On a page with no
+        form the send is the one control the words turned on - read before the words and after, never by its label."""
+        page = Composer(form=False, sends=1)
+        self.press(page)
+        self.assertEqual((page.clicked, self.view()['state'], self.woken), (1, 'done', []))
+
+    def test_a_post_sent_but_not_seen_on_the_page_is_never_posted_its_agent_checks_it(self):
+        """The code judge, 2026-12-02: "Posted" was guessed from the page moving or the box emptying - a redirect to a sign-in read "Posted -
+        <url>". Posted is only what the page shows; sent and not seen, the card says so and its agent checks it."""
+        from taskuary import card
+        page = Composer(shows=False)
+        self.press(page)
+        v = card.view(self.s, self.s.get_review(self.rid))
+        self.assertEqual((page.clicked, v['state'], v['words']), (1, 'handed', card.POSTED_CHECKING))
+        self.assertEqual(len(self.woken), 1); self.assertIn('does not show the post', self.woken[0])
+
+    def test_a_restart_in_the_middle_of_a_post_moves_it_on_to_its_agent(self):
+        """Locked rule 7 (the code judge, 2026-12-02): a restart while Taskuary put the post up left its card "posting" for good - a dead end. As
+        Taskuary starts, a post still posting moves on to its agent at once, with what is left."""
+        from taskuary import card, general, sitepost
+        self.s.decide_review(self.rid, 'approved', json.dumps({**self.P, 'result': {'browser': True, 'posting': 'https://www.reddit.example/r/strollers/submit'}}), 'owner')
+        self.assertEqual(card.view(self.s, self.s.get_review(self.rid))['state'], 'pressed')
+        woken = []
+        with mock.patch.object(general, 'to_agent', lambda st, tid, said, *a, **k: woken.append(said) or 'told'):
+            self.assertEqual(sitepost.sweep(self.s), [self.rid])
+        self.assertEqual(card.view(self.s, self.s.get_review(self.rid))['state'], 'handed')
+        self.assertEqual(len(woken), 1); self.assertIn(sitepost.RESTARTED['writing'], woken[0])
+        self.assertEqual(sitepost.sweep(self.s), [], 'once')
+
+    def test_a_restart_while_a_post_waits_on_his_sign_in_moves_it_on_and_closes_the_sign_in(self):
+        """The code judge, 2026-12-02: the sweep skipped a post waiting on his sign-in - after a restart its browser was gone under the step, the
+        card read "posting" and the sign-in stood open for a page nobody could reach. It moves on to its agent like any post the restart cut."""
+        from taskuary import card, general, sitepost, workerstate as ws
+        self.s.decide_review(self.rid, 'approved', json.dumps({**self.P, 'result': {'browser': True, 'posting': 'https://www.reddit.example/r/strollers/submit',
+                                                                                   'sid': f'post{self.tid}', 'signin': True}}), 'owner')
+        ws.record(self.s, self.tid, f'post{self.tid}', 'input_needed', request_id='signin:reddit.example', text='Sign in to Reddit', source='api')
+        ws.record(self.s, self.tid, 'run1', 'input_needed', request_id='signin:ledger.example', text='Sign in to the ledger', source='api')
+        woken = []
+        with mock.patch.object(general, 'to_agent', lambda st, tid, said, *a, **k: woken.append(said) or 'told'):
+            self.assertEqual(sitepost.sweep(self.s), [self.rid])
+        self.assertEqual(card.view(self.s, self.s.get_review(self.rid))['state'], 'handed')
+        self.assertEqual(len(woken), 1); self.assertIn(sitepost.RESTARTED['signin'], woken[0])
+        self.assertNotIn('not known', woken[0], 'nothing was pressed: never said it may have gone (the code judge, 2026-12-03)')
+        self.assertEqual([q['RequestId'] for q in ws.open_requests(ws.events(self.s, self.tid))], ['signin:ledger.example'],
+                         "the sign-in it waited on is closed with it - the agent's own sign-in elsewhere stays his")
+
+    def test_what_cannot_be_done_on_the_card_moves_on_to_its_agent_at_once_with_what_is_left(self):
+        from taskuary import card, cardqueue
+        for page, left in ((Composer(sends=0), 'no one control that sends what was written'), (Composer(keeps=True), 'still holds the words')):
+            self.setUp()
+            self.press(page)
+            self.assertEqual(len(self.woken), 1, 'its agent woken once')
+            self.assertIn('A short history.', self.woken[0]); self.assertIn(left, self.woken[0])
+            self.assertEqual(card.view(self.s, self.s.get_review(self.rid))['state'], 'handed')
+            self.assertFalse(cardqueue.posting(self.s.get_review(self.rid)))
+
+
+def test_a_post_card_names_who_it_goes_out_as_never_its_network_again():
+    "Walk 28: the X card's head read \"X (Twitter) · X\" - the card's own default name stood where the person it posts as belongs."
+    from tests.contract.test_his_edit_is_what_goes_contract import World
+    w = World()
+    try:
+        rid = w.act(w.write('x_post'))
+        cid = json.loads(w.s.get_review(rid)['DraftText'])['connector_id']
+        for name, said in (('X (Twitter)', ''), ('x', ''), ('Harbor Bakery', 'Harbor Bakery')):
+            w.s.save_connector({'ConnectorId': cid, 'Name': name}, 'owner')
+            got = w.drawn(rid)
+            assert (got['as'], got['network']) == (said, 'X'), (name, got['as'], got['network'])
+    finally: w.close()
 
 
 if __name__ == '__main__':

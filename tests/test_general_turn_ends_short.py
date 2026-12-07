@@ -26,6 +26,12 @@ def a_claude(test):
         p.start(); test.addCleanup(p.stop)
 
 
+def asked(s, tid):
+    "The questions waiting on his card for task `tid` (proposals' one questions card)."
+    from taskuary import proposals
+    return [a['question'] for r in proposals.asks_waiting(s, tid) for a in proposals.asks_of(proposals._draft(r))]
+
+
 def researcher(s):
     s.upsert_agent('researcher', 'research', 'cli', '{}')
     return s.create_task({'Title': 'Brief me before the renewal meeting', 'Kind': 'general', 'Status': 'open',
@@ -106,22 +112,21 @@ class AShortTurnWakesTheAgentOnceTests(unittest.TestCase):
         seen = turn(s, tid, [asked + summ, 'There is no connection for Payworth, so I am using the browser.'],
                     judge=lambda *a, **k: json.dumps({'unfinished': False, 'why': '', 'asks_secret': True}))
         self.assertEqual(len(seen['prompts']), 2)                     # told once, by the one wake
-        for want in ('asked the owner for a password', 'you do not need the password', 'hand_over'): self.assertIn(want, seen['prompts'][1])
-        # ...and never told one is saved (design round 6, D8: "Taskuary will sign it in with your saved details", with nothing saved): the vault's
-        # answer is Taskuary's own line to say
-        self.assertIn("whether one is saved is not yours to know", browserview.SIGNIN_LINE)
+        for want in ('asked the owner for a password', 'needs no password of yours', 'hand_over'): self.assertIn(want, seen['prompts'][1])
+        # ...and never told one is saved (design round 6, D8: "Taskuary will sign it in with your saved details", with nothing saved): the
+        # line says what Taskuary does, never what the vault holds
         bodies = [str(c['Body']) for c in s.list_comments(tid)]
         self.assertTrue(any('using the browser' in b for b in bodies)); self.assertFalse(any('TASKUARY: your last answer' in b for b in bodies))
         self.assertIn('asks_secret', hooks.ENDED_SYSTEM)
         # ...and the ask it took back is a step of the work, never an answer standing in the chat above the page it then opened
-        from taskuary import conversation
+        from taskuary import chatlog, conversation
         turns = [x for x in conversation.items(s, tid)['items'] if x['kind'] == 'turn']
-        self.assertEqual([x['text'] for x in turns], ['', 'There is no connection for Payworth, so I am using the browser.'])
+        self.assertEqual([chatlog.turn_words(x) for x in turns], ['', 'There is no connection for Payworth, so I am using the browser.'])
         self.assertEqual([st.get('text') for st in turns[0]['steps'] if st.get('k') == 'note'], [conversation.TOOK_BACK])
         self.assertNotIn(asked, str(turns))
         self.assertNotIn('summary', turns[0], "the taken-back answer's summary goes with its words (the recorded walk, 2026-11-12)")
         self.assertNotIn('Gail asked Alex', str(turns))
-        self.assertIn('do not mention it', seen['prompts'][1])
+        self.assertIn('it is no longer shown as your answer', seen['prompts'][1])   # the fact, no "do not mention it" order
 
     def test_a_woken_turn_that_ends_short_again_is_not_woken_again(self):
         s = MemoryStore(); a_claude(self); tid = researcher(s)
@@ -333,10 +338,7 @@ class AnOwnersAskAnsweredWithNothingTests(unittest.TestCase):
         seen = turn(s, tid, self.EMPTY, judge=self.no_judge)
         self.assertEqual(len(seen['prompts']), 2, 'once - never a loop')
         self.assertIn('without a word to the owner', seen['prompts'][1])
-        said = [c['Body'] for c in s.list_comments(tid) if c['ActorType'] == general.ASSISTANT_TYPE]
-        self.assertEqual(said[-1], general.COULD_NOT, 'in the chat, in its own name')
-        asked = s.last_worker_event(tid, skip=ws.NOTES)
-        self.assertEqual((asked['Kind'], asked['Text']), ('input_needed', general.COULD_NOT), 'the normal ask: the agent waits on the owner')
+        self.assertEqual(asked(s, tid), [general.COULD_NOT], 'one questions card, the normal ask: the task waits on the owner')
 
     def test_a_turn_with_no_words_at_all_is_the_same_turn_that_said_nothing(self):
         """The audit, 2026-11-10: a CLI's turn that ended on tool calls alone came back '' - filed as "the model returned an empty response",
@@ -344,9 +346,7 @@ class AnOwnersAskAnsweredWithNothingTests(unittest.TestCase):
         s = MemoryStore(); a_claude(self); tid = researcher(s)
         seen = turn(s, tid, '', judge=self.no_judge)
         self.assertEqual(len(seen['prompts']), 2, 'woken once')
-        said = [c['Body'] for c in s.list_comments(tid) if c['ActorType'] == general.ASSISTANT_TYPE]
-        self.assertEqual(said[-1], general.COULD_NOT)
-        self.assertEqual(s.last_worker_event(tid, skip=ws.NOTES)['Kind'], 'input_needed', 'its question waits - never a failure')
+        self.assertEqual(asked(s, tid), [general.COULD_NOT], 'its question waits on its card - never a failure')
 
     def test_a_woken_turn_that_answers_keeps_its_own_words(self):
         s = MemoryStore(); a_claude(self); tid = researcher(s)

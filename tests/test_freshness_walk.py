@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from taskuary import channels, funnel, ingest, railwalk, responder, server
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 
 def reads(covered, left=''):
@@ -48,7 +49,7 @@ def activate(s, *types):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        funnel.invalidate(); server._NOTICED.clear()
+        funnel.invalidate(); server._NOTICED.clear(); server._QUICK_LAST.clear(); server._QUICK_LAST_STORE.clear()   # a worker's earlier poll is not this test's
         self.s = MemoryStore(); activate(self.s, 'teams', 'slack')
         p = mock.patch.object(server, 'store', self.s); p.start(); self.addCleanup(p.stop)
 
@@ -99,10 +100,15 @@ class TheChangeCheckFollowsTheFourTests(Base):
 
 class NoticeTests(Base):
     def stream(self, c, **body):
+        was = list(server._AFTER)
         with c.stream('POST', '/api/concierge/stream', json={'mode': 'next', **body}) as r:
             # the sync_messages tool event is the poll's own receipt; the notice and the answer are what is asserted - and the
             # rail that follows the card (its own `pile` event since 2026-10-20) is not either
-            return [e for e in (json.loads(l) for l in r.iter_lines() if l.strip()) if e.get('type') not in ('tool_call', 'pile')]
+            out = [e for e in (json.loads(l) for l in r.iter_lines() if l.strip()) if e.get('type') not in ('tool_call', 'pile')]
+        # ...the stream ends at `done`, and its change-check starts just after it on the stream's own thread (design C): a wait_refresh_after
+        # read before it started waited for nothing, and the check ran after the test - on a loaded runner, polls stood empty
+        until(lambda: [t for t in server._AFTER if all(t is not w for w in was)], 3)
+        return out
 
     def test_the_answer_comes_first_and_the_provider_is_asked_after_it(self):
         """Design C: no notice and no wait before the answer - the rail's item is spoken as it stands, the
@@ -172,27 +178,27 @@ class SupersedeTests(Base):
         spawned = []
         llm = lambda *a, **k: json.dumps({'intent': 'reply_only', 'why': 'another question'})
         with mock.patch.object(ingest, '_spawn', side_effect=lambda f, *a: spawned.append((f.__name__, a[2] if len(a) > 2 else None))):
-            out = ingest.ingest_message(self.s, mail('And could you add the July file too?', 'm:second'), llm=llm)
+            # ...from someone else on the thread: a line of the draft's OWN sender a second after it ends that draft instead (walk 42, the
+            # next test) - so the same sender raced the clock here, passing only while both writes fit in one second (Windows CI, 2026-12-05)
+            out = ingest.ingest_message(self.s, {**mail('And could you add the July file too?', 'm:second'), 'from_email': 'gail@northwind.example', 'from_name': 'Gail Moreno'}, llm=llm)
         self.assertEqual((out['status'], out['task_id']), ('attached', tid))
         self.assertEqual(self.s.get_review(rid)['Stale'], 1)
         self.assertEqual(spawned, [('reply_to_agent', rid)])                       # the SAME review, the agent's to write again - never a second one
         self.assertEqual(len(self.s.list_reviews('pending')), 1)
 
-    def test_a_second_line_judged_a_task_still_repoints_the_pending_reply_and_hands_it_to_the_agent(self):
-        """Ray asked for the budgets link, then wrote again asking for access to the files. Triage
-        called the second mail a task, so the draft was ONLY marked behind: still pinned to the
-        first mail, warned as stale, with nothing behind the warning but a Refresh link (TQ-0665,
-        2026-09-21). What the new line was judged to be does not change that a reply is owed to it."""
+    def test_her_second_line_while_the_draft_waits_waits_by_the_box_and_the_draft_stays_his_to_press(self):
+        """Ray asked for the budgets link, then wrote again asking for access to the files, before the draft went. The owner, 2026-12-06:
+        "WHILE CARD AWAITS APPROVAL THE AGENT SHOULD WAIT AND NOTHING SHOULD HAPPEN" - only his own acts move the chat past a card
+        (proposals.bears), so the draft stays lit and his to press, and his newer line waits by the box for the agent once it is settled
+        (ingest.asked). Stamped so: on a slow runner his mail landed a second after the draft, on a fast one in the same second."""
         tid, first, rid = mail_task(self.s)
-        spawned = []
+        self.s._exec('UPDATE review SET CreatedAt=?, DraftAt=? WHERE ReviewId=?', (stamp(-30), stamp(-30), rid))
         llm = lambda *a, **k: json.dumps({'intent': 'task', 'kind': 'coding', 'why': 'he needs access granted'})
-        with mock.patch.object(ingest, '_spawn', side_effect=lambda f, *a: spawned.append((f.__name__, a[2] if len(a) > 2 else None))):
+        with mock.patch.object(ingest, '_spawn'):
             out = ingest.ingest_message(self.s, mail('I also need access to the census files.', 'm:second'), llm=llm)
-        rv = self.s.get_review(rid)
         self.assertEqual(out['task_id'], tid)
-        self.assertNotEqual(rv['MessageId'], first)                                # re-pointed at the line it must answer
-        self.assertIn(('reply_to_agent', rid), spawned)                            # ...and the agent's to write from it
-        self.assertEqual(len(self.s.list_reviews('pending')), 1)
+        self.assertEqual(self.s.get_review(rid)['Status'], 'pending')                  # ...still his to press, as shown
+        self.assertEqual([r['ReviewId'] for r in self.s.list_reviews('pending')], [rid])
 
     def test_a_reply_nobody_wrote_yet_stays_owed_to_whom_it_was_raised_for_when_somebody_else_writes(self):
         """The owner, 2026-11-15: "shouldn't the agent decide this. It's not a hard coded decision." Gail asked, the reply owed to her waited

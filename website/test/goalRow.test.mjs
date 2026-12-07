@@ -19,4 +19,3 @@ test("a goal stays under Tasks when Next walks past it, and goes For later only 
   assert.equal(rowMeta({ kind: "goal_slipped", lane: "yours" }).role, "bad", "slipped wears the bad ink - red");
   assert.equal(rowMeta({ kind: "goal_slipped", lane: "yours" }).word, "slipped");
 });
-

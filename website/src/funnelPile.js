@@ -2,7 +2,7 @@ import vocab from "../../taskuary/lanes.json" with { type: "json" };
 import { label, VERBS } from "./buttons.js";
 import { getLocale, t, translateDescriptor } from "./i18n.js";
 import { says, subState } from "./laneSays.js";
-import { age, ago, band } from "./timeWords.js";
+import { age, ago, band, minsSince } from "./timeWords.js";
 import { fmtDateTime } from "./dates.js";
 import { LEVEL_META, LEVEL_ORDER, SECTION_WORDS, attentionBand, isUrgent, levelOf, notYet, onYou } from "./lanes.js";
 import { AGENT_SHOWN } from "./kinds.js";
@@ -80,10 +80,54 @@ export const refreshPilePresentation = (current, fresh) => {
   return JSON.stringify(current.walk ?? null) === JSON.stringify(fresh.walk ?? null) ? current : fresh;
 };
 
+// A RAIL READ SAYS ONLY WHAT MOVED (speed A1, 2026-11-29; funnel_presentation.since): the page names the rail it holds (`since`) and the
+// server answers with what differs from it - fields set or dropped, and rows by key (`items`, the FYI tail's `tail`): the rows that differ,
+// and where the keys moved their order, as runs of old positions [start, n] and keys alone. Applied here to the rail it was said against;
+// an answer said against no rail held is null, and the page reads the rail whole. A whole rail is returned as it came.
+const keyedApply = (old, d, key) => {
+  if (!d) return old;
+  const was = new Map(old.map((o) => [key(o), o])), row = (k) => (k in d.rows ? d.rows[k] : was.get(k));
+  const keys = d.order ? d.order.flatMap((e) => (Array.isArray(e) ? old.slice(e[0], e[0] + e[1]).map(key) : [e])) : old.map(key);
+  return keys.map(row);
+};
+// ...A TASK'S CHAT THE SAME WAY (chatlog.stamp): named by `rev`, its rows by `id` - applySince(base, data, "rev", (o) => o?.id)
+export const applySince = (base, data, field = "display_revision", key = (o) => o?.key) => {
+  if (!data || !("since" in data)) return data || null;
+  if (!base || base[field] !== data.since) return null;
+  const out = { ...base, ...(data.set || {}), [field]: data[field] };
+  for (const k of data.drop || []) delete out[k];
+  if (data.items) out.items = keyedApply(base.items || [], data.items, key);
+  return out;
+};
+export const applyRail = (base, data) => {
+  const out = applySince(base, data);
+  if (!out || !("since" in (data || {}))) return out;
+  if (data.tail) out.fyi_tail = { ...base.fyi_tail, rows: keyedApply(base.fyi_tail?.rows || [], data.tail, (o) => o?.[0]) };
+  return out;
+};
+// ...the rails this page holds, by revision - a few, so two reads in flight said against the same one both land
+export const railBook = (keep = 4) => {
+  const by = new Map();
+  return {
+    since: () => [...by.keys()].at(-1) || null,
+    take(data) {
+      const full = applyRail(data && "since" in data ? by.get(data.since) : null, data);
+      const rev = full?.display_revision;
+      if (rev) { by.delete(rev); by.set(rev, full); while (by.size > keep) by.delete(by.keys().next().value); }
+      return full;
+    },
+    clear: () => by.clear(),
+  };
+};
+
 // THE WALK BESIDE THE RAIL (railwalk.peek, the walk has one owner, 2026-10-30): every rail carries `walk` - the row on screen (`on`) and the
 // keys Back and Next would bring (`above`, `below`). The page keeps no rule of its own about which row comes next or above: it reads them to
 // grey its buttons and mark the rail, and draws only what a move answers.
 export const walkOf = (pile) => pile?.walk || null;
+// THE RAIL'S ONE TAB STOP (owner-approved, 2026-10-20: a listbox with a roving tabindex): the row the keys moved to, else the row on the table,
+// else the FIRST row - never another (the owner, 2026-12-05: "nothing should be selected before i start anything and if something is, it
+// should be the first one"). LOCKED (test/chatLayout.test.mjs)
+export const tabStop = (stops, kbd = null, cur = null) => (stops.includes(kbd) ? kbd : stops.includes(cur) ? cur : stops[0] ?? null);
 export const nextMarkerKey = (pile) => { const b = walkOf(pile)?.below; return b ? (b.startsWith("fyis:") ? b.slice(5).split(",")[0] : b) : null; };
 // can Next go on from here: the walk says what is below; before any walk was read, anything on the rail
 // WHAT THE VIEW ON SCREEN IS, for Back (appLinks.navTarget): a ROW of the walk - the item on the table, in view, a row of the rail (an FYI batch by
@@ -204,6 +248,9 @@ export const sinceOpener = (messages) => {
   const at = (messages || []).findLastIndex((m) => m?.card?.kind === "brief");
   return at > 0 ? messages.slice(at) : messages;
 };
+// ...and the item on the table IS DRAWN only where its card stands live in what the chat draws: a reload of #task=1 with that task the
+// server's Current, its card nowhere in the record since the opener, drew the greeting alone (the screen walk, 2026-12-02)
+export const tableDrawn = (messages, key) => !!key && sinceOpener(messages || []).some((m) => m?.card && !m.done && !m.card.background_event && keyed(m.card, key));
 // ...and a RELOADED conversation knows only the server's word. The page's `done` mark does not travel in the history, so
 // after "All read, next" on the last batch found nothing next, the reload drew the read batch live again while the server
 // said nothing was on the table (the owner, 2026-10-02: "it reopens the same 4 again before disappearing"). Every item
@@ -308,6 +355,9 @@ const cardKind = (item) => {
 };
 
 export const cardFor = (item) => (item ? assistantFocus(item).card : null);
+// AN ITEM THE CANVAS SHOWS AS A TASK VIEW: it has a task, and it is not a proposal, a set-up step or a batch (concierge.TASK_VIEW_NOT). A line
+// filed onto a closed task carries none - it is its message (processing_unread.filed_news `kept_on`), opened as every FYI is, never the task's agent
+export const showsTask = (card, kind) => !!card?.tid && !["proposal", "setup", "walk", "brief", "fyis", "meeting"].includes(kind);
 // WHAT TASKUARY MADE ON ITS OWN (the owner, 2026-11-23: "Anything that comes in on the Agent tab shows the input prompt that created it (even if
 // automated: a report, routine, dashboard, Advisor)"): a report's run, a dashboard, an Advisor's line open on the Agent tab as a chat with its own
 // box (assistantCards madeSection) - so, like a task, it is the one box on screen; what came in from outside stays on Came from
@@ -435,14 +485,16 @@ export const rowKeys = (items, keys, card = null) => {
 // THE TASK HE HAS OPEN STANDS ON THE RAIL WHILE IT IS OPEN (the owner, 2026-11-22: "does search bring the new task onto rail perfectly"; walk 5:
 // a closed task opened from Search had no row, nothing ringed, Back and Next relative to nothing): one the server's list does not hold is drawn
 // in Tasks as it now reads - never a copy kept from before (offRail: an old open row drawn for a closed task, the owner live 2026-11-20)
-export const withOpened = (pile, cur) => {
-  if (!pile?.items || !cur?.tid || cur.offRail || !cur.key || pile.items.some((i) => i.tid === cur.tid || i.key === cur.key)) return pile;
+// ...but never a task he is putting down (`gone`, the tids held off the rail at the press - asPressed): the table keeps it until the walk's answer
+// lands, and drawn as "the task he has open" it came back at the BOTTOM of Tasks, then went (the owner, 2026-11-30, Mark done: "Not acceptable")
+export const withOpened = (pile, cur, gone = []) => {
+  if (!pile?.items || !cur?.tid || cur.offRail || !cur.key || gone.includes(cur.tid) || pile.items.some((i) => i.tid === cur.tid || i.key === cur.key)) return pile;
   // ...drawn whole while the server's own row is still on its way: a task just made from New, or a search hit, is its key, title and number alone -
   // the goal walk saw it tall, empty under its title, with no age and a mail icon (2026-11-22). Its lane and its time stand in until then
   const lane = cur.lane || (cur.closed ? "yours" : "working"), since = cur.since || cur.when || cur.arrived_at || new Date().toISOString();
   // ...its number, its mark (his own work unless it says where it came from) and a line of what it is - the server's row says the same a beat later
   const ref = cur.ref || `TQ-${String(cur.tid).padStart(4, "0")}`, channel = cur.channel || "own", why = cur.why || (cur.closed ? "closed" : "starting");
-  return { ...pile, items: [...pile.items, { ...cur, lane, since, ref, channel, why, opened: true, order_band: 2, deferred: false, watching: false, settling: false }] };
+  return { ...pile, items: [...pile.items, { ...cur, lane, since, arrived_at: cur.arrived_at || since, ref, channel, why, opened: true, order_band: 2, deferred: false, watching: false, settling: false }] };
 };
 export const asPressed = (items, { leaving = null, continuing = null, read = null } = {}) => { const gone = [].concat(leaving ?? []).filter(Boolean);
   return !gone.length && !continuing && !read?.length ? items
@@ -463,8 +515,10 @@ export const putDownLanded = (items, tid, was = null, keys = null) => {
 // word (a message reopened it), never hidden on the page's (the owner, 2026-11-09: a second Mark done drew the first one's task back)
 // ...ONE HOLD FOR EVERY ROW PUT DOWN (2026-11-09): a task closed (`tid`) and the rows a press read (`keys`: "All read, next", Next on a
 // report) are held by the same rule - an FYI batch read came back for the seconds between its answer and the next rail read
-export const stillLeaving = (leaving, pile) => (leaving || []).filter((x) => !putDownLanded(pile?.items, x.tid, x.was, x.keys)
-  && !(x.at && Number(pile?.generated_at) > x.at));
+// ...and a task gone from the rail is still held while it is the one on the table (`onTable`, its tid): the walk's answer has not drawn the next
+// row yet, and let go it was drawn again as the task he has open (withOpened), at the bottom of Tasks
+export const stillLeaving = (leaving, pile, onTable = null) => (leaving || []).filter((x) => (!putDownLanded(pile?.items, x.tid, x.was, x.keys)
+  && !(x.at && Number(pile?.generated_at) > x.at)) || (!!x.tid && x.tid === onTable && !(pile?.items || []).some((i) => i.tid === x.tid)));
 // when a For later row comes back: its Remind me date (an open task walked past has no clock - it is back with the next walk)
 export const backAt = (item) => item?.back_at || item?.defer_until || null;
 // ...said by timeWords.bandUntil, and every other gutter age by timeWords.band - one rule for how a time reads
@@ -512,7 +566,7 @@ const soonest = (a, b) => (Date.parse(String(backAt(a) || "").replace(" ", "T"))
 // the walk's clock for a row (funnel.order_key): when it ARRIVED - never its newest activity, or a reply or an agent moved it (the
 // owner, 2026-10-22: "set by time, oldest to newest and then never move") - oldest first inside every section, reports too (2026-10-22:
 // "reports should go oldest first like everything else")
-const walkAt = (i) => Date.parse(String(i?.arrived_at || i?.sort_at || i?.since || i?.when || "").replace(" ", "T")) || 0;
+const walkAt = (i) => Date.parse(String(i?.arrived_at || "").replace(" ", "T")) || 0;
 // ...and a TIE IN THE SAME SECOND by ids that never change - the task number, then the row's first message, then the key - the server's
 // own rule (funnel.place_id), line for line. A row put back by arrival alone went after every row of its second while the server had
 // it before them: two dashboards filed together swapped and were drawn over each other as the rail moved (the dead-end walk's SWAP,
@@ -537,18 +591,20 @@ export const placeOrder = (a, b) => {
 // ...and the age the rail's gutter says is that same clock, so the column reads in the order the rows are drawn
 // (the last message was tried on 2026-10-22: placed by arrival, labelled by its newest mail, the column read 1d, 1d, 2h, 1d, 2h - a
 // user reported the tasks out of order; the owner, 2026-10-23, chose the arrival)
-export const arrivedAt = (i) => i?.arrived_at || i?.since || i?.when;
 // ...and a reply never moves the row nor changes that age; the age's hover says both clocks (the owner, 2026-10-23). The "+N" it wore
 // beside the age for the replies since it was last opened is gone (2026-10-26): what came in since is read inside the task.
+const arrivedAt = (item) => item?.arrived_at || item?.since || item?.when;
 export const ageHover = (i) => [arrivedAt(i) && t("arrived {time}", { time: fmtDateTime(arrivedAt(i)) }), i?.last_at && t("last message {time}", { time: ago(i.last_at) })]
   .filter(Boolean).join(" · ") || undefined;
 // ...and the line under its title is the newest message, who said it and what
 export const latestLine = (i) => (i?.latest?.text ? [i.latest.who, i.latest.text].filter(Boolean).join(": ") : "");
 // THE ROW ON THE TABLE SAYS ITS AGE ONCE (the audit, 2026-11-15: "4h" in the gutter, then "asked 4 hours ago. · 4h ago" under the title):
 // the gutter is its age. The line under the title carries a time only where it is ANOTHER one - a newer message's, a wait that began
-// after it arrived - and a meeting's, which is when it starts
+// after it arrived - and a meeting's, which is when it starts. ...never one BEFORE it (his live app, 2026-12-02: a routine's task, made three
+// days before and reopened by this morning's run, read "3d ago" under the title - its creation, not its arrival)
 export const subLine = (i, why = "", now) => {
-  const gutter = band(arrivedAt(i), now), other = (at) => (at && band(at, now) !== gutter ? ago(at, now) : "");
+  const gutter = band(i?.arrived_at, now), after = (at) => !i?.arrived_at || (minsSince(at, now) ?? 0) < (minsSince(i.arrived_at, now) ?? 0);
+  const other = (at) => (at && after(at) && band(at, now) !== gutter ? ago(at, now) : "");
   return (latestLine(i) ? [latestLine(i), other(i.last_at)] : [why, i?.kind === "meeting" ? age(i.when, now) : other(i?.since || i?.when)]).filter(Boolean).join(" · ");
 };
 // A ROW FROM OUTSIDE THE PILE - the task on the table pulled by name, a batch's members put back - TAKES ITS PLACE in the rail's

@@ -4,7 +4,7 @@ Every test runs against tests/fake_reason_network.py, a stand-in for the owner's
 Network's README and DESIGN.md document; the real daemon is internet-facing and never runs here. The cast is the
 repository's stand-ins: the owner Alex Doyle (alex), Erin Blake (erin), Ray Colton (ray) - and someone nobody trusts.
 """
-import json, sys, threading, time
+import json, sys, threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +13,7 @@ import pytest
 from taskuary import agents, guard, hooks, reasonnet as rn, terminal as term, workerstate as ws
 from taskuary.store import MemoryStore
 from taskuary.testing import Factory
+from tests.waiting import until, stays
 
 FAKE = str(Path(__file__).resolve().parent / 'fake_reason_network.py')
 CWD = str(Path(__file__).resolve().parent)
@@ -220,11 +221,23 @@ def test_asking_a_trusted_agent_sends_from_taskuary_and_the_reply_lands_on_the_t
     assert world.notes()[-1] == "erin's agent (erin/api-claude): ⟦yes - v2 tokens since Monday⟧"
 
 
-def test_nobody_untrusted_is_asked_and_a_person_with_several_sessions_is_named(world):
-    with pytest.raises(rn.Miss, match='not on your trusted list'): rn.ask(world.s, world.tid, 'mallory/helper', 'hi')
+def _held(world) -> list:
+    return [(r['ReviewId'], json.loads(r['DraftText'])) for r in world.s._rows("SELECT * FROM review WHERE TaskId=? AND Status='pending'", (world.tid,))
+            if json.loads(r['DraftText'] or '{}').get('action') == rn.REASON_MESSAGE]
+
+
+def test_someone_untrusted_is_his_card_and_a_person_with_several_sessions_is_named(world):
+    # ...the owner, 2026-11-30: "yes always cards" - a message only his yes could let through waits as his card, exactly as written
+    r = rn.ask(world.s, world.tid, 'mallory/helper', 'hi')
+    assert r['held'] and world.fake().get('sent', []) == []
+    [(rid, p)] = _held(world)
+    assert (p['to'], p['message']) == ('mallory/helper', 'hi')
     with pytest.raises(rn.Miss, match='ray has 2 sessions'): rn.ask(world.s, world.tid, 'ray', 'hi')
     with pytest.raises(rn.Miss, match='never a group'): rn.ask(world.s, world.tid, 'repo:northwind/ledger', 'hi')
     assert world.fake().get('sent', []) == []
+    from taskuary import proposals                                          # ...his press sends it, once
+    proposals.execute(world.s, world.s.get_review(rid), 'owner')
+    assert [(m['to'], m['body']) for m in world.fake()['sent']] == [('mallory/helper', 'hi')]
     assert rn.ask(world.s, world.tid, 'ray/web-codex', 'hi')['to'] == 'ray/web-codex'
 
 
@@ -232,15 +245,20 @@ def test_the_assistant_tool_runs_the_same_road(world):
     from taskuary import concierge
     out = concierge._task_writes(world.s, world.tid, 'task.ask_agent', world.tid, {'who': 'erin', 'text': 'is main green?'}, 'TQ-1', 'owner')
     assert "Asked erin/api-claude's agent" in json.dumps(out) and world.fake()['sent'][-1]['body'] == 'is main green?'
-    with pytest.raises(concierge.CallMiss, match='not on your trusted list'):
-        concierge._task_writes(world.s, world.tid, 'task.ask_agent', world.tid, {'who': 'mallory/helper', 'text': 'x'}, 'TQ-1', 'owner')
+    out = concierge._task_writes(world.s, world.tid, 'task.ask_agent', world.tid, {'who': 'mallory/helper', 'text': 'x'}, 'TQ-1', 'owner')
+    assert 'waits as your card' in json.dumps(out) and len(_held(world)) == 1
 
 
-def test_an_agent_messaging_someone_untrusted_is_stopped_and_a_trusted_one_logged(world, pane):
+def test_an_agent_messaging_someone_untrusted_is_his_card_and_a_trusted_one_logged(world, pane):
+    from taskuary import gate
     pre = lambda to: hooks.reason({'hook_event_name': 'PreToolUse', 'session_id': 'sess-1', 'cwd': CWD, 'tool_name': 'mcp__reason-network__send_message',
                                    'tool_input': {'to': to, 'message': 'can you merge my branch?'}})
     no = pre('mallory/helper')['hookSpecificOutput']
-    assert no['permissionDecision'] == 'deny' and "not on the owner's trusted list" in no['permissionDecisionReason']
+    assert no['permissionDecision'] == 'deny' and no['permissionDecisionReason'].startswith(gate.HELD_SAID), no
+    assert [p for _, p in _held(world)] == [{'action': rn.REASON_MESSAGE, 'to': 'mallory/helper', 'message': 'can you merge my branch?'}]
+    assert world.fake().get('sent', []) == []
+    grp = pre('repo:northwind/ledger')['hookSpecificOutput']                 # ...a group is never one person: a wall, with the way on
+    assert grp['permissionDecisionReason'].startswith(gate.NOT_RUN_SAID) and len(_held(world)) == 1
     assert pre('erin/api-claude') == {}, "a trusted one is Claude's own call"
     assert world.notes()[-1] == "The agent messaged erin/api-claude's agent over Reason Network: ⟦can you merge my branch?⟧"
     assert hooks.reason({'tool_name': 'mcp__reason-network__send_message', 'session_id': 'other', 'cwd': CWD,
@@ -261,11 +279,9 @@ def test_ask_user_is_the_owners_approval_card_on_the_task(world, pane):
                                                                       'tool_input': {'question': 'Erin asks to deploy api to staging - OK?'}}, wait=10)))
     th.start()
     # wait for the request itself, not only the hold: on a slow CI runner the hold was up before the card was filed (2026-10-22)
-    req = None
-    for _ in range(1000):
-        req = next((r for r in ws.status(world.s, world.tid)['requests'] if r['kind'] == 'approval_needed'), None)
-        if req or not th.is_alive(): break
-        time.sleep(0.02)
+    card = lambda: next((r for r in ws.status(world.s, world.tid)['requests'] if r['kind'] == 'approval_needed'), None)
+    until(lambda: card() or not th.is_alive(), 20)
+    req = card()
     assert req, 'no approval card was filed'
     assert 'Erin asks to deploy api to staging' in req['text'] and req['choices'] == ['Approve', 'Deny']
     ws.answer(world.s, world.tid, req['request_id'], 'Approve')
@@ -352,6 +368,6 @@ def test_the_clock_ends_with_its_lifespan_and_a_new_one_is_not_ended_by_the_old_
     # Windows job timed out creating a MemoryStore (0.3.10.22's first CI)
     monkeypatch.setattr(rn, 'POLL_EVERY', .01); monkeypatch.setattr(rn, 'active', lambda s: None)
     a = rn.watch(None); rn.stop(); a.join(2)
-    b = rn.watch(None); time.sleep(.05)
-    assert not a.is_alive() and b.is_alive()
+    b = rn.watch(None)
+    assert not a.is_alive() and stays(b.is_alive, .05)
     rn.stop(); b.join(2); assert not b.is_alive()

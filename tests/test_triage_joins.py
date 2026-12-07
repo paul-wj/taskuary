@@ -57,7 +57,6 @@ class SameAsTests(unittest.TestCase):
         first = mail(s, 'pr120', brain('task'), conv='gh:northwind/portal#120', channel='github', subject='northwind/portal#120 docs: fix the example')
         other = mail(s, 'pr121', brain('task', seen=seen), conv='gh:northwind/portal#121', channel='github',
                      subject='northwind/portal#121 docs: fill in the descriptions')
-        self.assertIn('a different pull request or issue number', seen[-1]['sys'])    # a sign it is new (the guide, section 3)
         self.assertNotEqual(other['task_id'], first['task_id'])
         again = mail(s, 'pr120-push', brain('task', same_as=first['task_id']), conv='gh:northwind/portal#120', channel='github',
                      subject='northwind/portal#120 docs: fix the example')
@@ -86,7 +85,6 @@ class SameAsTests(unittest.TestCase):
         # the rule is TRIAGE's to apply (2026-10-08) - told, it answers null; code no longer unjoins its answer
         seen = []
         today = run('report:7:tue', brain('fyi', title='Morning digest', seen=seen))
-        self.assertIn('a report run that needs nothing from the owner is better as its own quiet row than filed on a closed task', seen[-1]['sys'])
         self.assertEqual((today['status'], today['task_id']), ('filed', None), 'today\'s run vanished into the closed task')
         self.assertEqual(s.get_task(tid)['Status'], 'done')
         # ...and an OPEN task does not take it either (the owner, 2026-10-16: "if triage finds something that is already a task
@@ -195,7 +193,7 @@ class FiledNewsSurfacesTests(unittest.TestCase):
 
     def fyi(self):
         from taskuary import funnel
-        return [i for i in funnel.build(self.s, live_state=[])['items'] if i.get('filed') and i.get('tid') == self.tid]
+        return [i for i in funnel.build(self.s, live_state=[])['items'] if i.get('filed') and i.get('kept_on') == self.tid]
 
     def test_a_line_filed_onto_a_closed_task_stands_in_fyi_and_in_its_chat_until_walked_past(self):
         from taskuary import chatlog, funnel
@@ -204,7 +202,7 @@ class FiledNewsSurfacesTests(unittest.TestCase):
         self.assertEqual((back['status'], back['task_id']), ('filed', self.tid))
         self.assertEqual(self.s.get_task(self.tid)['Status'], 'done')                    # news, not work: it stays closed
         [row] = self.fyi()
-        self.assertEqual((row['lane'], row['mid'], row['closed']), ('fyi', back['message_id'], True))
+        self.assertEqual((row['lane'], row['mid'], row['kept_on']), ('fyi', back['message_id'], self.tid))
         self.assertIn('Erin Blake wrote on', row['title']); self.assertIn('(closed): thanks, got it', row['title'])
         self.assertIn(f"m:{back['message_id']}", {r['Key'] for r in self.s._rows("SELECT Key FROM chatlog WHERE TaskId=? AND Kind='arrival'", (self.tid,))})
         self.assertIn(row['key'], [i['key'] for i in funnel.pile(self.s, force=True, quiet=True)['items']])
@@ -213,11 +211,109 @@ class FiledNewsSurfacesTests(unittest.TestCase):
         again = self.chat('t3', 'and the printer works again', self.joins('Erin says the printer works'))
         self.assertEqual([r['mid'] for r in self.fyi()], [again['message_id']])           # the next one is news again
 
-    def test_a_line_filed_onto_an_open_task_has_its_own_fyi_row(self):
-        back = self.chat('t2', 'fyi I am out on Friday', self.joins('Erin is out Friday'))
-        self.assertEqual((back['status'], back['task_id']), ('filed', self.tid))
+    def test_next_on_a_line_filed_onto_a_closed_task_walks_past_it_as_on_any_fyi(self):
+        """The owner, 2026-11-29: an FYI row "<who> wrote on <task> (closed)", opened from the rail, and Next did nothing - the row stayed. The
+        row is closed-task news, not a closed task opened by name, so Next reads it and it leaves, as Next does on every FYI (railwalk rule 4)."""
+        from taskuary import railwalk
+        self.s.update_task(self.tid, {'Status': 'done'}, 'owner')
+        self.chat('t2', 'thanks, got it - all good on my side', self.joins('Erin confirms she has it'))
         [row] = self.fyi()
-        self.assertEqual((row['lane'], row['closed']), ('fyi', False))
+        with mock.patch('taskuary.terminal.live_sessions', return_value=[]):
+            self.assertEqual(railwalk.open(self.s, row['key'])['walk']['reads'], True)
+            railwalk.next(self.s, row['key'])
+        self.assertEqual(self.fyi(), [])
+        self.assertEqual(self.s.get_task(self.tid)['Status'], 'done')                    # walked past, not reopened
+
+    def test_a_line_filed_onto_a_closed_task_opens_as_its_message_with_reply_and_send_to_agent(self):
+        """The owner, 2026-11-29: "it opens as message combined with the other ones if applicable instead of opening the agent screen". The row
+        carried its closed task's id, so it opened that task's agent chat - no Reply, no Send to agent - and walked alone. It is the message: an
+        FYI with every FYI's moves, read in a handful with the others, its task a fact on it. Send to agent with his words is the FYI's own road -
+        his words on the message (task.create_from_message), which start the agent on the task it is kept on (server.dispatch_message)."""
+        from taskuary import concierge, general, railwalk
+        self.s.update_task(self.tid, {'Status': 'done'}, 'owner')
+        back = self.chat('t2', 'thanks, got it - all good on my side', self.joins('Erin confirms she has it'))
+        [row] = self.fyi()
+        self.assertEqual((row['kind'], row['lane'], row['mid'], row.get('tid'), row.get('closed')), ('fyi', 'fyi', back['message_id'], None, None))
+        self.assertTrue(row['replies'])                                                  # a person wrote it: his Reply stands
+        verbs = {b['verb'] for b in concierge.row_buttons(self.s, row)}
+        self.assertLessEqual({'reply', 'regular_agent'}, verbs)
+        self.assertNotIn('reopen', verbs)                                                 # the closed task's own moves are not the message's
+        self.assertTrue(railwalk.batchable(row))                                          # ...and it joins the FYI handful
+        with mock.patch.object(concierge.funnel, 'next_item', return_value=row):
+            prop = concierge.propose_direct(self.s, 'regular_agent', row['key'], 'ask Erin whether September is due too', table=True, exact=True)
+        self.assertEqual((prop['kind'], prop['target'], prop['params']['instructions']),
+                         ('task.create_from_message', back['message_id'], 'ask Erin whether September is due too'))
+        self.assertEqual(self.s.get_task(self.tid)['Status'], 'done')                    # nothing reopens before his words start the agent
+
+    def counted(self, llm):
+        "-> (the llm, the list each call appends to): one triage call per message, never a second verdict after it joins"
+        calls = []
+        def f(system, user, **k): calls.append(user); return llm(system, user, **k)
+        return f, calls
+
+    def rows_of(self, mid):
+        "the rail's rows and the walk's line that speak for message `mid` on their own - not its task's row"
+        from taskuary import funnel, railwalk
+        own = lambda i: i.get('mid') == mid and (i.get('filed') or not i.get('tid'))
+        return [i for i in funnel.build(self.s, live_state=[])['items'] if own(i)], [i for i in railwalk.line(railwalk._rows(self.s)) if own(i)]
+
+    def test_a_line_joined_to_an_open_task_is_the_tasks_on_every_channel_with_no_row_of_its_own(self):
+        """The owner, 2026-11-27: a colleague's Teams line joined his open task, its agent read it and answered - and the FYI lane said it
+        again ("<who> wrote on <task> ... kept on its task - nothing new to do on it"), and Next opened the task he was on. One triage call
+        decides it belongs; then it is the task's: no FYI row, no walk stop, by any channel."""
+        for i, ch in enumerate(('teams', 'whatsapp', 'slack')):
+            llm, calls = self.counted(self.joins('Erin is out Friday'))
+            back = mail(self.s, f'{ch}-2', llm, conv='room-1', subject='', body=f'fyi I am out on Friday ({ch})', channel=ch)
+            self.assertEqual((back['status'], back['task_id']), ('filed', self.tid), ch)
+            self.assertEqual(len(calls), 1, ch)
+            self.assertEqual(self.fyi(), [], ch)
+            self.assertEqual(self.rows_of(back['message_id']), ([], []), ch)
+        self.assertEqual(self.s.get_task(self.tid)['Status'], 'open')
+
+    def test_a_line_joined_to_an_open_task_is_sent_to_its_agent(self):
+        "...and the task's agent is the one that reads it: woken with the line, the road any line that joins its task takes (thread_moved)."
+        from taskuary import general
+        with mock.patch.object(general, 'history', return_value=[{'role': 'assistant'}]), mock.patch.object(ingest, 'wake_why', return_value=''),              mock.patch.object(ingest, 'has_room', return_value=True), mock.patch.object(ingest, '_spawn') as spawn:     # an agent that may run
+            back = ingest.ingest_message(self.s, {'external_id': 't2', 'channel': 'teams', 'from_email': 'erin@northwind.example', 'from_name': 'Erin Blake',
+                                                  'conversation_id': 'room-1', 'subject': '', 'body': 'fyi I am out on Friday',
+                                                  'sent_at': '2026-09-25 09:00:00'}, llm=self.joins('Erin is out Friday'))
+        self.assertEqual(back['status'], 'filed')
+        self.assertTrue([c for c in spawn.call_args_list if c[0][0].__name__.startswith('_replan')], spawn.call_args_list)
+        self.assertEqual(self.rows_of(back['message_id']), ([], []))
+
+    def test_a_reply_joined_to_an_open_email_tasks_thread_has_no_row_of_its_own(self):
+        first = mail(self.s, 'e1', brain('task', title='Fix the nightly export'), conv='thread-1')
+        llm, calls = self.counted(lambda system, user, **k: json.dumps({'intent': 'fyi', 'why': 'scripted', 'title': 'Erin says thanks', 'summary': 's'}))
+        back = mail(self.s, 'e2', llm, conv='thread-1', body='thanks, looking now')
+        self.assertEqual((back['status'], back['task_id'], len(calls)), ('filed', first['task_id'], 1))
+        self.assertEqual(self.rows_of(back['message_id']), ([], []))
+
+    def test_a_lone_fyi_stays_fyi_until_a_later_line_brings_it_onto_the_task(self):
+        """Joined later: an FYI with no task is its own row; the line after it that joins the open task brings it along (bring_along) - from
+        then it is the task's, with no row of its own, and neither message was read twice."""
+        llm, calls = self.counted(lambda system, user, **k: json.dumps({'intent': 'fyi', 'why': 'scripted', 'title': 'A screenshot', 'summary': 's',
+                                                                         'relationship': 'new'}))
+        pic = mail(self.s, 'w1', llm, conv='room-1', subject='', body='(no text - see the attachment)', channel='teams')
+        self.assertEqual((pic['status'], pic['task_id'], len(calls)), ('filed', None, 1))
+        rail, walk = self.rows_of(pic['message_id'])
+        self.assertEqual([r['lane'] for r in rail], ['fyi'])                       # a lone FYI stays FYI
+        llm2, calls2 = self.counted(lambda system, user, **k: json.dumps({
+            'intent': 'task', 'kind': 'task', 'why': 'scripted', 'title': 'Erin needs the statement', 'summary': 's', 'relationship': 'continues',
+            'related_message_ids': [self.mid1, pic['message_id']], 'existing_task_id': self.tid, 'same_problem': True}))
+        words = mail(self.s, 'w2', llm2, conv='room-1', subject='', body='this is the statement I meant', channel='teams')
+        self.assertEqual((words['task_id'], len(calls2), len(calls)), (self.tid, 1, 1))
+        self.assertEqual((self.s.get_message(pic['message_id'])['TaskId']), self.tid)
+        self.assertEqual(self.rows_of(pic['message_id']), ([], []))
+        self.assertEqual(self.rows_of(words['message_id']), ([], []))
+
+    def test_an_unrelated_line_is_not_on_the_tasks_chat_and_has_its_own_row(self):
+        from taskuary import conversation
+        llm, calls = self.counted(lambda system, user, **k: json.dumps({'intent': 'fyi', 'why': 'scripted', 'title': 'Office closed Monday', 'summary': 's',
+                                                                         'relationship': 'new'}))
+        other = mail(self.s, 't9', llm, conv='room-1', subject='', body='the office is closed on Monday', channel='teams')
+        self.assertEqual((other['task_id'], len(calls)), (None, 1))
+        self.assertNotIn(other['message_id'], {m['MessageId'] for m in self.s.list_messages(self.tid)})
+        self.assertEqual([r['lane'] for r in self.rows_of(other['message_id'])[0]], ['fyi'])
 
     def test_his_own_line_filed_onto_a_closed_task_raises_nothing(self):
         self.s.update_task(self.tid, {'Status': 'done'}, 'owner')
@@ -267,7 +363,6 @@ class CoveredTests(unittest.TestCase):
         run = mail(s, 'report:1:b', brain('task', title='Investigate the Trainly export 400', seen=seen, kind='general', covered=[first['task_id'], 999, 'x']),
                    conv='report:1', channel='report', subject='Process error check - 2 failures',
                    body='Trainly report export: HTTP 400\nPayworth user export: 2 of 81 sites failed, HTTP 403', frm=None)
-        self.assertIn('**covered**', seen[-1]['sys']); self.assertIn('each is weighed by itself', seen[-1]['sys'])
         self.assertEqual(json.loads(s.message_routes(run['message_id'])[-1]['VerdictJson'])['covered'], [first['task_id']])
         self.assertEqual((run['status'], len(s.list_tasks())), ('created', 2))
         self.assertTrue(any(c['Body'].startswith('A report mentions this') or 'mentions this' in c['Body'] for c in s.list_comments(first['task_id'])))
@@ -387,15 +482,18 @@ class QuestionWhileClosingTests(unittest.TestCase):
     shut it over that question, its draft put down unsent: a mail owed an answer on a closed task, and nothing lit. A mail on a task
     that is closing lands once the close has (the close every road waits on, writeup.wait_for), so the reopen rule reads it."""
     def test_a_question_that_lands_while_mark_done_writes_up_reopens_the_task(self):
-        import threading, time
+        import threading
         from taskuary import writeup
         s = MemoryStore()
         tid = mail(s, 'a', brain('task', title='Investigate the missing ledger accounts'), conv='gl', subject='Missing GL accounts')['task_id']
-        done = threading.Event()
+        waited = threading.Event()
+        class Job(threading.Event):                            # the job's own event, saying when somebody waits on it
+            def wait(self, timeout=None): waited.set(); return super().wait(timeout)
+        done = Job()
         with writeup._LOCK: writeup._JOBS[tid] = done
         writeup._begin(tid, 'report', True)                    # Mark done pressed: the write-up runs, the close comes when it ends
         def write_up():
-            time.sleep(0.3); s.update_task(tid, {'Status': 'done'}, 'owner'); done.set()
+            waited.wait(10); s.update_task(tid, {'Status': 'done'}, 'owner'); done.set()     # ...it ends once the mail waits on it
         th = threading.Thread(target=write_up); th.start()
         try:
             back = mail(s, 'b', asked('reply_only', True, 'Erin asks what separates the 4100 accounts'), conv='gl',

@@ -8,7 +8,7 @@ import { noun, placeName } from "./words.js";
 import { BORDER, DIM, ROLES, card, mono } from "./theme.jsx";
 import { Crumb, TaskuaryMark } from "./ui.jsx";
 import { UndoLine, removeNow } from "./Removed.jsx";
-import { useCliInstall, InstallLine, UpdateLine, ConnectorLine } from "./cliInstall.jsx";
+import { useCliInstall, InstallLine, UpdateLine, ConnectorLine, recipeOf } from "./cliInstall.jsx";
 import { connectionPayload } from "./cliCard.js";
 import { t } from "./i18n.js";
 import { useLocale } from "./LocaleProvider.jsx";
@@ -37,10 +37,21 @@ export const CliConnectionsPage = ({ onBack }) => {
     try { await removeNow(() => api.delete(`/api/cli/connections/${encodeURIComponent(cli.name)}?detach=1`), "cli", cli.label || cli.name, "Disconnected"); await load(); }
     catch (e) { setErr(failure(e)); }
   };
-  const { install, update, connector, busy, note, pane: installPane, setPane: setInstallPane } = useCliInstall({ terminal: true });
+  const { install, update, connector, busy, note, noteFor, pane: installPane, setPane: setInstallPane } = useCliInstall({ terminal: true });
+  // ...an install's progress and result said on the card it was pressed on (the owner, 2026-12-01: "you go to card to try to reinstall")
+  const onCard = (cli) => !!note && !!noteFor && noteFor === recipeOf(cli);
   const installerRef = useRef(null);
   useEffect(() => { if (installPane) installerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); }, [installPane]);
   const { openSetup, opening, pane, note: setupNote } = useCliSetup();
+  // THE WALL AROUND THE AGENTS, one line and its press (sandboxsetup.card; docs/plans/agent-sandbox.md): why it is not up yet with Set up
+  // (every agent start waits for it), walled in once it is - and which MCP servers of his may not work
+  const [wall, setWall] = useState(null), [walling, setWalling] = useState(false);
+  useEffect(() => { api.get("/api/cli/wall").then(({ data }) => setWall(data)).catch(() => {}); }, []);
+  const setUpWall = async () => {
+    setWalling(true);
+    try { const { data } = await api.post("/api/cli/setup/wall"); setWall(data); }
+    catch (e) { setWall((w) => ({ ...w, error: failure(e) })); } finally { setWalling(false); }
+  };
   const load = useCallback(async () => {
     try { const { data } = await api.get("/api/cli/connections"); setClis(data.data || []); setErr(""); }
     catch (e) { setErr(e?.response?.status === 404 ? { source: "Restart Taskuary to load the updated CLI connections configuration." } : failure(e)); }
@@ -98,6 +109,10 @@ export const CliConnectionsPage = ({ onBack }) => {
       <Typography variant="body2" sx={{ color: DIM, flex: 1 }}>Configure each CLI once. Its command and arguments are shared by every agent that runs on it.</Typography>
       <Button variant="contained" startIcon={<AddIcon />} onClick={() => setDraft({ ...BLANK_CONNECTION })}>Add CLI connection</Button>
     </Box>
+    {wall && <Box data-tq-wall="" sx={{ display: "flex", gap: 1, alignItems: "center", mb: 1 }}>
+      <Typography variant="body2" sx={{ color: wall.error ? "error.main" : DIM, flex: 1 }}>{wall.error ? `${wall.line} - ${wall.error}` : wall.line}</Typography>
+      {wall.press && <Button size="small" variant="outlined" disabled={walling} onClick={setUpWall}>{walling ? "Setting up…" : wall.press}</Button>}
+    </Box>}
     {err && !draft && <Alert severity="error" sx={{ mb: 2 }}>{err}</Alert>}
     <UndoLine kinds={["cli"]} onRestored={load} />
     {!clis && !err && <CircularProgress size={22} />}
@@ -130,11 +145,12 @@ export const CliConnectionsPage = ({ onBack }) => {
           {cli.configured && <Button size="small" color="error" onClick={() => disconnect(cli)}>{t("Disconnect")}</Button>}
         </Box>
         <ConnectorLine cli={cli} busy={busy} onInstall={async () => { if (await connector(cli)) await load(); }} />
+        {onCard(cli) && <Alert data-tq-install-note="" severity={note.bad ? "error" : "success"} sx={{ mt: 1 }}>{note.text}</Alert>}
         {tests[cli.name] && !tests[cli.name].busy && <Alert severity={tests[cli.name].ok ? "success" : "error"} sx={{ mt: 1 }}>{tests[cli.name].ok ? tests[cli.name].result || t("Connection works") : errorText(tests[cli.name].error)}</Alert>}
       </Box>)}
     </Box>
     {(behind || []).map((l) => <Typography key={l} variant="caption" data-tool-update="" sx={{ color: DIM, display: "block", mt: 1.5 }}>{l}</Typography>)}
-    {[note, setupNote].filter(Boolean).map((message, i) => <Alert key={i} severity={message.bad ? "error" : "success"} sx={{ mt: 2 }}>{message.text}</Alert>)}
+    {[(clis || []).some(onCard) ? null : note, setupNote].filter(Boolean).map((message, i) => <Alert key={i} severity={message.bad ? "error" : "success"} sx={{ mt: 2 }}>{message.text}</Alert>)}
     {installPane && <Box ref={installerRef} sx={{ mt: 2, ...card, p: 2 }}>
       <Box sx={{ display: "flex", alignItems: "center", mb: 1 }}>
         <Typography sx={{ flex: 1, fontWeight: 600 }}>{installPane.verb === "connector" ? t("Agent connector for {name} — terminal", { name: installPane.name }) : installPane.verb === "update" ? t("Update {name} — terminal", { name: installPane.name }) : t("Install {name} — terminal", { name: installPane.name })}</Typography>

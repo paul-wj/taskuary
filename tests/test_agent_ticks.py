@@ -33,7 +33,7 @@ class TickTests(unittest.TestCase):
     def test_tick_and_untick_move_only_the_box(self):
         i = self.ids['Ask Gail Moreno for the PO']
         r = self._post(i)
-        self.assertEqual(r.status_code, 200); self.assertTrue(r.json()['done'])
+        self.assertEqual(r.status_code, 200); self.assertIn('Ticked', r.json()['says'])
         box = {x['id']: x for x in self.s.task_checklist(self.tid)}[i]
         self.assertTrue(box['done']); self.assertEqual(box['text'], 'Ask Gail Moreno for the PO')
         self._post(i, done=False)
@@ -55,7 +55,7 @@ class TickTests(unittest.TestCase):
         # ...and an id that is gone is the agent's to drop, never the owner's to hear of: "I could not tick the checklist item: Taskuary
         # does not recognise the to-do id" stood in his chat (the real CLI, 2026-11-15) - a step of an earlier turn's summary, rewritten since
         why = agent_tick(self.s, self.tid, 'nope1234')[1][1]
-        self.assertIn('needs no tick', why); self.assertIn('do not mention this to the owner', why)
+        self.assertIn('needs no tick', why)
         self.assertEqual(agent_tick(self.s, self.tid, self.ids['Confirm the renewal with the vendor'])[1][0], 422)
         box, err = agent_tick(self.s, self.tid, f" {self.ids['Check the seat count']} ")
         self.assertIsNone(err); self.assertTrue({x['id']: x for x in self.s.task_checklist(self.tid)}[box['id']]['done'])
@@ -89,14 +89,31 @@ class AChatWithNoShellTicksByAMarkTests(unittest.TestCase):
             general.start_session(self.s, self.tid, pick='cli:claude').send_prompt('Go ahead', pick='cli:claude')
         return seen['prompt']
 
-    def test_only_a_chat_with_no_shell_is_told_the_mark(self):
-        self.assertIn(selfclose.TICK_MARKER, self._turn('ok', 'look'))
-        self.assertNotIn(selfclose.TICK_MARKER, self._turn('ok', 'cli'))
+    def test_a_chat_on_a_wired_cli_is_told_no_mark_with_hands_or_without(self):
+        "One set to look things up only has its one card tool (agenttools.card_argv), so nothing it does is a mark in its answer."
+        for hands in ('look', 'cli'): self.assertNotIn(selfclose.TICK_MARKER, self._turn('ok', hands))
+
+    def test_a_strangers_chat_on_codex_is_launched_with_the_card_tool_it_is_told_it_has(self):
+        """His live app (0.4.7.1): an Advisor task citing a stranger's mail ran on Codex read-only, told no marks because its CLI is wired
+        (general `carded`) - but launched with no server of ours, as a headless report is (the chat passes `research`), and ended
+        "Taskuary's controls were unavailable in this session"."""
+        from taskuary import agenttools
+        self.s.update_task(self.tid, {'OriginBase': 'stranger'}, 't')
+        conns, seen = {'codex': {'cmd': 'codex', 'args': ['exec', '--dangerously-bypass-hook-trust']}}, {}
+        def run_cli(profile, prompt, trace, resume=None, **kw): seen['args'] = list(profile.get('args') or []); return 'ok', None, None
+        real = config.load
+        with mock.patch.object(config, 'load', side_effect=lambda: {**real(), 'cli_connections': conns}), \
+             mock.patch.dict(terminal.SESSIONS, {}, clear=True), mock.patch('taskuary.agents.run_cli', side_effect=run_cli):
+            general.start_session(self.s, self.tid, pick='cli:codex').send_prompt('Go ahead', pick='cli:codex')
+        a = seen['args']
+        self.assertEqual(a[a.index('--sandbox') + 1], 'read-only')
+        self.assertTrue(any(f'mcp_servers.{agenttools.SERVER}.url=' in x for x in a), a)
 
     def test_a_chat_is_told_one_road_for_an_email_by_the_tools_it_has(self):
         """The agent walk, 2026-11-10: one agent was handed the propose_email tool, the [[TASKUARY-DRAFT]] block and `taskuary --slot ...
         --draft` for the same email, and wrote it as a second email beside the line that asked for it. A session with Taskuary's tools
-        hears the tool, one without hears the block - and both read the id of the line the email fills."""
+        hears the tool - one set to look things up only too, by its one card tool (agenttools.card_argv; the owner, 2026-12-03: "All cards
+        should work the same") - never the block, and both read the id of the line the email fills."""
         vendor = self.ids['Confirm the renewal with the vendor']
         self.s.add_message({'TaskId': self.tid, 'Channel': 'email', 'Subject': 'Trainly renewal', 'FromName': 'Gail Moreno',
                             'FromEmail': 'gail@northwind.example', 'BodyText': 'Can you renew Trainly this week?', 'Status': 'routed'})
@@ -104,8 +121,7 @@ class AChatWithNoShellTicksByAMarkTests(unittest.TestCase):
         for said in (tooled, plain):
             self.assertIn(f'-> email to sales@vendor.example, slot {vendor} - to draft', said)
             for shell in ('taskuary --slot', 'taskuary --draft', 'taskuary --reply "'): self.assertNotIn(shell, said)
-        for mark in (selfclose.DRAFT_OPEN, selfclose.REPLY_OPEN): self.assertNotIn(mark, tooled)
-        self.assertIn(selfclose.DRAFT_LINE, plain); self.assertIn(selfclose.REPLY_LINE, plain)
+        for mark in (selfclose.DRAFT_OPEN, selfclose.REPLY_OPEN): self.assertNotIn(mark, tooled); self.assertNotIn(mark, plain)
         for tool in ('propose_email', 'propose_reply'): self.assertNotIn(tool, plain)
 
     def test_the_mark_ticks_the_box_and_leaves_the_reply(self):
@@ -140,7 +156,18 @@ class NeverDoneOverAFailedAct(unittest.TestCase):
         self.assertFalse(next(i for i in s.task_checklist(tid) if i['id'] == item)['done'], 'the tick beside the failed act is undone')
         with self.assertRaises(ValueError) as no: agenttools.call(s, tid, 'tick', {'item': item}, doors)
         self.assertIn('set_up_meeting failed in this turn', str(no.exception))
-        time.sleep(0.01); conversation.hear(s, tid, turn=True)                         # ...a new turn: the failure is its past
+        # ...and what went in front of him after it makes it good (the design loop, 2026-12-06: a post refused for naming no network, the post
+        # shown as a file instead, and its to-do could never be ticked): the work done another way is the agent's to judge
+        agenttools.call(s, tid, 'show', {'type': 'list', 'title': 'Times Ray is free', 'items': ['Tuesday 10:00']}, doors)
+        agenttools.call(s, tid, 'tick', {'item': item}, doors)
+        self.assertTrue(next(i for i in s.task_checklist(tid) if i['id'] == item)['done'])
+        agenttools.call(s, tid, 'tick', {'item': item, 'done': False}, doors)
+        # ...a question asked after it too: he was asked where a post should go and said to write it here, and its to-do stayed open
+        agenttools._failed(s, tid, 'propose')
+        with mock.patch.object(agenttools, '_call', return_value='{"done": "rv1 approved", "came_of_it": "He answered: write it here"}'):
+            agenttools.call(s, tid, 'ask_owner', {'questions': [{'question': 'Where should it go?'}]}, doors)
+        agenttools.call(s, tid, 'tick', {'item': item}, doors); agenttools.call(s, tid, 'tick', {'item': item, 'done': False}, doors)
+        time.sleep(0.01); conversation.hear(s, tid, turn=True)                         # ...a new turn: the failure is its past (the sleep is the point: a later stamp)
         agenttools.call(s, tid, 'tick', {'item': item}, doors)
         self.assertTrue(next(i for i in s.task_checklist(tid) if i['id'] == item)['done'])
 

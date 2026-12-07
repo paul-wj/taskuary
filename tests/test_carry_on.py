@@ -69,6 +69,35 @@ class CarryOnTests(unittest.TestCase):
         self.assertTrue(any(a['Action'] == 'auto_continue' for a in s._rows('SELECT * FROM audit WHERE EntityId=?', (str(tid),))))
         self.assertIn(tid, general.OPENING); general.OPENING.discard(tid)
 
+    def test_new_mail_under_the_agents_standing_question_wakes_nobody(self):
+        """Walk 28 (J1): the agent asked him where to pull the numbers from, and two mails on the thread each woke it, to write "I am still
+        waiting on your answer to the question card" under its own card. The question holds the turn (locked rule 4): the mail lands, is drawn,
+        and the turn his answer starts hears it."""
+        from taskuary import workerstate as ws
+        s = store(); tid = finished_task(s)
+        s.update_task(tid, {'Status': 'open'}, 't'); s._exec("UPDATE comment SET CreatedAt='2000-01-01 00:00:00'")
+        ws.record(s, tid, 'sid1', 'turn_end', text='One thing first.', source='api')
+        ws.record(s, tid, 'sid1', 'input_needed', text='Where should I pull the Q4 numbers from?', source='api')
+        out, spawned = ingested(s, mail(**AGAIN))
+        self.assertEqual((out['task_id'], spawned), (tid, []), 'kept on the task, nobody woken')
+        self.assertFalse(any(a['Action'] == 'auto_continue' for a in s._rows('SELECT * FROM audit WHERE EntityId=?', (str(tid),))))
+        self.assertIn(AGAIN['body'], continuity.news_block(s, tid), 'the turn his answer starts hears it')
+
+    def test_a_reply_filed_as_an_fyi_under_the_agents_standing_question_wakes_nobody_either(self):
+        """Walk 31 (J1): the agent asked him where the numbers come from; a colleague's "shout if you need the invoices" on the thread was filed
+        onto the task as an FYI, woke the agent by the filed road (thread_moved), and it wrote under its own waiting question. Every road a line
+        wakes an agent by holds while the question stands."""
+        from taskuary import workerstate as ws
+        s = store(); tid = finished_task(s)
+        s.update_task(tid, {'Status': 'open'}, 't'); s._exec("UPDATE comment SET CreatedAt='2000-01-01 00:00:00'")
+        ws.record(s, tid, 'sid1', 'turn_end', text='One thing first.', source='api')
+        ws.record(s, tid, 'sid1', 'input_needed', text='Where should the Q4 numbers come from?', source='api')
+        fyi = dict(external_id='x3', from_email='gail@northwind.example', from_name='Gail Moreno', sent_at='2026-10-28 10:05',
+                   body='Erin - I can add the software line from my side. Alex, shout if you need the October invoices.')
+        out, spawned = ingested(s, mail(**fyi), intent='fyi')
+        self.assertEqual((out['status'], out['task_id'], spawned), ('filed', tid, []), 'kept on the task, nobody woken')
+        self.assertIn(fyi['body'], continuity.news_block(s, tid), 'the turn his answer starts hears it')
+
     def test_a_reason_is_matched_by_its_code_so_its_words_can_change(self):
         # the roads that keep quiet compared the sentences themselves, in four lists over four files: one reworded sentence and a
         # switched-off line would have been said as "No agent started", a first agent never started. One table, matched by code
@@ -417,7 +446,7 @@ class FiledLineJoinsTheWorkTests(unittest.TestCase):
         from datetime import datetime
         from taskuary import processing_unread as pu
         s = store(); tid = finished_task(s); s.set_setting(pu.FILED_SINCE, '2026-01-01 00:00:00', 't')
-        news = lambda: [(c['tid'], c['mid']) for c in pu.filed_news(s, datetime.now())]
+        news = lambda: [(c['kept_on'], c['mid']) for c in pu.filed_news(s, datetime.now())]
         pic, _ = arrived(s, mail(**PICTURE), 'fyi')
         self.assertEqual(news(), [(tid, pic['message_id'])])                 # news on a task that stays closed: its own row, until work comes
         self.assertEqual(s.get_task(tid)['Status'], 'done')
@@ -445,8 +474,8 @@ def test_two_mails_of_one_poll_are_typed_into_a_coding_session_in_the_order_they
     try:
         with mock.patch.dict(terminal.SESSIONS, {'s-live': live}), mock.patch.object(ingest, '_said_coding', said), \
              mock.patch('taskuary.waitroom._screen', return_value=''):
-            ingest._spawn(ingest._pass_coding, s, tid, {'body': 'The first mail.', 'message_id': 11}); time.sleep(0.3)
-            ingest._spawn(ingest._pass_coding, s, tid, {'body': 'The second mail.', 'message_id': 12}); time.sleep(0.3)
+            ingest._spawn(ingest._pass_coding, s, tid, {'body': 'The first mail.', 'message_id': 11}); time.sleep(0.3)      # the sleep is the point: the two passes' beats are staggered
+            ingest._spawn(ingest._pass_coding, s, tid, {'body': 'The second mail.', 'message_id': 12}); time.sleep(0.3)     # the sleep is the point: ...so the second's beat comes first
             general.OPENING.discard(tid)               # the session is up: the second pass's beat comes round first
             assert done.wait(5)
     finally: general.OPENING.discard(tid)

@@ -35,9 +35,9 @@ bar as the Advisor's own kinds (ideagrade.quiet_kinds)."""
 import json, re, threading
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
-from pathlib import Path
 from loguru import logger
 from . import aiusage
+from . import shipped
 
 # WHAT IT LOOKS FOR IS HIS FILE (the owner, 2026-11-24): the goals - the families and what each means, the bar, 2-3 a day, never invented,
 # never repeated, new angles welcome, how a person is spoken of - are ADVISOR.md (templates/advisor.md), read at every run (goals) by this
@@ -50,10 +50,11 @@ EVERY_DAYS, RETRY_H = 1, 6           # a day between passes (setting lookout_eve
 # FOUR, NOT TWO (the owner, 2026-11-05: "where is the advisor ideas about your pain points ... don't see any in my advisor today"): two
 # proposals a day, both held by the check, left the Advisor empty for days. MORNING_H: the day's pass runs from the morning, not 24 hours
 # after the last one - it had drifted to 5:53 PM
-# 2-3 A DAY (the owner, 2026-11-23: "need 2-3 really good ideas about different parts of your job almost every day"): up to MAX_RAISE land a
-# pass, the morning's and the afternoon look's (`look`, when something moved since) - never more than MAX_OPEN waiting on the rail
+# 2-3 A DAY (the owner, 2026-11-23: "need 2-3 really good ideas about different parts of your job almost every day"): PER_DAY in a calendar
+# day across every road that raises one - the morning pass, the afternoon look, the twice-a-day post (room_today) - never more than MAX_OPEN
+# waiting on the rail. It was 3 a pass with 6 waiting, and the post's own on top: he saw "a bunch" at once (his live app, 2026-11-29)
 # STEPS: the run's turns - reads, then its ideas; CALLS: those, and a re-ask or two of an answer that was not JSON
-DAYS, MAX_IDEAS, MAX_RAISE, MAX_OPEN, STEPS, CALLS, MORNING_H = 30, 5, 3, 6, 3, 5, 7
+DAYS, MAX_IDEAS, PER_DAY, MAX_OPEN, STEPS, CALLS, MORNING_H = 30, 5, 3, 3, 3, 5, 7
 GROUPS, OWN_GROUPS, PEOPLE, WEEKS = 30, 12, 10, 6
 TASKS_SHOWN, GIST, WINDOW_CHARS = 15, 120, 64000
 PROPOSE_TOKENS = 2600
@@ -99,32 +100,17 @@ READS = {'search_mail': 'search_mail {q, sent, days}: messages in and out whose 
                     'from one sender (a failure, a complaint, a question), the threads that drag (default 60 days)',
          'memory': "memory {q}: the lines of the owner's memory and JOB.md that hold any word of q",
          'mailbox': "mailbox {name, q, sent, days}: the connected mailbox itself, asked directly - mail Taskuary never stored (sent outside "
-                    "its sync, older than its first sync): name is the other side (an address or a name), q words in the subject, sent true "
+                    "its sync, older than its first sync): name is the other side (an address or a name), q words in it, sent true "
                     "for the Sent folder, false for the Inbox, null both; days back (default 30). Cite it as mailbox"}
 READ_CHARS, READS_PER_STEP, HITS = 10000, 4, 12
 SPEND_DAYS, SPEND_ROWS, SPEND_EACH, TWICE_DAYS, REPEAT_DAYS, REPEAT_MIN, REPEAT_ROWS, DRAG_N, DRAG_DAYS = 90, 20, 6, 10, 60, 3, 8, 4, 10
 # what a stake may multiply by beyond what it read: the calendar's own numbers, and a percent
 CONVERT = {'12', '52', '4', '7', '30', '365', '24', '60', '100'}
 
-MECHANICS = (
-    f"You may raise at most three ideas a run, each in one of these families: {', '.join(FAMILIES)}.\n"
-    f"LOOK BEFORE YOU PROPOSE. You may read further first, up to {READS_PER_STEP} reads a turn and {MAX_READS} in all - only reading, nothing moves:\n"
-    + '\n'.join(f"- {v}" for v in READS.values()) +
-    "\nEVIDENCE IS CHECKED WORD FOR WORD. Each idea quotes what it rests on: quotes (at least one) are {ref, quote} - an id you were shown or "
-    "read (msg12, att3, task7, memory, mailbox) and words copied exactly from what you saw of it. Every number in the title, evidence, why or "
-    "pitch must be in what you quote from, a count you claim in counts ({search, sent, days, n} - a search_mail you made, and its count), the "
-    "days since a cited message, or your stake's result.\n"
-    "THE STAKE is what it saves or costs, as arithmetic on numbers you read: {expr: \"1600 * 12\", unit: \"$ a year\" or \"hours a month\", "
-    "assume: [{n, what}]} - a figure you estimate (the minutes a task takes) goes in assume, said as yours; the code works it out and shows "
-    "it. A money idea always has one; any other when the evidence allows, else expr \"\". An idea whose quote, number or stake does not hold is dropped.\n"
-    "Each idea: family, title (one line to the owner, under 100 characters), evidence (what was seen, with the counts and dates, in plain "
-    "words - no ids), quotes, counts ([] when none), stake, why (one sentence: why it matters, at what scale), next_step (concrete enough "
-    "for an agent to start: a draft, a query, a fix to build), pitch (one sentence the owner could say to their boss).\n"
-    'Answer JSON only: {"reads": [{"tool": "search_mail", "q": "...", "sent": null, "days": null, "id": null, "name": null}], "ideas": []} '
-    'to read more, or {"reads": [], "ideas": [{"family": "...", "title": "...", "evidence": "...", "quotes": [{"ref": "msg1", "quote": "..."}], '
-    '"counts": [], "stake": {"expr": "", "unit": "", "assume": []}, "why": "...", "next_step": "...", "pitch": "..."}]} when done.')
+MECHANICS = shipped.prompt('lookout', families=', '.join(FAMILIES), reads_per_step=READS_PER_STEP, max_reads=MAX_READS,
+                           reads='\n'.join(f'- {v}' for v in READS.values()))
 _COMMENT = re.compile(r'<!--.*?-->', re.S)
-GOALS = _COMMENT.sub('', (Path(__file__).parent / 'templates' / f'{ADVISOR_DOC}.md').read_text(encoding='utf-8')).strip()
+GOALS = _COMMENT.sub('', shipped.text(ADVISOR_DOC)).strip()
 
 
 def goals(store=None) -> str:
@@ -141,7 +127,8 @@ _OBJ = lambda need, props: {'type': 'object', 'additionalProperties': False, 're
 WANT = {'name': 'lookout', 'schema': _OBJ(['reads', 'ideas'], {
     'reads': {'type': 'array', 'items': _OBJ(['tool', 'q', 'sent', 'days', 'id', 'name'], {
         'tool': {'type': 'string', 'enum': list(READS)}, 'q': _N('string'), 'sent': _N('boolean'), 'days': _N('integer'), 'id': _N('string'), 'name': _N('string')})},
-    'ideas': {'type': 'array', 'items': _OBJ(['family', 'title', 'evidence', 'quotes', 'counts', 'stake', 'why', 'next_step', 'pitch'], {
+    'ideas': {'type': 'array', 'items': _OBJ(['family', 'title', 'evidence', 'quotes', 'counts', 'stake', 'why', 'next_step', 'pitch', 'about_person'], {
+        'about_person': _N('string'),
         'family': {'type': 'string', 'enum': list(FAMILIES)}, **{k: {'type': 'string'} for k in ('title', 'evidence', 'why', 'next_step', 'pitch')},
         'stake': _OBJ(['expr', 'unit', 'assume'], {'expr': {'type': 'string'}, 'unit': {'type': 'string'}, 'assume': {
             'type': 'array', 'items': _OBJ(['n', 'what'], {'n': {'type': 'number'}, 'what': {'type': 'string'}})}}),
@@ -176,6 +163,20 @@ def waiting(store) -> list:
     return [i for i in ids if i['IdeaId'] in on or i.get('Status') == 'snoozed']
 
 
+def is_advisors(key) -> bool:
+    "An idea of the Advisor's own - the look's, the post's - never what the hub found (a chase, a report failing)."
+    from .store import is_model_idea
+    return is_model_idea(key) or str(key or '').startswith('connect:')
+def raised_today(store) -> int:
+    "The Advisor's ideas raised today, on every road: new today, or an old one said again today (a post reopening it)."
+    day = _now().strftime('%Y-%m-%d')
+    rows = store._rows('SELECT Key FROM idea WHERE FirstSeen>=? OR (LastSaid>=? AND SaidCount>1)', (day, day))
+    return sum(is_advisors(r['Key']) for r in rows)
+def room_today(store) -> int:
+    "How many more Advisor ideas may be raised today - the one count every road that raises one asks."
+    return max(0, min(PER_DAY - raised_today(store), MAX_OPEN - len(waiting(store))))
+
+
 def stamp(store) -> int:
     "The newest message a pass would read - what moved since the last pass, as one number."
     return int((store._one("SELECT MAX(MessageId) m FROM message WHERE IFNULL(Channel,'') <> 'assistant'") or {}).get('m') or 0)
@@ -193,20 +194,31 @@ def why_not(store, look: bool = False) -> str:
         moved = stamp(store) > int(store.get_setting(STAMP_KEY) or 0)
         if not look: return f'ran at {last[:16]} - the day\'s pass is done; the next Advisor look runs it again when something new arrived'
         if not moved: return f'ran at {last[:16]} and nothing new has arrived since'
-    n = len(waiting(store))
-    return f'{n} ideas already wait on the rail (at most {MAX_OPEN})' if n >= MAX_OPEN else ''
+    return full(store)
+def full(store) -> str:
+    "'' while room is left today, else why not: the day's ideas are raised, or the rail holds its most."
+    if (n := len(waiting(store))) >= MAX_OPEN: return f'{n} ideas already wait on the rail (at most {MAX_OPEN})'
+    return f'{k} ideas were raised today (at most {PER_DAY} a day)' if (k := raised_today(store)) >= PER_DAY else ''
 
 
 def due(store, look: bool = False) -> bool: return not why_not(store, look)
 
 
 # ── WHAT IT READS ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# WHAT IT READS IS FIRST-HAND (2026-11-29): a report that retells his own mail and tasks (reports.RETELLS_THE_HUB) is never read as his work -
+# the mail and tasks it retells are read themselves; a report on one of his own systems is
+def _first_hand() -> str:
+    from .reports import RETELLS_THE_HUB
+    return "MessageId NOT IN (SELECT MessageId FROM report_run WHERE MessageId IS NOT NULL AND Type IN (" + ','.join(f"'{t}'" for t in RETELLS_THE_HUB) + "))"
+
+
 def _rows(store, days):
     from . import workstreams as W
     ps = W.personal(store)
     rows = store._rows("SELECT MessageId, TaskId, ConversationId, Channel, SourceName, Subject, FromName, FromEmail, RecipientsJson, Direction, "
-                       "Status, SentAt, Workstream, substr(BodyText, 1, 400) BodyText FROM message WHERE SentAt>=? AND IFNULL(Channel,'') <> 'assistant' "
-                       "ORDER BY SentAt", (_ago(days=days),))
+                       "Status, SentAt, Workstream, substr(BodyText, 1, 400) BodyText, "
+                       "(SELECT COUNT(*) FROM attachment a WHERE a.MessageId=message.MessageId) Attached FROM message WHERE SentAt>=? AND IFNULL(Channel,'') <> 'assistant' "
+                       f"AND {_first_hand()} ORDER BY SentAt", (_ago(days=days),))
     return [m for m in rows if not (m.get('Workstream') and m['Workstream'] in ps)]       # nothing personal is read, so nothing personal is raised
 
 
@@ -259,10 +271,14 @@ def tasks(store) -> tuple:
                        "COALESCE(ClosedAt, UpdatedAt, CreatedAt)>=? ORDER BY At DESC", (since,))
     live = store._rows("SELECT TaskId, Title, Kind, Status, CreatedAt, UpdatedAt FROM task WHERE Status NOT IN ('done','dropped') ORDER BY TaskId DESC LIMIT ?", (TASKS_SHOWN,))
     kinds, ids = Counter(t.get('Kind') or 'task' for t in done), {f"task{t['TaskId']}" for t in done[:TASKS_SHOWN] + live}
+    # ...AND WHICH OF THEM AN AGENT IS ON (walk 27: an idea about a task its agent was already working, within fifteen minutes) - a fact of his day
+    from .funnel import working_tids
+    try: busy = working_tids(store)
+    except Exception: busy = set()
     return ([f"Closed in the window: {len(done)} ({', '.join(f'{k} {n}' for k, n in kinds.most_common())})"]
             + [f"- task{t['TaskId']} closed {str(t['At'])[:10]}: {_one(t['Title'], 100)}" for t in done[:TASKS_SHOWN]]
             + ([f"Open now: {len(live)}"] + [f"- task{t['TaskId']} {t.get('Status')} since {str(t['CreatedAt'])[:10]}, last moved {str(t.get('UpdatedAt') or t['CreatedAt'])[:10]}: "
-                                       f"{_one(t['Title'], 100)}" for t in live] if live else [])), ids
+                                       f"{_one(t['Title'], 100)}" + (' - its agent is working on it now' if t['TaskId'] in busy else '') for t in live] if live else [])), ids
 
 
 def _verdicts(store, every: bool = False) -> dict:
@@ -310,7 +326,9 @@ def _line(m) -> str:
     "One message for the light pass: its id, day, who wrote whom, the subject and its first words."
     who = (f"the owner wrote to {', '.join(_to(m)[:3]) or 'someone'}" if (m.get('Direction') or 'in') == 'out'
            else f"from {(m.get('FromName') or m.get('FromEmail') or '?')[:40]}")
-    return f"- msg{m['MessageId']} {str(m['SentAt'])[:16]} {who} [{m.get('Channel') or 'message'}]: \"{_one(m.get('Subject'), 90)}\" - {_one(m.get('BodyText'), GIST)}"
+    # ...and WHAT CAME WITH IT (walk 27: "the quotes are missing" of a mail whose quotes were attached - the line showed its first words alone)
+    att = f" (+{n} attachment{'s' * (n > 1)})" if (n := int(m.get('Attached') or 0)) else ''
+    return f"- msg{m['MessageId']} {str(m['SentAt'])[:16]} {who} [{m.get('Channel') or 'message'}]: \"{_one(m.get('Subject'), 90)}\"{att} - {_one(m.get('BodyText'), GIST)}"
 
 
 def _to(m) -> list:
@@ -353,6 +371,7 @@ def owed(store) -> tuple:
 CONFIRM, SENT_LOOK, JUDGE = 3, 10, 3
 
 
+def _back(days: int) -> str: return (_now() - timedelta(days=days)).date().isoformat()
 def _days_since(at) -> int:
     try: return max(0, (_now() - datetime.fromisoformat(str(at)[:19])).days)
     except ValueError: return DAYS
@@ -366,7 +385,7 @@ def _thread(h: dict, conv, subject) -> bool:
 def _answered_in_box(store, who: str, at: str, conv, subject) -> bool:
     "Did `who` write on this thread after `at`, as the mailbox's Inbox has it?"
     from . import mailboxread
-    hits, _ = mailboxread.search(store, who, '', 'inbox', _days_since(at) + 1, 10)
+    hits = mailboxread.read(store, 'inbox', _back(_days_since(at) + 1), who=who, per=10)['hits']
     return any(h['at'] > str(at)[:19] and _thread(h, conv, subject) for h in hits)
 
 
@@ -383,7 +402,7 @@ def in_mailbox(store, cs: list) -> tuple:
             if _answered_in_box(store, a['who_email'], a['asked_at'], (m or {}).get('ConversationId'), (m or {}).get('Subject')): continue
             c = c | {'facts': f"{c.get('facts')} The mailbox itself shows no reply either."}
         out.append(c)
-    hits, _ = mailboxread.search(store, folder='sent', days=DAYS, limit=SENT_LOOK)
+    hits = mailboxread.read(store, 'sent', _back(DAYS), per=SENT_LOOK)['hits']
     cut, lines, judged = _ago(hours=assistant.cfg(store)['followup_h']), [], 0
     for h in hits:
         if judged >= JUDGE: break
@@ -430,16 +449,17 @@ def _every_days(ms) -> int | None: return sorted(g)[len(g) // 2] if (g := _gaps(
 def _payee(m) -> str: return _one(m.get('FromName') or (m.get('FromEmail') or '?').split('@')[-1], 40)
 
 
-def charges(store, days: int = SPEND_DAYS) -> dict:
+def charges(store, days: int = SPEND_DAYS, reader=None) -> dict:
     """{payee: [(message, amount)]} oldest first - every message to the owner that states an amount, at the largest amount it states (a
-    total is never under its parts), by who sent it. Read off the database with one filter; nothing personal, none of the Advisor's own."""
-    from . import workstreams as W
-    ps, out = W.personal(store), defaultdict(list)
+    total is never under its parts), by who sent it. Read off the database with one filter; nothing personal, none of the Advisor's own.
+    `reader`: the task whose agent reads them - mail it may not read is not counted (mailsearch.reader; red team round 7)."""
+    from . import mailsearch, workstreams as W
+    ps, out, ok = W.personal(store), defaultdict(list), mailsearch.reader(store, reader)
     like = ' OR '.join(f"(IFNULL(Subject,'') || ' ' || IFNULL(BodyText,'')) LIKE '%{c}%'" for c in ('$', '€', '£', 'USD', 'EUR', 'GBP'))
-    for m in store._rows("SELECT MessageId, Subject, FromName, FromEmail, Direction, Status, SentAt, Workstream, SourceName, Channel, "
+    for m in store._rows("SELECT MessageId, TaskId, Subject, FromName, FromEmail, Direction, Status, SentAt, Workstream, SourceName, Channel, "
                          f"substr(BodyText, 1, 3000) BodyText FROM message WHERE SentAt>=? AND IFNULL(Channel,'') <> 'assistant' AND ({like}) "
                          "ORDER BY SentAt", (_ago(days=days),)):
-        if (m.get('Direction') or 'in') == 'out' or (m.get('Workstream') and m['Workstream'] in ps): continue
+        if (m.get('Direction') or 'in') == 'out' or (m.get('Workstream') and m['Workstream'] in ps) or not ok(m): continue
         if (xs := amounts(f"{m.get('Subject') or ''} {m.get('BodyText') or ''}")): out[_payee(m)].append((m, max(xs)))
     return dict(out)
 
@@ -476,10 +496,10 @@ def _signal(cs) -> bool:
     return len(cs) > 1 and (cs[-1][1] != cs[-2][1] or bool(_twice(cs)))
 
 
-def spend(store, q: str = '', days: int = SPEND_DAYS, rows: list = None) -> list:
+def spend(store, q: str = '', days: int = SPEND_DAYS, rows: list = None, reader=None) -> list:
     "The spend table: payees with a pointer first, then by what they took; `q` keeps the payees whose name, address or subjects hold every word of it."
     ws, out = _norm(q).split(), []
-    for who, cs in sorted(charges(store, days).items(), key=lambda kv: (not _signal(kv[1]), -sum(v for _, v in kv[1]))):
+    for who, cs in sorted(charges(store, days, reader).items(), key=lambda kv: (not _signal(kv[1]), -sum(v for _, v in kv[1]))):
         if ws and not all(w in _norm(' '.join([who, cs[-1][0].get('FromEmail') or ''] + [m.get('Subject') or '' for m, _ in cs])) for w in ws): continue
         out += payee_lines(store, who, cs, rows)
         if len(out) > SPEND_ROWS * 4: break
@@ -493,30 +513,30 @@ FIG_DAYS, FIG_MSGS, FIG_EACH = 365, 15, 3
 _CLAUSE = re.compile(r'(?<=[.!?;])\s+|\n+')
 
 
-def stated(store, q: str, days: int = FIG_DAYS) -> list:
+def stated(store, q: str, days: int = FIG_DAYS, reader=None) -> list:
     """The figures the mail from or to `q` states - a seat count, a price, a total, a date - each sentence that holds a number, with its
     message id and date, newest first. A number is structure; what it counts is the reader's. Nothing personal, none of the Advisor's own."""
-    from . import workstreams as W
-    ws, ps = _norm(q).split(), W.personal(store)
+    from . import mailsearch, workstreams as W
+    ws, ps, ok = _norm(q).split(), W.personal(store), mailsearch.reader(store, reader)
     if not ws: return []
     hay = "lower(IFNULL(FromName,'') || ' ' || IFNULL(FromEmail,'') || ' ' || IFNULL(RecipientsJson,'') || ' ' || IFNULL(Subject,'')) LIKE ?"
     out = []
-    for m in store._rows("SELECT MessageId, Subject, FromName, FromEmail, Direction, SentAt, Workstream, substr(BodyText, 1, 6000) BodyText FROM message "
+    for m in store._rows("SELECT MessageId, TaskId, Channel, SourceName, Subject, FromName, FromEmail, Direction, SentAt, Workstream, substr(BodyText, 1, 6000) BodyText FROM message "
                          f"WHERE SentAt>=? AND IFNULL(Channel,'') <> 'assistant' AND {' AND '.join([hay] * len(ws))} ORDER BY SentAt DESC LIMIT ?",
                          (_ago(days=days), *[f'%{w}%' for w in ws], FIG_MSGS)):
-        if m.get('Workstream') and m['Workstream'] in ps: continue
+        if (m.get('Workstream') and m['Workstream'] in ps) or not ok(m): continue
         cs = [c for c in (_one(x, 160) for x in _CLAUSE.split(f"{m.get('Subject') or ''}\n{m.get('BodyText') or ''}")) if re.search(r'\d', c)][:FIG_EACH]
         who = 'the owner' if (m.get('Direction') or 'in') == 'out' else _payee(m)
         out += [f"- msg{m['MessageId']} {str(m['SentAt'])[:10]} {who}: {c}" for c in cs]
     return out
 
 
-def figures(store, who: str, days: int = FIG_DAYS) -> str:
+def figures(store, who: str, days: int = FIG_DAYS, reader=None) -> str:
     "What the app knows of `who` in figures: its charges (spend), the figures its mail states (stated) and what the record holds (ledger.find)."
     from . import ledger
     q = _one(who, 80)
     rows = []
-    money, said, rec = spend(store, q, days, rows), stated(store, q, days), ledger.find(store, q.split())
+    money, said, rec = spend(store, q, days, rows, reader), stated(store, q, days, reader), ledger.find(store, q.split(), reader=reader)
     if not (money or said or rec): return f'Nothing in {days} days of saved mail or the record states a figure for "{q}" - try their address, or another name for them.'
     return '\n\n'.join(x for x in (f'CHARGES ({days} days, counted from the amounts their mail states):\n' + '\n'.join(money) if money else '',
                                    'EACH CHARGE, AS ROWS:\n' + json.dumps(rows, ensure_ascii=False) if rows else '',
@@ -673,6 +693,7 @@ _DATE = re.compile(r'\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\b\d{1,2}:
                    r'\b\d{1,2}(?:st|nd|rd|th)? (?:of )?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b', re.I)
 _NUM = re.compile(r'(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\w.,])\d+(?:\.\d+)?')
 _REF = re.compile(r'\b((?:msg|task)\d+|mailbox)\b')
+_SPAN = re.compile(r'\b(\d+)[- ]days?\b', re.I)          # a number said as a span of days
 
 
 def _norm(s) -> str: return ' '.join(re.sub(r'[‘’]', "'", re.sub(r'[“”]', '"', str(s or ''))).lower().split())
@@ -694,7 +715,7 @@ def _all(store, days: int = DAYS) -> list:
     from . import workstreams as W
     ps = W.personal(store)
     rows = store._rows("SELECT MessageId, Channel, SourceName, Subject, FromName, FromEmail, RecipientsJson, Direction, SentAt, Workstream, BodyText "
-                       "FROM message WHERE SentAt>=? AND IFNULL(Channel,'') <> 'assistant' ORDER BY SentAt", (_ago(days=days),))
+                       f"FROM message WHERE SentAt>=? AND IFNULL(Channel,'') <> 'assistant' AND {_first_hand()} ORDER BY SentAt", (_ago(days=days),))
     return [m for m in rows if not (m.get('Workstream') and m['Workstream'] in ps)]
 
 
@@ -768,14 +789,14 @@ def read(store, r: dict, seen: dict, counts: dict) -> str:
         if ls: seen['memory'] = seen.get('memory', '') + text + '\n'
         return f'memory "{_one(r.get("q"), 60)}" (cite it as memory):\n{text}'
     if t == 'mailbox':
+        # ...BY THE ONE READ EVERY ROAD TAKES (mailboxread.read, said by mailboxread.says): a task agent's read_mailbox, the Assistant's too
         from . import mailboxread
         who, q, sent, days = _one(r.get('name'), 120), _one(r.get('q'), 120), r.get('sent'), _days(r.get('days'))
-        if not (who or q): return 'mailbox: say whose mail (name) or what subject (q) to look for'
-        hits, errs = mailboxread.search(store, who, q, '' if sent is None else 'sent' if sent else 'inbox', days, HITS)
-        ls = [mailboxread.line(h) for h in hits]
-        for l in ls: seen_add(seen, l)
-        said = ('\n'.join(ls) or ('- nothing' if mailboxread.boxes(store) else '- no mailbox is connected to ask'))
-        return f'mailbox "{who or q}" ({days} days, cite it as mailbox):\n{said}' + (f"\n(not asked: {'; '.join(errs)})" if errs else '')
+        if not (who or q): return 'mailbox: say whose mail (name) or what words (q) to look for'
+        said = mailboxread.says(mailboxread.read(store, '' if sent is None else 'sent' if sent else 'inbox', _back(days), who=who, words=q, per=HITS))
+        for l in said.splitlines():
+            if l.startswith('- mailbox '): seen_add(seen, l)
+        return f'mailbox "{who or q}" ({days} days, cite it as mailbox):\n{said}'
     return f'no tool "{_one(t, 30)}" - the tools are {", ".join(READS)}'
 
 
@@ -833,11 +854,20 @@ def verify(store, d: dict, seen: dict, counts: dict, fams: list) -> tuple:
         if k not in counts: return None, f"it counts \"{_one(c.get('search'), 40)}\", a search the run never made"
         if str(c.get('n')) != str(n): return None, f"it says {c.get('n')} for \"{_one(c.get('search'), 40)}\"; the mail holds {n}"
         held.add(str(n))
+    # ABOUT A PERSON, ONLY THE PATTERN (ADVISOR.md): an idea the model says is about someone stands on counts or dates - a count that held, or
+    # a number or date in what it quotes - never on a line read for what it may say about them (the real-model check, 2026-11-27)
+    if _one(d.get('about_person'), 80) and not (held or any(numbers(q['quote']) or _DATE.search(q['quote']) for q in qs)):
+        return None, 'it is about a person and rests on no count or date'
+    # ...AND THE LENGTH OF EVERY WINDOW IT READ OVER (2026-11-29: "944 failures in 30 days" and "chased it 2 days ago, 30 days of mail" were
+    # dropped as "the number 30 is not in what it cites" - the days the code read, or a search it ran, span is a fact this code set itself)
+    # ...stated AS a span of days ("in the last 30 days", "a 30-day window") - the same number as a count of anything else still needs its evidence
+    spans = {str(x) for x in (DAYS, SPEND_DAYS, REPEAT_DAYS, FIG_DAYS)} | {str(k[2]) for k in counts}
     backed = held | {str(len(refs))} | {n for r in refs for n in numbers(seen[r]) | _age(store, r)}
     st, why = stake(d.get('stake'), backed)
     if why: return None, why
     if d['family'] == 'money' and not st: return None, 'a money idea says what it saves or costs, as arithmetic on what it read'
-    if (loose := sorted(numbers(' '.join((x['title'], x['evidence'], x['why'], x['pitch']))) - backed - (st or {}).get('backs', set()))):
+    said_ = _SPAN.sub(lambda m: ' ' if m[1] in spans else m[0], ' '.join((x['title'], x['evidence'], x['why'], x['pitch'])))
+    if (loose := sorted(numbers(said_) - backed - (st or {}).get('backs', set()))):
         return None, f"the number {loose[0]} is not in what it cites"
     return x | {'family': d['family'], 'title': x['title'][:140], 'refs': refs, 'quotes': [q for q in qs if q['ref'] in refs],
                 **({'stake': {k: v for k, v in st.items() if k != 'backs'}} if st else {})}, None
@@ -1054,6 +1084,12 @@ def _hold(store, held_: list):
     store.set_setting(HELD_KEY, json.dumps((rows + held(store))[:HELD_CAP]), 'advisor')
 
 
+def hold_raised(store, rows: list, why: dict):
+    "Ideas a look raised that the post's second look held (ideacheck): put down by the Advisor, never posted, and in the held list the next look reads."
+    for r in rows: store.set_idea_status(r['IdeaId'], 'dismissed', 'advisor')
+    _hold(store, [({'family': r.get('Kind'), 'title': r.get('Text')}, why.get(r['Key']) or 'held by the second look') for r in rows])
+
+
 def _skipped(store, why: str, loud: bool):
     "A pass that did not run says why - at INFO from a scheduled look, and once per new reason from the clock's quarter-hour tick."
     try: was = (json.loads(store.get_setting(SKIP_KEY) or '{}') or {}).get('why')
@@ -1158,7 +1194,8 @@ def tick(store, llm=None, force: bool = False, wait: bool = False) -> dict:
     out = {'ran': False, 'raised': [], 'held': [], 'calls': 0}
     if not _BUSY.acquire(blocking=wait): return out
     try:
-        if not force and (why := why_not(store, look=wait)):
+        # ...his own ask runs whatever the day's clock says, never past the day's ideas (full): a pass then would only pay to hold them
+        if (why := why_not(store, look=wait) if not force else full(store)):
             _skipped(store, why, loud=wait); return out | {'skipped': why}
         if llm is None: llm = brain(store)
         if llm is None: return out
@@ -1186,10 +1223,10 @@ def tick(store, llm=None, force: bool = False, wait: bool = False) -> dict:
         # ...and a family under the 80% bar raises one a day (ideagrade.spent_today)
         from . import ideagrade
         quiet, once_, held_ = ideagrade.quiet_kinds(store), set(), list(got['dropped'])
-        room, raised, updated = max(0, min(MAX_RAISE, MAX_OPEN - len(waiting(store)))), [], []
+        room, raised, updated = room_today(store), [], []
         for x in got['ideas']:
             if x['family'] in quiet and x['family'] in once_: held_.append((x, 'its kind raises one a day while under the bar')); continue
-            if len(raised) >= room: held_.append((x, 'enough raised for now')); continue
+            if len(raised) >= room: held_.append((x, full(store) or 'the day\'s ideas are raised')); continue
             what, r = land(store, x, f'{sys_}\n\n{user}')
             if what == 'repeat': held_.append((x, f"said before as \"{_one(r.get('Text'), 80)}\" - nothing new since")); continue
             (raised if what == 'raised' else updated).append(r['IdeaId']); once_.add(x['family'])
@@ -1210,7 +1247,7 @@ def tick(store, llm=None, force: bool = False, wait: bool = False) -> dict:
 
 # ── NOW, WHEN THE OWNER ASKS ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 # "look for ideas for my job now" (the owner, 2026-11-03: the daily pass had never run, and they wanted a way to start one) - the
-# Assistant's advisor.ideas. Every guard but the day still holds: two waiting, no AI, one pass at a time.
+# Assistant's advisor.ideas. Every guard but the day's clock still holds: the rail full, the day's ideas raised, no AI, one pass at a time.
 def start(store, said) -> tuple:
     """(started, the line said at once). Started, the pass runs on a thread of its own and `said(line)` is handed what it raised."""
     from .words import name
@@ -1220,6 +1257,8 @@ def start(store, said) -> tuple:
     if n >= MAX_OPEN:
         return False, (f"Nothing started: {n} ideas for your job already wait under Advisor, and it keeps at most {MAX_OPEN} at once. "
                        "Answer one of them and ask again.")
+    if (k := raised_today(store)) >= PER_DAY:
+        return False, f"Nothing started: {k} ideas for your job were raised today, and it raises at most {PER_DAY} a day - the next pass is tomorrow."
     if _BUSY.locked(): return False, 'Nothing started: a pass for ideas for your job is already running - what it raises lands under Advisor.'
     llm = brain(store)
     if llm is None: return False, f"Nothing started: no AI is connected. Connect one under {name('ai')} and ask again."

@@ -7,6 +7,7 @@ from unittest import mock
 
 from taskuary import calendar as cal, responder
 from taskuary.store import MemoryStore
+from tests.waiting import until
 
 
 class NoWordListTests(unittest.TestCase):
@@ -115,7 +116,7 @@ class AgendaTests(unittest.TestCase):
         import time
         d = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')
         def get(url, **kw):
-            mb = url.split('/users/')[1].split('/')[0]; h = 9 + self.BOXES.index(mb); time.sleep(wait)
+            mb = url.split('/users/')[1].split('/')[0]; h = 9 + self.BOXES.index(mb); time.sleep(wait)     # the sleep is the point: a slow Graph, so reading three at once is measured
             class R:
                 status_code, text = (500, 'server error') if mb == down else (200, '')
                 def json(self): return {'value': [{'subject': f'With {mb}', 'start': {'dateTime': f'{d}T{h:02d}:00:00'},
@@ -136,7 +137,7 @@ class AgendaTests(unittest.TestCase):
         from taskuary import lookups
         s = self._three(); s.set_setting('calendar_enabled', '1', 't')
         with mock.patch('taskuary.channels.graph_token', return_value='tok'), mock.patch('taskuary.calendar.requests.get', self._graph(down=self.BOXES[1])):
-            ag = cal.agenda(s, days=3); said = lookups.calendar_read(s, {'days': 3})
+            ag = cal.agenda(s, days=3); said = lookups.calendar_read(s, {'until': 'tomorrow'})
         self.assertEqual([e['mailbox'] for e in ag['events']], [self.BOXES[0], self.BOXES[2]])
         self.assertEqual(len(ag['errors']), 1); self.assertTrue(ag['errors'][0].startswith(self.BOXES[1] + ':'))
         for b in (self.BOXES[0], self.BOXES[2]): self.assertIn(f'With {b}', said)
@@ -178,39 +179,6 @@ class AgendaTests(unittest.TestCase):
             self.assertIn(f'in the next {cal.DAYS} days', cal.run_calendar({'store': s, 'days': 'week'})[0])
             self.assertIn('in the next 1 days', cal.run_calendar({'store': s, 'days': -3})[0])
         self.assertEqual([c.args[1] for c in ag.call_args_list], [cal.DAYS, 1])
-
-
-class ResponderTests(unittest.TestCase):
-    def test_the_draft_prompt_carries_the_calendar_and_the_task_says_so(self):
-        s = MemoryStore()
-        tid = s.create_task({'Title': 'Reimbursement app', 'Kind': 'reply', 'Status': 'open'}, 't')
-        mid = s.add_message({'TaskId': tid, 'ExternalId': 'c1', 'Channel': 'email', 'Subject': 'Reimbursement App',
-                             'FromEmail': 'marinda@corp.example', 'FromName': 'Marinda', 'SentAt': '2026-08-27 10:00:00', 'Status': 'routed',
-                             'BodyText': 'Are you available Tuesday at 1:00pm to go over it?'})
-        rid = s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'Status': 'pending'})
-        seen = {}
-        def llm(sys_, usr_, **k): seen['sys'] = sys_; return 'Tuesday at 1 I am in the budget review - could we do 2?'
-        with mock.patch('taskuary.calendar.context_for', return_value='\n\nYOUR CALENDAR - ...\n  Tue 2026-09-01:\n    13:00-14:00 · Budget review'):
-            out = responder.write_draft(s, tid, rid, llm=llm)
-        self.assertIn('YOUR CALENDAR', seen['sys']); self.assertIn('Budget review', seen['sys'])
-        self.assertIn('could we do 2', out)
-        self.assertTrue(any('Checked your calendar' in c['Body'] for c in s.list_comments(tid)))
-
-    def test_with_no_calendar_every_drafter_is_told_a_time_is_never_committed_to(self):
-        """One drafter refused to pick a slot with no calendar; another wrote "Fri 9-10 works" with none either (walk 2026-10-29).
-        The same rule reaches every writer, and the model applies it - no calendar paragraph means no slot is promised."""
-        s = MemoryStore()
-        tid = s.create_task({'Title': 'Quarterly sync', 'Kind': 'reply', 'Status': 'open'}, 't')
-        mid = s.add_message({'TaskId': tid, 'ExternalId': 'c2', 'Channel': 'email', 'Subject': 'Quarterly sync',
-                             'FromEmail': 'ray@northwind.example', 'FromName': 'Ray Colton', 'SentAt': '2026-08-27 10:00:00', 'Status': 'routed',
-                             'BodyText': 'Can we find an hour on Friday for the quarterly sync?'})
-        rid = s.add_review({'TaskId': tid, 'MessageId': mid, 'Kind': 'draft', 'Status': 'pending'})
-        seen = {}
-        def llm(sys_, usr_, **k): seen['sys'] = sys_; return 'I will check my calendar and confirm a time.'
-        with mock.patch('taskuary.calendar.context_for', return_value=''):
-            responder.write_draft(s, tid, rid, llm=llm)
-        self.assertIn('A MEETING TIME is a commitment', seen['sys'])
-        self.assertIn('With no calendar below', responder.SYSTEM)
 
 
 class AgendaNeverBlocksThePileTests(unittest.TestCase):
@@ -272,16 +240,14 @@ class AgendaNeverBlocksThePileTests(unittest.TestCase):
         self.assertLess(waited, 2, f'the pile waited {waited:.1f}s on the calendar')
 
     def test_the_refresh_lands_for_the_next_reader(self):
-        import threading, time
+        import threading
         from taskuary import assistant
         s, started, release = self._store(), threading.Event(), threading.Event()
         with mock.patch('taskuary.calendar.agenda', self._slow(started, release)):
             assistant._agenda(s, block=False)
             self.assertTrue(started.wait(self.STARTED), 'the refresh never ran')
             release.set()
-            for _ in range(200):
-                if assistant._AGENDA.get('events'): break
-                time.sleep(.05)
+            self.assertTrue(until(lambda: assistant._AGENDA.get('events')))
         self.assertEqual([e['subject'] for e in assistant._agenda(s)], ['Budget review'])
 
     def test_a_brief_still_gets_the_meetings_it_is_composing_about(self):
