@@ -79,6 +79,29 @@ class NewsBoxIsTheOneStartTests(unittest.TestCase):
         r = self.start('Fix the rounding bug in the ledger totals, checkout at C:/work/ledger')
         self.assertEqual(r.status_code, 200, r.text); self.assertTrue(r.json()['started'])
 
+    def test_new_box_can_start_coding_without_a_general_brain(self):
+        self.s.set_setting('developer_mode', 'true', 'owner')
+        with mock.patch('taskuary.capabilities.can_code', return_value=True), mock.patch.object(ingest, '_spawn') as spawn:
+            r = self.start('Fix the ledger totals', ai=False, kind='coding')
+        self.assertEqual(r.status_code, 200, r.text)
+        tid = r.json()['taskId']
+        self.assertEqual(self.s.get_task(tid)['Kind'], 'coding')
+        spawn.assert_called_once_with(ingest._auto_code, self.s, tid)
+        general.start_session.assert_not_called()
+
+    def test_explicit_coding_refuses_instead_of_falling_back(self):
+        with mock.patch('taskuary.capabilities.can_code', return_value=False):
+            for mode in ('false', 'true'):
+                with self.subTest(mode=mode):
+                    self.s.set_setting('developer_mode', mode, 'owner')
+                    r = self.start('Fix the ledger totals', kind='coding')
+                    self.assertEqual(r.status_code, 422, r.text)
+                    self.assertFalse(self.s.list_tasks())
+        general.start_session.assert_not_called()
+        r = self.start('Compare the vendors', kind='general')
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.s.get_task(r.json()['taskId'])['Kind'], 'general')
+
     def test_the_ai_and_model_picked_on_news_chooser_are_what_its_agent_starts_on(self):
         """The owner, 2026-11-24: "in New I asked for a certain model astra, the agent did not start with it?" - /api/start took his words
         alone, so the session opened on what routing picks whatever he wanted. New's chooser (the task header's SwitchAi) rides the start, and

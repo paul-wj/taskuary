@@ -1818,7 +1818,7 @@ def _new(store, tid: int, table: dict | None, want: str, text: str, to: str = ''
 def start_refusal(store, kind: str) -> str:
     "Why an agent of `kind` cannot start here, or '' - asked by the one start (handoff_task) before anything is made: a task whose agent fails a second later is a dead end."
     from . import agents as hub_agents, capabilities
-    if not capabilities.has_ai(store, 'general'): return f"{general.NO_AI}, so an agent can't run this yet"
+    if kind != 'coding' and not capabilities.has_ai(store, 'general'): return f"{general.NO_AI}, so an agent can't run this yet"
     # ...a coding job with Developer mode off is a general agent's (handoff_task), so only a CLI missing in Developer mode refuses it
     if kind == 'coding' and hub_agents.developer_mode(store) and not capabilities.can_code(store):
         return 'No command-line AI (Claude Code, Codex) is connected to run a coding agent'

@@ -239,6 +239,16 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
   // newTask.planTask exists to stop, and it will not guess for us.
   // ...and with Developer mode off there is no terminal to pick: every job is a general agent's (the owner, 2026-11-02 and 2026-11-03)
   const how = devMode ? initialHow || "terminal" : "general";
+  const [newAgent, setNewAgent] = useState(() => {
+    try { return window.localStorage.getItem("taskuary.newAgent") === "general" ? "general" : "coding"; }
+    catch { return "coding"; }
+  });
+  const chatAgent = devMode ? newAgent : "general";
+  const codingChat = kind === "chat" && chatAgent === "coding";
+  function chooseNewAgent(value) {
+    setNewAgent(value);
+    try { window.localStorage.setItem("taskuary.newAgent", value); } catch {}
+  }
   // A session you open here is usually one you mean to sit in, so it does not end itself: the
   // judge that closes a router's task on a quiet screen would close this one while you read it.
   // note
@@ -355,9 +365,9 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
         // ...and the things he picked in the box, for its agent to hear what each one is (suggest.facts) - read at the press, before the box empties
         const things = boxPicks.list;
         setSentLine(about); setText("");          // ...his words move from the box to his line; a start that fails puts them back
-        const { data } = await api.post("/api/start", { text: about, images: pics.paths || [], ...aiRef.current, ...(things.length ? { picked: things } : {}) })
+        const { data } = await api.post("/api/start", { text: about, kind: chatAgent, images: pics.paths || [], ...(codingChat ? {} : aiRef.current), ...(things.length ? { picked: things } : {}) })
           .catch((e) => { setText(about); throw e; }).finally(() => setSentLine(""));
-        setText(""); pics.clear(); setOk(`${data.ref} — ${data.joined ? "already that work: its agent was told." : "an agent is on it."}`);
+        setText(""); pics.clear(); setOk(data.ref);
         onDone?.(); openIt(data.taskId);
       } else if (kind === "skill") {
         // the one road to a skill is the shelf's New skill: this press is its Set up with AI, made there once with these words
@@ -383,7 +393,7 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
       }
     } catch (e) { setErr(e?.display || (e?.response?.data?.detail ? { text: e.response.data.detail } : { key: "That did not go through" })); }
     if (!(inline && opened)) setBusy(false);
-  }, [kind, channel, to, emailTo, cc, how, when, by, who, plan, noAi, noPlanner, onDone, onOpenTask, onClose, pics, line, inline]);
+  }, [kind, channel, to, emailTo, cc, how, chatAgent, codingChat, when, by, who, plan, noAi, noPlanner, onDone, onOpenTask, onClose, pics, line, inline]);
 
   // ...and no live session without a coding tool the owner chose (owner-approved, 2026-10-21): Send to coding agent stays disabled
   const noCodingTool = kind === "agent" && how === "terminal" && (!agentsRead || !codingReady);
@@ -483,14 +493,22 @@ export default function NewSheet({ open, onClose, onDone, onOpenTask, inline = f
 
         {agentBox ? <Box data-tq-new-agent-box="">
           {kind !== "chat" && <Label>{t(aboutLabel)}</Label>}{/* ...New's own box: its title already asks it */}
+          {kind === "chat" && devMode && <Box role="group" aria-label={t("Agent")} sx={{ display: "flex", gap: 0.5, mb: 0.75 }}>
+            {[["coding", "Coding agent"], ["general", "General agent"]].map(([value, label]) => (
+              <Button key={value} size="small" variant={chatAgent === value ? "outlined" : "text"}
+                aria-pressed={chatAgent === value} disabled={busy} onClick={() => chooseNewAgent(value)}>{t(label)}</Button>
+            ))}
+          </Box>}
           {/* ...THE CHAT'S OWN BOX (AgentSummary.PromptBox): paperclip, words, mic, Send - typing and Send make the task, start its agent and open
               its chat. With no AI connected it says so, with the way to connect one */}
           <PromptBox text={words} setText={setText} pics={pics} busy={busy} onSend={submit} label={aboutLabel} title={verb} autoFocus where="new" picks={kind === "chat" ? boxPicks : null}
             placeholder={kind === "chat" ? "build a website · an overdue-invoices report · reply to Erin" : "why did Site 3's census move four points in July?"}
-            sendOff={noAi} extra={!noAi && !!generalBrains.length && <SwitchAi ask={aiAsk} title="The AI this job starts on - pick another AI or model"
+            sendOff={codingChat ? !codingReady : noAi} extra={!codingChat && !noAi && !!generalBrains.length && <SwitchAi ask={aiAsk} title="The AI this job starts on - pick another AI or model"
               onPick={({ pick, model }) => setAi({ pick, model })} />} />
           {!!sentLine && <SentLine text={sentLine} />}
-          {noAi && <Typography data-tq-new-no-ai="" variant="caption" sx={{ color: DIM, display: "block", mt: 0.75 }}>
+          {codingChat && !codingReady && <Typography variant="caption" sx={{ color: DIM, display: "block", mt: 0.75 }}>
+            {t("No coding tool is connected")}</Typography>}
+          {!codingChat && noAi && <Typography data-tq-new-no-ai="" variant="caption" sx={{ color: DIM, display: "block", mt: 0.75 }}>
             {t("No AI is connected, so an agent can't run this yet -")} <Box component="a" href={place("ai").href}
               onClick={(e) => { e.preventDefault(); onClose?.(); openAppLink(place("ai").href); }} sx={{ color: "inherit", fontWeight: 600 }}>{t("connect one")}</Box>.</Typography>}
         </Box> : !REPEATS.includes(kind) && kind !== "meeting" && <Box>

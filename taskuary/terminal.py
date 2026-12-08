@@ -264,8 +264,14 @@ class _RelayPty:
         import codecs, subprocess
         from . import ptyrelay, spawn
         self.say = ptyrelay.line
-        self.p = spawn.agent(ptyrelay.argv(rows, cols, argv), task=(env or {}).get('TASKUARY_TASK') or None, cwd=cwd, env=clean_env(env, strict),
+        self.p = spawn.agent(ptyrelay.argv(rows, cols), task=(env or {}).get('TASKUARY_TASK') or None, cwd=cwd, env=clean_env(env, strict),
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)       # ...a relay that fails says why in the pane
+        # CreateProcessWithLogonW limits the relay command line to 1024 characters; the CLI argv travels intact on its private pipe.
+        try:
+            self.p.stdin.write(self.say(*map(str, argv))); self.p.stdin.flush()
+        except OSError:
+            spawn.end(self.p)
+            raise
         self.dec = codecs.getincrementaldecoder('utf-8')(errors='replace')
     def read(self):
         try:
@@ -1303,8 +1309,9 @@ def open_session(store, agent: str = None, task_id: int = None, repo: str = None
     argv, assigned = (list(argv) + named, assigned) if named else (argv, '')
     omp_dir = None
     if agent and task_id and not resume and cli_named(profile, argv) == 'omp':
-        from . import config
-        omp_dir = config.home() / 'omp-sessions' / uuid.uuid4().hex
+        from . import config, sandbox
+        home = sandbox.agent_home() if sandbox.platform() == 'win' else config.home()
+        omp_dir = home / 'omp-sessions' / uuid.uuid4().hex
         omp_dir.mkdir(parents=True, exist_ok=False)
         # A pane gets a private session directory; cwd-based newest-file guesses cross tasks.
         clean, skip = [], False

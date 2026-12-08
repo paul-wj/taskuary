@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { usePicks } from "./SuggestChips.jsx";
 import { says, subState } from "./laneSays.js";
 import {
-  AssistantRuntimeProvider, ComposerPrimitive, ThreadPrimitive, useLocalRuntime,
+  AssistantRuntimeProvider, ThreadPrimitive, useLocalRuntime,
 } from "@assistant-ui/react";
 import { Alert, Box, Button, CircularProgress, MenuItem, Select, TextField, Typography } from "@mui/material";
 import SendIcon from "@mui/icons-material/ArrowUpward";
@@ -697,16 +697,31 @@ function AssistantThread({ task, onAsked, onStop, selectionRef, attachmentsRef, 
   const stick = useRef(true), foot = useRef(Infinity), opening = useRef(false), inner = useRef(null), viewport = useRef(null), listNow = useRef(list); listNow.current = list;
   const [dotsAt, dotsHost] = useDotsHost();
   const nextAt = React.useContext(WorkCtx);
-  // ...the box is assistant-ui's composer (its text, its Enter, its files): the runtime under it answers nothing - a line goes by sendLine
+  // The runtime holds committed draft text; the native textarea owns the active IME preedit.
   const runtime = useLocalRuntime(useMemo(() => ({ async *run() { /* the server's list is the conversation */ } }), []));
   const inputRef = useRef(null), handoffInFlight = useRef(false);
+  const composing = useRef(false);
+  const syncInput = useCallback((el) => {
+    if (!el || composing.current) return;
+    const text = runtime.thread.composer.getState().text || "";
+    if (el.value !== text) el.value = text;
+  }, [runtime]);
+  const attachInput = useCallback((el) => {
+    inputRef.current = el;
+    composing.current = false;
+    syncInput(el);
+  }, [syncInput]);
   const [handoffBusy, setHandoffBusy] = useState(false), [handoffError, setHandoffError] = useState("");
   useEffect(() => {
     setHandoffError("");
     if (agentHandoff) inputRef.current?.focus({ preventScroll: true });
   }, [agentHandoff?.id]);
   const [boxText, setBoxText] = useState("");
-  useEffect(() => { const c = runtime.thread.composer, read = () => setBoxText(c.getState().text || ""); read(); return c.subscribe(read); }, [runtime]);
+  useEffect(() => {
+    const c = runtime.thread.composer;
+    const read = () => { syncInput(inputRef.current); setBoxText(c.getState().text || ""); };
+    read(); return c.subscribe(read);
+  }, [runtime, syncInput]);
   const boxPicks = usePicks();
   /* ONE ROAD FOR A LINE HE SENDS, whatever the agent is and whatever it is doing: named here, drawn at once, posted with that name - the
      server's list answers for it from then on (general.take_line: heard now by an agent at rest, kept for one at work) */
@@ -864,7 +879,10 @@ function AssistantThread({ task, onAsked, onStop, selectionRef, attachmentsRef, 
     finally { handoffInFlight.current = false; setHandoffBusy(false); }
   }, [agentHandoff, runtime, attachmentsRef, selectionRef, task.TaskId, road, sendLine, onClearAttachments, reloadList]);
   const { go: sendBox, waiting: sendHeld } = useSendWhenUp(pics, sendTyped);
-  const onKey = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent?.isComposing) { e.preventDefault(); sendBox(); } };
+  const onKey = (e) => {
+    if (e.defaultPrevented || composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendBox(); }
+  };
   // ...what the card read (LandingCard's onState) places it, and is handed back so it draws at once wherever it lands
   const [landS, setLandS] = useState(undefined);
   const landNode = landing ? React.cloneElement(landing, { onState: setLandS, rev: landingKey(list), ...(landS ? { initial: landS } : {}) }) : null;
@@ -924,10 +942,8 @@ function AssistantThread({ task, onAsked, onStop, selectionRef, attachmentsRef, 
             {closedChat && road ? <div className="tq-aui-hint" role="status" style={{ padding: "10px 4px" }}>
               {t("This task is closed. Press {reopen}, then {continue}, to pick the conversation back up.", { reopen: btn("reopen"), continue: btn("continue") })}</div> : noComposer ? null : <>
             {closedChat && <div className="tq-aui-hint" role="status" data-tq-closed-type="" style={{ padding: "6px 4px 0" }}>{t("This task is closed. Type to reopen it.")}</div>}
-            {/* THE ONE BOX (AgentSummary.OneBox): paperclip, chips, words, mic, Send - the same component as every other box, assistant-ui's
-                composer its root and input. Its files inside it, the one attachment look in one line (the owner, 2026-11-05), and WHERE IT CAME
-                FROM a chip at its left (2026-11-06) - a press opens it. A turn at work stops on the x of its own head, never in the box */}
-            <OneBox root={ComposerPrimitive.Root} rootProps={{ onSubmit: (e) => { e.preventDefault(); sendBox(); } }} onFiles={onAttach}
+            {/* OneBox owns attachments and suggestions; the browser owns the in-progress text. */}
+            <OneBox rootProps={{ onSubmit: (e) => { e.preventDefault(); if (!composing.current) sendBox(); } }} onFiles={onAttach}
               chips={agentHandoff || attachmentsRef.current.length || pics?.busy || pics?.err || came || chipsWaiting.length ? <>
                 {agentHandoff && <AttachChip data-tq-agent-handoff={agentHandoff.kind}
                   name={t(btn(agentHandoff.kind === "coding" ? "coding_agent" : "regular_agent"))} icon={false}
@@ -938,10 +954,14 @@ function AssistantThread({ task, onAsked, onStop, selectionRef, attachmentsRef, 
                 {/* ...his files, and their upload's state or why one failed, ON THE BOX (the owner, 2026-11-16: a paste's "Attaching..." stood at the
                     top of the chat and never resolved): the one attach road every box takes (promptImages.usePromptImages) */}
                 {pics && <>{fileChips(pics)}{fileState(pics)}</>}</> : null}
-              input={<ComposerPrimitive.Input ref={inputRef} className="tq-aui-input" onKeyDown={onKey} placeholder={askWords || placeholder || MESSAGE} />}
+              input={<textarea ref={attachInput} className="tq-aui-input" rows={1} style={{ fieldSizing: "content" }}
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={(e) => { composing.current = false; runtime.thread.composer.setText(e.currentTarget.value); }}
+                onChange={(e) => { if (!composing.current && !e.nativeEvent.isComposing) runtime.thread.composer.setText(e.currentTarget.value); }}
+                onKeyDown={onKey} placeholder={t(askWords || placeholder || MESSAGE)} />}
               onMic={(t) => { const c = runtime.thread.composer, was = c.getState().text; c.setText(was.trim() ? `${was.trimEnd()} ${t}` : t); }}
               suggest={{ text: boxText, put: (w) => runtime.thread.composer.setText(w), where: "task", taskId: task?.TaskId ?? null, picks: start ? null : boxPicks }}
-              send={<button type="button" className="tq-aui-send" aria-label={t("Send")} data-tq-send="" disabled={sendHeld || handoffBusy} onClick={sendBox}>
+              send={<button type="button" className="tq-aui-send" aria-label={t("Send")} data-tq-send="" disabled={sendHeld || handoffBusy} onClick={() => { if (!composing.current) sendBox(); }}>
                 {sendHeld || handoffBusy ? <CircularProgress size={14} color="inherit" /> : <SendIcon fontSize="small" />}</button>} />
             <div className="tq-aui-hint">{hint || t("Enter sends · Shift+Enter adds a line · paste, drop or attach a file")}</div></>}
           </div>

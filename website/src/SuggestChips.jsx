@@ -71,7 +71,8 @@ export function useSuggest({ text = "", put = null, where = "box", taskId = null
   const hide = () => { s.cancel(); st.set(EMPTY); };
   const onKeyDownCapture = (e) => {
     const el = fieldOf(mark.current), { t: now, toks: tks, put: set } = ctx.current;
-    if (set && el && e.target === el && (e.key === "Backspace" || e.key === "Delete") && !e.nativeEvent?.isComposing) {
+    if (e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229) return false;
+    if (set && el && e.target === el && (e.key === "Backspace" || e.key === "Delete")) {
       const got = cut(e.key, now, tks, el.selectionStart, el.selectionEnd);
       if (got) { e.preventDefault(); tk.current = { text: got.text, toks: got.toks }; set(got.text); setCaret(mark.current, got.caret, ask); return true; }
     }
